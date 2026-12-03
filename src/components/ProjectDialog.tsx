@@ -20,6 +20,7 @@ import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../t
 import { showToast } from "../toast";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import { Icon } from "../ui/icon";
 
 function slugifyProjectId(name: string): string {
@@ -243,36 +244,30 @@ export function ProjectDialog() {
       class={`mx-auto w-full max-w-[560px] ${isRegular() ? "mt-12 px-4" : "mt-4 px-2.5"}`}
     >
       <View
-        class={`gap-3 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-4" : "p-3.5"}`}
+        class={`gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
         style={{ boxShadow: elevatedShadow() }}
       >
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-2">
-            <Text class={textClasses.heading}>{isEditing() ? "Edit project" : "New project"}</Text>
-            <Badge tone="primary" label="Isolated memory" />
+            <Text class={textClasses.heading}>{isEditing() ? "编辑项目" : "新建项目"}</Text>
+            <Badge tone="primary" label="独立记忆" />
           </View>
-          <Button variant="ghost" size="icon" onPress={close} accessibilityLabel="Close dialog">
-            <Icon name="close" size="xs" tone="muted" />
+          <Button variant="ghost" size="icon" onPress={close} accessibilityLabel="关闭窗口">
+            <Icon name="close" size="sm" tone="muted" />
           </Button>
         </View>
 
-        <Scroll style={{ maxHeight: isRegular() ? 520 : 420 }} contentClass="gap-3.5">
-          <View class="rounded-(--radius) bg-surface-soft px-3 py-2">
-            <Text class="text-[11.5px] leading-4 text-muted-foreground">
-              Threads inside a Project use a dedicated project-level memory database isolated from global memory. Relative paths &amp; Git run in the single Primary Workspace; the agent can also access Additional Folders via absolute paths.
-            </Text>
-          </View>
-
+        <Scroll style={{ maxHeight: isRegular() ? 520 : 420 }} contentClass="gap-5">
           <If when={browseTarget() !== undefined}>
-            <View class="gap-2 rounded-(--radius-lg) border border-border bg-background p-3">
+            <View class="gap-3 rounded-(--radius-lg) bg-surface-soft p-4">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[11.5px] font-semibold leading-4 text-foreground">
-                  {browseTarget() === "primary" ? "Select primary workspace" : "Select additional folder"}
+                <Text class="text-[13px] font-semibold leading-5 text-foreground">
+                  {browseTarget() === "primary" ? "选择主工作区目录" : "选择附加目录"}
                 </Text>
                 <Button
                   variant="ghost"
                   size="xs"
-                  label="Done"
+                  label="完成"
                   onPress={() => browseTarget.set(undefined)}
                 />
               </View>
@@ -515,52 +510,37 @@ export function ProjectDialog() {
           </View>
 
           <If when={isEditing()}>
-            <View class="gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft/50 p-3">
+            <View class="gap-3 rounded-(--radius-lg) bg-surface-soft p-4">
               <If
                 when={confirmDelete()}
                 else={(
-                  <View class="flex-row items-center justify-between gap-2">
-                    <View class="min-w-0 flex-1">
-                      <Text class="text-[11.5px] font-medium leading-4 text-foreground">Remove project</Text>
-                      <Text class={textClasses.secondary}>Existing threads remain readable and isolated.</Text>
-                    </View>
+                  <View class="flex-row items-center justify-between gap-3">
+                    <Text class="text-[13px] font-medium leading-5 text-foreground">移除该项目</Text>
                     <Button
                       variant="danger"
                       size="xs"
                       icon="trash"
-                      label="Remove…"
+                      label="移除…"
                       onPress={() => confirmDelete.set(true)}
                     />
                   </View>
                 )}
               >
-                <Text class="text-[11.5px] font-semibold leading-4 text-danger-foreground">
-                  Confirm removing “{existingProject()?.name}”?
+                <Text class="text-[13px] font-semibold leading-5 text-danger-foreground">
+                  确认移除项目“{existingProject()?.name}”？
                 </Text>
-                <BaseButton
-                  onPress={() => deleteMemory.update((v) => !v)}
-                  class={`flex-row items-center gap-2 rounded-(--radius) px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-                >
-                  <View
-                    class={`size-4 items-center justify-center rounded-(--radius-sm) border ${
-                      deleteMemory() ? "border-danger bg-danger" : "border-input bg-background"
-                    }`}
-                  >
-                    <If when={deleteMemory()}>
-                      <Icon name="check" size="xs" tone="inverse" />
-                    </If>
-                  </View>
-                  <Text class="text-[11.5px] leading-4 text-foreground">
-                    Also permanently delete this project&apos;s isolated memory database
-                  </Text>
-                </BaseButton>
-                <View class="flex-row items-center justify-end gap-1.5">
-                  <Button variant="ghost" size="xs" label="Keep project" onPress={() => confirmDelete.set(false)} />
+                <Checkbox
+                  checked={deleteMemory()}
+                  label="同时永久删除该项目的独立记忆库"
+                  onChange={(event) => deleteMemory.set(event.checked)}
+                />
+                <View class="flex-row items-center justify-end gap-2">
+                  <Button variant="ghost" size="xs" label="保留项目" onPress={() => confirmDelete.set(false)} />
                   <Button
                     variant="danger"
                     size="xs"
                     icon="trash"
-                    label="Confirm remove"
+                    label="确认移除"
                     busy={projectsBusy()}
                     disabled={projectsBusy()}
                     onPress={() => void handleDelete()}
@@ -571,19 +551,19 @@ export function ProjectDialog() {
           </If>
 
           <If when={localError() !== undefined}>
-            <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">
+            <Text class="text-[13px] leading-5 text-danger-foreground" role="alert">
               {localError()}
             </Text>
           </If>
         </Scroll>
 
-        <View class="flex-row items-center justify-end gap-2 border-t border-border-subtle pt-2.5">
-          <Button variant="ghost" size="sm" label="Cancel" onPress={close} />
+        <View class="flex-row items-center justify-end gap-2 pt-2">
+          <Button variant="ghost" size="sm" label="取消" onPress={close} />
           <Button
             variant="primary"
             size="sm"
             icon="check"
-            label={projectsBusy() ? "Saving…" : (isEditing() ? "Save project" : "Create project")}
+            label={projectsBusy() ? "保存中…" : (isEditing() ? "保存项目" : "创建项目")}
             busy={projectsBusy()}
             disabled={projectsBusy() || connectionState() !== "online"}
             onPress={() => void submit()}

@@ -114,9 +114,9 @@ export function GeneralSettings() {
           <CardDescription>Configure visual theme and default command approval behavior.</CardDescription>
         </CardHeader>
         <CardContent>
-          <Field label="Theme">
+          <Field label="外观主题">
             <SegmentedControl
-              accessibilityLabel="Theme"
+              accessibilityLabel="外观主题"
               value={generalDraft().theme}
               options={themeOptions}
               disabled={disabled()}
@@ -124,16 +124,16 @@ export function GeneralSettings() {
             />
           </Field>
 
-          <Field label="Default execution mode">
-            <View class="gap-2">
+          <Field label="默认执行权限">
+            <View class="gap-3">
               <PermissionCards disabled={disabled()} />
               <If when={generalDraft().defaultPermission === "unrestricted"}>
-                <Surface variant="danger" class="flex-row items-center gap-2 p-2.5">
+                <View class="flex-row items-center gap-2 rounded-(--radius-lg) bg-danger-soft px-3 py-2">
                   <Icon name="alert" size="xs" tone="danger" />
-                  <Text class="flex-1 text-[11.5px] leading-4 text-danger-foreground">
-                    Commands execute automatically without per-command approval.
+                  <Text class="flex-1 text-[12px] leading-4 text-danger-foreground">
+                    自动模式将直接执行命令，不再逐条请求确认。
                   </Text>
-                </Surface>
+                </View>
               </If>
             </View>
           </Field>
@@ -142,14 +142,13 @@ export function GeneralSettings() {
 
       <Card soft>
         <CardHeader>
-          <CardTitle>Generation & Context</CardTitle>
-          <CardDescription>Tune model reasoning depth, idle request timeout, and context compression budgets.</CardDescription>
+          <CardTitle>生成与上下文</CardTitle>
         </CardHeader>
         <CardContent>
-          <Field label="Reasoning effort">
+          <Field label="默认推理深度">
             <View style={{ width: 220, maxWidth: "100%" }}>
               <OptionSelect
-                accessibilityLabel="Reasoning effort"
+                accessibilityLabel="默认推理深度"
                 items={reasoningOptions}
                 value={generalDraft().reasoningEffort}
                 disabled={disabled()}
@@ -159,12 +158,12 @@ export function GeneralSettings() {
           </Field>
 
           <Field
-            label="Idle request timeout"
+            label="空闲请求超时"
             error={generalFieldErrors().requestTimeoutMs}
           >
             <View class="gap-2">
               <SegmentedControl
-                accessibilityLabel="Request timeout presets"
+                accessibilityLabel="请求超时预设"
                 value={generalDraft().requestTimeoutMs}
                 options={timeoutPresets}
                 disabled={disabled()}
@@ -179,19 +178,19 @@ export function GeneralSettings() {
                     keyboardType="numeric"
                     autoCorrect={false}
                     autoCapitalize="none"
-                    accessibilityLabel="Request timeout in milliseconds"
+                    accessibilityLabel="请求超时毫秒数"
                     onChange={(event) => updateGeneralDraft({ requestTimeoutMs: event.value })}
                   />
                 </View>
-                <Text class={textClasses.secondary}>ms</Text>
+                <Text class={textClasses.secondary}>毫秒</Text>
               </View>
             </View>
           </Field>
 
-          <View class="flex-row flex-wrap gap-3">
+          <View class="flex-row flex-wrap gap-4">
             <View class="min-w-[200px] flex-1">
               <Field
-                label="Token compression budget"
+                label="上下文压缩预算 (Token)"
                 error={generalFieldErrors().contextBudgetTokens}
               >
                 <View class="flex-row items-center gap-2">
@@ -203,8 +202,8 @@ export function GeneralSettings() {
                       keyboardType="numeric"
                       autoCorrect={false}
                       autoCapitalize="none"
-                      placeholder="Automatic"
-                      accessibilityLabel="Token compression budget"
+                      placeholder="自动"
+                      accessibilityLabel="上下文 Token 预算"
                       onChange={(event) => updateGeneralDraft({ contextBudgetTokens: event.value })}
                     />
                   </View>
@@ -214,7 +213,7 @@ export function GeneralSettings() {
             </View>
             <View class="min-w-[200px] flex-1">
               <Field
-                label="Character fallback"
+                label="字符预算回退"
                 error={generalFieldErrors().contextBudgetChars}
               >
                 <View class="flex-row items-center gap-2">
@@ -226,11 +225,11 @@ export function GeneralSettings() {
                       keyboardType="numeric"
                       autoCorrect={false}
                       autoCapitalize="none"
-                      accessibilityLabel="Legacy character budget"
+                      accessibilityLabel="旧版字符预算"
                       onChange={(event) => updateGeneralDraft({ contextBudgetChars: event.value })}
                     />
                   </View>
-                  <Text class={textClasses.secondary}>chars</Text>
+                  <Text class={textClasses.secondary}>字符</Text>
                 </View>
               </Field>
             </View>
@@ -240,18 +239,18 @@ export function GeneralSettings() {
           <View class="flex-row flex-wrap items-center gap-2">
             <Button
               variant="outline"
-              size="xs"
-              label="Reset"
+              size="sm"
+              label="重置"
               disabled={!generalDirty() || disabled()}
               onPress={resetGeneralDraft}
             />
-            <SaveStatusLine status={generalStatus()} idleText={generalDirty() ? "Unsaved changes" : ""} />
+            <SaveStatusLine status={generalStatus()} idleText={generalDirty() ? "有未保存更改" : ""} />
           </View>
           <Button
             variant="primary"
             size="sm"
             icon="check"
-            label={generalStatus().state === "saving" ? "Saving…" : "Save changes"}
+            label={generalStatus().state === "saving" ? "保存中…" : "保存更改"}
             busy={generalStatus().state === "saving"}
             disabled={!generalDirty() || disabled()}
             onPress={() => void saveGeneralSettings()}

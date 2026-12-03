@@ -51,27 +51,27 @@ interface StarterCard {
 const STARTER_PROMPTS: readonly StarterCard[] = [
   {
     icon: "compass",
-    title: "Explore repository",
-    subtitle: "Map layout, entry points, and scripts",
-    prompt: "Explore this repository and summarize its structure",
+    title: "梳理仓库结构",
+    subtitle: "定位目录分层、核心入口与脚本",
+    prompt: "梳理这个仓库的整体目录结构、核心入口与常用脚本",
   },
   {
     icon: "git-branch",
-    title: "Review git changes",
-    subtitle: "Inspect diffs & recent commits",
-    prompt: "Review recent git changes and flag any risks",
+    title: "审查近期改动",
+    subtitle: "检查 Diff、提交记录与潜在风险",
+    prompt: "审查当前工作区和最近提交的 Git 改动，指出潜在风险",
   },
   {
     icon: "layers",
-    title: "Explain architecture",
-    subtitle: "Trace data flow and core modules",
-    prompt: "Explain the architecture and key data flows",
+    title: "解析核心架构",
+    subtitle: "追踪数据流、状态管理与模块边界",
+    prompt: "解释当前项目的核心架构与关键数据流",
   },
   {
     icon: "code",
-    title: "Check for bugs",
-    subtitle: "Audit edge cases, types, and tests",
-    prompt: "Check for potential bugs and missing edge cases",
+    title: "排查潜在缺陷",
+    subtitle: "审计边界条件、类型安全与测试覆盖",
+    prompt: "排查当前代码中的潜在 Bug、边界漏洞和缺失测试",
   },
 ];
 
@@ -167,8 +167,8 @@ function ActivityTraceBlock(props: { steps: readonly TraceStep[] }) {
     );
   return (
     <View
-      class={`overflow-hidden rounded-(--radius-xl) border bg-surface-soft/55 ${motionClasses.color} ${
-        hasLive() ? "border-primary/35" : "border-border-subtle/80"
+      class={`overflow-hidden rounded-(--radius-lg) border-l-2 bg-surface-soft/70 pl-1 ${motionClasses.color} ${
+        hasLive() ? "border-primary" : "border-border-strong"
       }`}
     >
       <Each of={props.steps} key={(step) => step.id}>
@@ -302,25 +302,23 @@ function StarterPromptGrid(props: { cards: readonly StarterCard[] }) {
     return pairs;
   };
   return (
-    <View class="w-full gap-2">
+    <View class="w-full gap-3">
       <Each of={rows()} key={(pair, idx) => `${idx}-${pair[0]?.title ?? ""}`}>
         {(pair) => (
-          <View class={isRegular() ? "w-full flex-row gap-2" : "w-full gap-2"}>
+          <View class={isRegular() ? "w-full flex-row gap-3" : "w-full gap-3"}>
             <Each of={pair()} key={(card) => card.title}>
               {(card) => (
                 <BaseButton
                   onPress={() => composerText.set(card().prompt)}
-                  accessibilityLabel={`Use prompt: ${card().prompt}`}
-                  class={`flex-1 flex-row items-start gap-2.5 rounded-(--radius-xl) border border-border bg-surface-soft px-3 py-2.5 hover:border-primary/45 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                  accessibilityLabel={`填入建议：${card().title}`}
+                  class={`flex-1 flex-row items-center gap-3 rounded-(--radius-xl) bg-surface-soft px-4 py-3 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                 >
-                  <View class="mt-0.5 size-7 shrink-0 items-center justify-center rounded-(--radius) border border-border-subtle bg-background">
-                    <Icon name={card().icon} size="sm" tone="accent" />
-                  </View>
-                  <View class="min-w-0 flex-1 gap-0.5">
-                    <Text class="text-[12px] font-semibold leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                  <Icon name={card().icon} size="md" tone="muted" />
+                  <View class="min-w-0 flex-1 gap-1">
+                    <Text class="text-[14px] font-medium leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {card().title}
                     </Text>
-                    <Text class="text-[11px] leading-4 text-muted-foreground" style={{ numberOfLines: 2, textOverflow: "ellipsis" }}>
+                    <Text class="text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {card().subtitle}
                     </Text>
                   </View>
@@ -338,89 +336,58 @@ function EmptyTranscript() {
   const hasSession = () => activeSessionId() !== undefined;
   const isBot = () => isBotSessionActive();
   const prompts = () => (isBot() ? BOT_STARTER_PROMPTS : STARTER_PROMPTS);
-  const enterMotion = createMotion({ enter: "fadeInUp", duration: 240 });
+  const enterMotion = createMotion({ enter: "fadeInUp", duration: 200 });
 
   return (
-    <View class="flex-1 items-center justify-center p-6">
-      <View class="w-full max-w-[540px] items-center gap-5" style={enterMotion.style}>
-        <If
-          when={isBot()}
-          else={(
-            <If when={hasSession()} else={<ForgeHeroEmblem />}>
-              <ThreadHeroEmblem />
-            </If>
-          )}
-        >
-          <BotHeroEmblem />
-        </If>
-
-        <View class="items-center gap-1.5">
-          <Text class="text-[16px] font-semibold leading-6 tracking-tight text-foreground" style={{ textAlign: "center" }}>
+    <View class="flex-1 items-center justify-center p-8">
+      <View class="w-full max-w-[580px] items-center gap-6" style={enterMotion.style}>
+        <View class="items-center gap-2">
+          <Icon name={isBot() ? "bot" : hasSession() ? "sparkles" : "layers"} size="xl" tone={isBot() ? "accent" : "default"} />
+          <Text class={textClasses.heading} style={{ textAlign: "center" }}>
             {isBot()
-              ? "Bot · Main Dispatcher"
+              ? "调度中心"
               : hasSession()
-                ? (activeSnapshot()?.title ?? "New thread")
+                ? (activeSnapshot()?.title ?? "新线程")
                 : "Forge NSH"}
           </Text>
-          <If when={isBot()}>
-            <Text class={textClasses.secondary} style={{ textAlign: "center" }}>
-              单一主入口：直接下发需求，Bot 会自动按 Project 路由、异步分发多个 Forge 或 CLI 会话，并在完成或需要审批时把结果卡片推送到这里。
-            </Text>
-          </If>
-          <If when={!hasSession()}>
-            <Text class={textClasses.secondary} style={{ textAlign: "center" }}>
-              选择一个会话，或直接进入 Bot 主入口统一调度多项目与并行任务。
-            </Text>
-          </If>
         </View>
 
-        <If when={isBot()}>
-          <View class="flex-row flex-wrap items-center justify-center gap-1.5">
-            {BOT_CAPABILITIES.map((cap) => (
-              <View class="flex-row items-center gap-1.5 rounded-(--radius) border border-border bg-surface-soft px-2.5 py-1">
-                <Icon name={cap.icon} size="xs" tone="accent" />
-                <Text class="text-[11px] font-medium leading-4 text-foreground">{cap.label}</Text>
-              </View>
-            ))}
-          </View>
-        </If>
-
         <If when={!hasSession()}>
-          <View class="items-center gap-3">
-            <View class="flex-row flex-wrap justify-center gap-2">
+          <View class="items-center gap-4">
+            <View class="flex-row flex-wrap justify-center gap-3">
               <Button
                 variant="primary"
-                size="sm"
+                size="md"
                 icon="bot"
-                label="Open Bot"
+                label="打开调度中心"
                 disabled={connectionState() !== "online"}
                 onPress={() => void openBotSession()}
               />
               <Button
                 variant="secondary"
-                size="sm"
+                size="md"
                 icon="plus"
-                label={isBusy("create") ? "Creating…" : "New thread"}
+                label={isBusy("create") ? "创建中…" : "新建线程"}
                 busy={isBusy("create")}
                 disabled={isBusy("create") || connectionState() !== "online"}
                 onPress={() => void createSession()}
               />
               <Button
-                variant="secondary"
-                size="sm"
+                variant="outline"
+                size="md"
                 icon="git-branch"
-                label="Worktree / CLI…"
+                label="工作树 / 终端…"
                 disabled={isBusy("create")}
                 onPress={() => openNewThreadDialog()}
               />
             </View>
             <If when={ptyPresets().length > 0}>
-              <View class="flex-row flex-wrap justify-center gap-1.5">
+              <View class="flex-row flex-wrap justify-center gap-2">
                 <Each of={ptyPresets().slice(0, 4)} key={(p) => p.id}>
                   {(preset) => (
                     <Button
                       variant="ghost"
-                      size="xs"
+                      size="sm"
                       icon={preset().isAgent ? "bot" : "terminal"}
                       label={preset().label}
                       disabled={isBusy("create")}
@@ -443,6 +410,7 @@ function EmptyTranscript() {
 
 export function Transcript() {
   let scrollRef: ScrollRef | undefined;
+  let lastOffsetY = 0;
   const pinnedToBottom = signal(true);
   const scrollToBottom = (animated: boolean) => {
     pinnedToBottom.set(true);
@@ -452,14 +420,13 @@ export function Transcript() {
     scrollToBottomTick();
     activeSessionId();
     pinnedToBottom.set(true);
+    lastOffsetY = 0;
     const frame = requestAnimationFrame(() => scrollRef?.scrollToEnd({ animated: false }));
     return () => cancelAnimationFrame(frame);
   });
   effect(() => {
     transcriptItems();
     showLiveWorking();
-    activeRun().streamingText;
-    activeRun().streamingReasoning;
     activeRun().activity;
     activeRun().currentTool;
     activeRun().currentToolTarget;
@@ -476,41 +443,44 @@ export function Transcript() {
       <Scroll
         ref={(ref) => { scrollRef = ref; }}
         class="min-h-0 flex-1"
-        contentClass={isRegular() ? "py-4" : "py-3"}
+        contentClass={isRegular() ? "py-6" : "py-4"}
         contentStyle={{ flexGrow: 1 }}
-        scrollEventThrottle={60}
+        scrollEventThrottle={16}
         onScroll={(event: ScrollEvent) => {
-          const distance = event.contentSize.height - (event.offset.y + event.size.height);
-          pinnedToBottom.set(distance <= 48);
+          const y = event.offset.y;
+          const distance = event.contentSize.height - (y + event.size.height);
+          if (y < lastOffsetY - 4 && distance > 32) {
+            pinnedToBottom.set(false);
+          } else {
+            pinnedToBottom.set(distance <= 48);
+          }
+          lastOffsetY = y;
         }}
       >
         <If
           when={!activeSnapshotLoading()}
           else={(
-            <View class="flex-1 items-center justify-center p-6">
-              <View class="items-center gap-2.5">
-                <BotHeroEmblem size="sm" />
-                <Text class={textClasses.secondary}>Loading conversation…</Text>
-              </View>
+            <View class="flex-1 items-center justify-center p-8">
+              <Text class={textClasses.secondary}>正在加载对话…</Text>
             </View>
           )}
         >
           <If when={hasTranscriptContent()} else={<EmptyTranscript />}>
-            <View class={`mx-auto w-full max-w-[780px] ${isRegular() ? "gap-4 px-4" : "gap-3 px-3"}`}>
+            <View class={`mx-auto w-full max-w-[780px] ${isRegular() ? "gap-6 px-6" : "gap-4 px-4"}`}>
               <Each of={groupTranscriptEntries(transcriptItems())} key={(entry) => entry.id}>
                 {(entry) => <GroupedEntryRow entry={entry()} />}
               </Each>
               <LiveWorkingRow />
               <If when={!activeWorking() && (activeStatus() === "failed" || activeStatus() === "cancelled" || activeStatus() === "interrupted")}>
-                <View class="flex-row items-center justify-between gap-2 rounded-(--radius-lg) bg-danger-soft px-3 py-2">
-                  <Text class="min-w-0 flex-1 text-[12px] leading-4 text-danger-foreground" style={{ numberOfLines: 2 }}>
-                    {activeRun().error || `Run ${activeStatus()}`}
+                <View class="flex-row items-center justify-between gap-3 rounded-(--radius-lg) border border-danger-border bg-danger-soft px-4 py-3">
+                  <Text class="min-w-0 flex-1 text-[13px] leading-5 text-danger-foreground" style={{ numberOfLines: 2 }}>
+                    {activeRun().error || `执行${activeStatus() === "cancelled" ? "已取消" : activeStatus() === "interrupted" ? "已中断" : "失败"}`}
                   </Text>
                   <Button
                     variant="secondary"
                     size="xs"
                     icon="refresh"
-                    label="Retry"
+                    label="重试"
                     disabled={isBusy("send") || connectionState() !== "online"}
                     onPress={() => void retryLastTurn()}
                   />
@@ -521,16 +491,16 @@ export function Transcript() {
         </If>
       </Scroll>
       <If when={!pinnedToBottom() && hasTranscriptContent()}>
-        <View class="absolute bottom-3 right-4">
+        <View class="absolute bottom-4 right-4">
           <Button
             variant="outline"
-            size="xs"
+            size="sm"
             icon="arrow-down"
-            class="rounded-(--radius-lg) bg-surface-overlay px-2.5"
-            label={activeWorking() ? "New output" : "Jump to bottom"}
+            class="rounded-(--radius-lg) bg-surface-overlay px-3"
+            label={activeWorking() ? "查看最新输出" : "回到底部"}
             style={{ boxShadow: elevatedShadow() }}
             onPress={() => scrollToBottom(true)}
-            accessibilityLabel="Jump to latest messages"
+            accessibilityLabel="滚动到最新消息"
           />
         </View>
       </If>

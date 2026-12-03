@@ -1,4 +1,4 @@
-import { Clipboard, effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, DiffView, type DiffViewRef, Input } from "nsh/base";
 import { compactPath, formatTime, oneLine } from "../../format";
 import {
@@ -49,10 +49,11 @@ import {
   inspectorOpen,
   pendingOutbox,
   reviewTab,
+  reviewWidth,
   superAgentBusy,
 } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
-import { Badge, Button, EmptyState, Icon, SegmentedControl, type SegmentedOption } from "../../ui";
+import { Badge, Button, CascadeMenu, type CascadeMenuItem, EmptyState, Icon, SegmentedControl, type SegmentedOption } from "../../ui";
 
 function outboxSummary(item: ReturnType<typeof pendingOutbox>[number]): string {
   if (item.kind === "pull_request") return String(item.body.title ?? "Pull request");
@@ -66,12 +67,24 @@ export function ChangesTab() {
   const commitMsg = signal("");
   const prFormOpen = signal(false);
   const prTitle = signal("");
+  const prBody = signal("");
   const prBase = signal("");
   const prDraft = signal(false);
   const newBranchOpen = signal(false);
   const newBranchName = signal("");
   const hunkIndex = signal(0);
   const confirmDiscardPath = signal<string | undefined>();
+
+  // 切换文件、提交或检查点时重置局部状态，避免旧编号或确认态残留
+  effect(() => {
+    activeSessionId();
+    selectedDiffPath();
+    selectedCommitHash();
+    selectedCheckpointId();
+    changesSourceMode();
+    hunkIndex.set(0);
+    confirmDiscardPath.set(undefined);
+  });
 
   effect(() => {
     const id = activeSessionId();
@@ -179,13 +192,52 @@ export function ChangesTab() {
     const title = prTitle().trim() || activeSnapshot()?.title || "";
     const url = await createActiveGitPr({
       title,
+      body: prBody().trim() || undefined,
       base: prBase().trim() || undefined,
       draft: prDraft(),
     });
     if (url) {
       prFormOpen.set(false);
       prTitle.set("");
+      prBody.set("");
     }
+  };
+
+  const canSplitDiff = () => isRegular() && reviewWidth() >= 500;
+
+  const gitExtraMenuItems = (): readonly CascadeMenuItem[] => {
+    const items: CascadeMenuItem[] = [
+      {
+        id: "git-branch",
+        label: "新建分支…",
+        icon: "git-branch",
+        onSelect: () => newBranchOpen.update((v) => !v),
+      },
+      {
+        id: "git-pull",
+        label: "拉取远端 (Pull)",
+        icon: "refresh",
+        disabled: gitActionBusy(),
+        onSelect: () => void pullActiveGit(),
+      },
+    ];
+    if ((gitStatusData()?.totalChanged ?? 0) > 0) {
+      items.push({
+        id: "git-stash",
+        label: "暂存改动 (Stash)",
+        disabled: gitActionBusy(),
+        onSelect: () => void stashActiveGit("push"),
+      });
+    }
+    if (stashEntries().length > 0) {
+      items.push({
+        id: "git-pop",
+        label: `恢复暂存 (${stashEntries().length})`,
+        disabled: gitActionBusy(),
+        onSelect: () => void stashActiveGit("pop"),
+      });
+    }
+    return items;
   };
 
   return (
@@ -194,16 +246,16 @@ export function ChangesTab() {
         <Scroll horizontal class="min-w-0 flex-1" contentClass="flex-row items-center">
           <SegmentedControl
             size="xs"
-            accessibilityLabel="Changes source"
+            accessibilityLabel="变更来源"
             value={!isGit() ? "checkpoints" : changesSourceMode()}
             options={(() => {
               const opts: SegmentedOption<"working" | "branch" | "history" | "checkpoints">[] = [];
               if (isGit()) {
-                opts.push({ value: "working", label: "Working" });
-                if (hasBaseRef()) opts.push({ value: "branch", label: "Base", accessibilityLabel: "Compare against base branch" });
-                opts.push({ value: "history", label: "Log", accessibilityLabel: "Commit history" });
+                opts.push({ value: "working", label: "工作区" });
+                if (hasBaseRef()) opts.push({ value: "branch", label: "基线", accessibilityLabel: "对比基线分支" });
+                opts.push({ value: "history", label: "提交", accessibilityLabel: "提交历史" });
               }
-              opts.push({ value: "checkpoints", label: "Saved", accessibilityLabel: "File checkpoints" });
+              opts.push({ value: "checkpoints", label: "检查点", accessibilityLabel: "文件检查点" });
               return opts;
             })()}
             onChange={(next) => {
@@ -218,28 +270,28 @@ export function ChangesTab() {
         </Scroll>
 
         <View class="shrink-0 flex-row items-center gap-1">
-          <If when={isRegular()}>
+          <If when={canSplitDiff()}>
             <BaseButton
               onPress={() => diffLayoutMode.set(diffLayoutMode() === "unified" ? "split" : "unified")}
-              accessibilityLabel="Toggle unified or split diff"
-              class={`rounded-(--radius) border border-border-subtle bg-background px-2 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              accessibilityLabel="切换统一或分栏 Diff"
+              class={`rounded-(--radius) border border-border-subtle bg-background px-2.5 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
             >
-              <Text class="text-[10.5px] font-medium leading-4 text-muted-foreground">
-                {diffLayoutMode() === "unified" ? "Unified" : "Split"}
+              <Text class="text-[12px] font-medium leading-4 text-muted-foreground">
+                {diffLayoutMode() === "unified" ? "单栏" : "分栏"}
               </Text>
             </BaseButton>
           </If>
           <Button
             variant="ghost"
             size="icon"
-            class="size-6 min-h-6 shrink-0"
+            class="size-7 min-h-7 shrink-0"
             busy={gitLoading() || checkpointsLoading()}
             onPress={() => {
               void refreshGitForActive({ forceNetwork: true });
               void refreshCheckpoints();
             }}
-            accessibilityLabel="Refresh diff"
-            tooltip="Refresh"
+            accessibilityLabel="刷新变更"
+            tooltip="刷新"
           >
             <Icon name="refresh" size="xs" tone="muted" />
           </Button>
@@ -551,32 +603,41 @@ export function ChangesTab() {
           </If>
 
           <If when={prFormOpen()}>
-            <View class="gap-1.5 rounded-(--radius-lg) bg-surface-soft p-2.5">
+            <View class="gap-2 rounded-(--radius-lg) bg-surface-soft p-3">
               <Input
                 value={prTitle()}
                 onChange={(e) => prTitle.set(e.value)}
-                placeholder={activeSnapshot()?.title || "PR title"}
-                accessibilityLabel="Pull request title"
-                class="rounded-(--radius) border border-input bg-background px-2 py-1 text-[11.5px] leading-4 text-foreground"
+                placeholder={activeSnapshot()?.title || "PR 标题"}
+                accessibilityLabel="PR 标题"
+                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[13px] leading-4 text-foreground"
               />
-              <View class="flex-row items-center gap-1.5">
+              <Input
+                multiline
+                value={prBody()}
+                onChange={(e) => prBody.set(e.value)}
+                placeholder="PR 变更说明（可选）…"
+                accessibilityLabel="PR 描述"
+                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] leading-4 text-foreground"
+                style={{ minHeight: 56, maxHeight: 110 }}
+              />
+              <View class="flex-row items-center gap-2">
                 <Input
                   value={prBase()}
                   onChange={(e) => prBase.set(e.value)}
-                  placeholder="Base branch (default)"
-                  accessibilityLabel="PR base branch"
-                  class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2 py-1 font-mono text-[11px] leading-4 text-foreground"
+                  placeholder="目标分支（默认）"
+                  accessibilityLabel="PR 目标分支"
+                  class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground"
                 />
                 <Button
                   variant={prDraft() ? "secondary" : "ghost"}
                   size="xs"
-                  label="Draft"
+                  label="草稿"
                   onPress={() => prDraft.update((v) => !v)}
                 />
                 <Button
                   variant="primary"
                   size="xs"
-                  label="Create"
+                  label="创建 PR"
                   busy={gitActionBusy()}
                   disabled={gitActionBusy()}
                   onPress={() => void submitPr()}
@@ -586,108 +647,77 @@ export function ChangesTab() {
           </If>
 
           <If when={newBranchOpen()}>
-            <View class="flex-row items-center gap-1.5 rounded-(--radius-lg) bg-surface-soft p-2">
+            <View class="flex-row items-center gap-2 rounded-(--radius-lg) bg-surface-soft p-2.5">
               <Input
                 value={newBranchName()}
                 onChange={(e) => newBranchName.set(e.value)}
                 onSubmit={() => { if (newBranchName().trim()) void submitNewBranch(); }}
-                placeholder="feat/new-branch"
-                accessibilityLabel="New branch name"
-                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2 py-1 font-mono text-[11px] leading-4 text-foreground"
+                placeholder="输入新分支名，例如 feat/xxx"
+                accessibilityLabel="新分支名称"
+                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground"
               />
               <Button
                 variant="primary"
                 size="xs"
-                label="Create"
+                label="创建"
                 disabled={!newBranchName().trim() || gitActionBusy()}
                 onPress={() => void submitNewBranch()}
               />
             </View>
           </If>
 
-          <View class="flex-row items-center gap-1.5">
+          <View class="flex-row items-center gap-2">
             <Input
               value={commitMsg()}
               onChange={(event) => commitMsg.set(event.value)}
               onSubmit={() => { if (commitMsg().trim()) void submitCommit(); }}
-              placeholder="Commit message…"
-              accessibilityLabel="Commit message"
-              class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2 py-1 text-[11.5px] leading-4 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              placeholder="输入提交信息…"
+              accessibilityLabel="提交信息"
+              class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[13px] leading-4 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             />
             <Button
               variant="ghost"
               size="icon"
-              class="size-6 min-h-6 shrink-0"
+              class="size-7 min-h-7 shrink-0"
               disabled={(gitStatusData()?.totalChanged ?? 0) === 0}
               onPress={() => commitMsg.set(suggestCommitMessage())}
-              accessibilityLabel="Suggest commit message"
-              tooltip="Auto-generate commit message"
+              accessibilityLabel="生成建议提交信息"
+              tooltip="自动生成提交信息"
             >
               <Icon name="sparkles" size="xs" tone="muted" />
             </Button>
             <Button
               variant="primary"
               size="xs"
-              label={selectedStagePaths().length > 0 ? `Commit (${selectedStagePaths().length})` : "Commit"}
+              label={selectedStagePaths().length > 0 ? `提交 (${selectedStagePaths().length})` : "提交"}
               disabled={!commitMsg().trim() || gitActionBusy() || (gitStatusData()?.totalChanged ?? 0) === 0}
               busy={gitActionBusy()}
               onPress={() => void submitCommit()}
             />
           </View>
 
-          <View class="flex-row flex-wrap items-center justify-between gap-1.5">
-            <View class="min-w-0 flex-1 flex-row items-center gap-1">
-              <Text class="min-w-0 flex-1 font-mono text-[10.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+          <View class="flex-row flex-wrap items-center justify-between gap-2">
+            <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+              <Text class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                 {gitStatusData()?.branch ?? "HEAD"}
-                {(gitStatusData()?.ahead ?? 0) > 0 ? ` · ↑${gitStatusData()!.ahead}` : ""}
-                {(gitStatusData()?.behind ?? 0) > 0 ? ` ↓${gitStatusData()!.behind}` : ""}
+                {(gitStatusData()?.ahead ?? 0) > 0 ? ` · 领先 ${gitStatusData()!.ahead}` : ""}
+                {(gitStatusData()?.behind ?? 0) > 0 ? ` · 落后 ${gitStatusData()!.behind}` : ""}
               </Text>
-              <Button
-                variant="ghost"
-                size="xs"
-                label="+ Branch"
-                onPress={() => newBranchOpen.update((v) => !v)}
-              />
             </View>
-            <View class="flex-row flex-wrap items-center gap-1">
+            <View class="flex-row items-center gap-1.5">
               <If when={commitMsg().trim().length > 0 && (gitStatusData()?.totalChanged ?? 0) > 0}>
                 <Button
                   variant="secondary"
                   size="xs"
-                  label="Commit & Push"
+                  label="提交并推送"
                   disabled={gitActionBusy()}
                   onPress={() => void submitCommitAndPush()}
                 />
               </If>
               <Button
-                variant="ghost"
-                size="xs"
-                label="Pull"
-                disabled={gitActionBusy()}
-                onPress={() => void pullActiveGit()}
-              />
-              <If when={(gitStatusData()?.totalChanged ?? 0) > 0}>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  label="Stash"
-                  disabled={gitActionBusy()}
-                  onPress={() => void stashActiveGit("push")}
-                />
-              </If>
-              <If when={stashEntries().length > 0}>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  label={`Pop (${stashEntries().length})`}
-                  disabled={gitActionBusy()}
-                  onPress={() => void stashActiveGit("pop")}
-                />
-              </If>
-              <Button
                 variant="secondary"
                 size="xs"
-                label="Push"
+                label="推送"
                 disabled={gitActionBusy()}
                 onPress={() => void pushActiveGit()}
               />
@@ -695,12 +725,27 @@ export function ChangesTab() {
                 variant={prFormOpen() ? "secondary" : "outline"}
                 size="xs"
                 icon="arrow-up-right"
-                label="PR"
+                label={prStatusData()?.hasPr ? `PR #${prStatusData()!.number ?? ""}` : "创建 PR"}
                 disabled={gitActionBusy()}
                 onPress={() => {
+                  const existingUrl = prStatusData()?.url;
+                  if (prStatusData()?.hasPr && existingUrl) {
+                    void openUrl(existingUrl).catch(() => {
+                      void Clipboard.writeText(existingUrl);
+                      showToast("已复制 PR 链接");
+                    });
+                    return;
+                  }
                   if (!prTitle().trim() && activeSnapshot()?.title) prTitle.set(activeSnapshot()!.title);
                   prFormOpen.update((v) => !v);
                 }}
+              />
+              <CascadeMenu
+                items={gitExtraMenuItems()}
+                placement="top"
+                align="end"
+                accessibilityLabel="更多 Git 操作"
+                trigger={<Icon name="more" size="xs" tone="muted" />}
               />
             </View>
           </View>

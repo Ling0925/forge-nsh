@@ -17,9 +17,12 @@ import { focusRingClass, motionClasses, textClasses } from "../../theme";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
+import { Switch } from "../../ui/switch";
+import { Field } from "./SettingsControls";
 
 export function SuperAgentSettings() {
   const busy = signal(false);
+  const confirmRemoveProfileId = signal<string | undefined>();
   const error = signal<string | undefined>();
   const notice = signal<string | undefined>();
 
@@ -403,17 +406,34 @@ export function SuperAgentSettings() {
                     >
                       <Icon name="edit" size="xs" tone="muted" />
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      class="size-6 min-h-6"
-                      disabled={busy()}
-                      onPress={() => void removeProfile(profile().id)}
-                      accessibilityLabel={`Remove ${profile().name}`}
-                      tooltip="Remove profile"
+                    <If
+                      when={confirmRemoveProfileId() === profile().id}
+                      else={(
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          class="size-7 min-h-7"
+                          disabled={busy()}
+                          onPress={() => confirmRemoveProfileId.set(profile().id)}
+                          accessibilityLabel={`删除角色 ${profile().name}`}
+                          tooltip="删除角色"
+                        >
+                          <Icon name="close" size="xs" tone="danger" />
+                        </Button>
+                      )}
                     >
-                      <Icon name="close" size="xs" tone="danger" />
-                    </Button>
+                      <Button variant="ghost" size="xs" label="取消" onPress={() => confirmRemoveProfileId.set(undefined)} />
+                      <Button
+                        variant="danger"
+                        size="xs"
+                        label="确认删除"
+                        disabled={busy()}
+                        onPress={() => {
+                          confirmRemoveProfileId.set(undefined);
+                          void removeProfile(profile().id);
+                        }}
+                      />
+                    </If>
                   </View>
                 </View>
               )}
@@ -422,61 +442,84 @@ export function SuperAgentSettings() {
         </If>
       </View>
 
-      <View class="gap-3">
+      <View class="gap-4">
         <View class="flex-row items-center justify-between gap-2">
-          <Text class={textClasses.heading}>Configuration</Text>
-          <BaseButton
-            onPress={() => enabled.update((v) => !v)}
-            class={`rounded-(--radius) px-2.5 py-1 ${motionClasses.color} ${focusRingClass} ${
-              enabled() ? "bg-primary-soft" : "bg-surface-soft"
-            }`}
-          >
-            <Text class={`text-[11.5px] font-semibold ${enabled() ? "text-primary" : "text-muted-foreground"}`}>
-              {enabled() ? "Enabled" : "Disabled"}
-            </Text>
-          </BaseButton>
+          <Text class={textClasses.heading}>超级代理配置</Text>
+          <Switch
+            checked={enabled()}
+            label={enabled() ? "已启用" : "已停用"}
+            onChange={(val) => enabled.set(val)}
+          />
         </View>
 
-        <View class="gap-2.5">
-          <Input
-            value={saWorkspace()}
-            onChange={(e) => saWorkspace.set(e.value)}
-            placeholder="Git workspace path"
-            class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground"
-          />
-          <View class={isRegular() ? "flex-row gap-2" : "flex-col gap-2"}>
+        <View class="gap-3">
+          <Field label="Git 工作区路径">
             <Input
-              value={routerProfileId()}
-              onChange={(e) => routerProfileId.set(e.value)}
-              placeholder="Router profile ID"
-              class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground"
+              value={saWorkspace()}
+              onChange={(e) => saWorkspace.set(e.value)}
+              placeholder="Git 仓库绝对路径"
+              accessibilityLabel="Git 工作区路径"
+              class="rounded-(--radius) border border-input bg-background px-3 py-2 font-mono text-[13px] text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             />
-            <Input
-              value={workerProfileId()}
-              onChange={(e) => workerProfileId.set(e.value)}
-              placeholder="Worker profile ID"
-              class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground"
-            />
-            <Input
-              value={maxWorkers()}
-              onChange={(e) => maxWorkers.set(e.value)}
-              placeholder="Max workers"
-              class={isRegular() ? "w-24 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground" : "rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground"}
-            />
+          </Field>
+          <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
+            <View class="min-w-0 flex-1">
+              <Field label="Router 角色 ID">
+                <Input
+                  value={routerProfileId()}
+                  onChange={(e) => routerProfileId.set(e.value)}
+                  placeholder="Router 角色 ID"
+                  accessibilityLabel="Router 角色 ID"
+                  class="rounded-(--radius) border border-input bg-background px-3 py-2 font-mono text-[13px] text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                />
+              </Field>
+            </View>
+            <View class="min-w-0 flex-1">
+              <Field label="Worker 角色 ID">
+                <Input
+                  value={workerProfileId()}
+                  onChange={(e) => workerProfileId.set(e.value)}
+                  placeholder="Worker 角色 ID"
+                  accessibilityLabel="Worker 角色 ID"
+                  class="rounded-(--radius) border border-input bg-background px-3 py-2 font-mono text-[13px] text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                />
+              </Field>
+            </View>
+            <View class={isRegular() ? "w-28" : "w-full"}>
+              <Field label="最大并发数">
+                <Input
+                  value={maxWorkers()}
+                  onChange={(e) => maxWorkers.set(e.value)}
+                  placeholder="2"
+                  accessibilityLabel="最大 Worker 并发数"
+                  class="rounded-(--radius) border border-input bg-background px-3 py-2 font-mono text-[13px] text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                />
+              </Field>
+            </View>
           </View>
-          <View class={isRegular() ? "flex-row gap-2" : "flex-col gap-2"}>
-            <Input
-              value={githubLogin()}
-              onChange={(e) => githubLogin.set(e.value)}
-              placeholder="GitHub login"
-              class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground"
-            />
-            <Input
-              value={webhookPort()}
-              onChange={(e) => webhookPort.set(e.value)}
-              placeholder="Webhook port"
-              class={isRegular() ? "w-28 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground" : "rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground"}
-            />
+          <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
+            <View class="min-w-0 flex-1">
+              <Field label="GitHub 账号">
+                <Input
+                  value={githubLogin()}
+                  onChange={(e) => githubLogin.set(e.value)}
+                  placeholder="GitHub 用户名"
+                  accessibilityLabel="GitHub 账号"
+                  class="rounded-(--radius) border border-input bg-background px-3 py-2 font-mono text-[13px] text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                />
+              </Field>
+            </View>
+            <View class={isRegular() ? "w-32" : "w-full"}>
+              <Field label="Webhook 端口">
+                <Input
+                  value={webhookPort()}
+                  onChange={(e) => webhookPort.set(e.value)}
+                  placeholder="8787"
+                  accessibilityLabel="Webhook 监听端口"
+                  class="rounded-(--radius) border border-input bg-background px-3 py-2 font-mono text-[13px] text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                />
+              </Field>
+            </View>
           </View>
           <Input
             value={githubRepos()}

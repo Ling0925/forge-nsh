@@ -74,23 +74,23 @@ function CenterStage() {
     <View class="h-full min-w-0 flex-1 bg-background">
       <CenterHeader />
       <If when={isCompact() && fleetCounts().blocked > 0}>
-        <View class="flex-row items-center justify-between gap-2 border-b border-warning-border bg-warning-soft px-2.5 py-1.5">
+        <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-3 py-2">
           <BaseButton
             onPress={() => void jumpToNextBlocked()}
-            accessibilityLabel="Jump to next item needing attention"
+            accessibilityLabel="跳转到下一个待处理事项"
             class="min-w-0 flex-1 flex-row items-center gap-2"
           >
-            <View class="size-1.5 shrink-0 rounded-full bg-warning" />
-            <Text class="min-w-0 flex-1 text-[12px] font-semibold leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-              {fleetCounts().blocked} needs attention
+            <View class="size-2 shrink-0 rounded-full bg-danger" />
+            <Text class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+              {fleetCounts().blocked} 项待处理
             </Text>
           </BaseButton>
-          <View class="shrink-0 flex-row items-center gap-1">
+          <View class="shrink-0 flex-row items-center gap-2">
             <If when={activeDismissableBlocked()}>
               <Button
                 variant="secondary"
                 size="xs"
-                label={fleetCounts().blocked > 1 ? "Clear all" : "Dismiss"}
+                label={fleetCounts().blocked > 1 ? "全部忽略" : "忽略"}
                 onPress={() => {
                   if (fleetCounts().blocked > 1) {
                     dismissAllBlockedNotices();
@@ -104,7 +104,7 @@ function CenterStage() {
             <Button
               variant="ghost"
               size="xs"
-              label={fleetCounts().blocked === 1 && activeDismissableBlocked() ? "Done" : "Next →"}
+              label={fleetCounts().blocked === 1 && activeDismissableBlocked() ? "完成" : "查看"}
               onPress={() => void jumpToNextBlocked()}
             />
           </View>
@@ -348,8 +348,8 @@ function App() {
         if (perm === "granted") {
           void Notifications.show({
             id: "forge-nsh-attention",
-            title: "Forge NSH needs attention",
-            body: `${blocked} ${blocked === 1 ? "item requires" : "items require"} your action`,
+            title: "Forge NSH 有待处理事项",
+            body: `当前有 ${blocked} 项任务需要你介入确认`,
           });
         }
       }).catch(() => {});

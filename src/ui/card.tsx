@@ -7,13 +7,14 @@ export interface CardProps extends ViewProps {
   soft?: boolean;
 }
 
+/** 单层表面卡片：用清晰留白替代多余分割线与嵌套框。 */
 export function Card(props: CardProps) {
   const [own, rest] = split(props, ["elevated", "soft", "class", "style", "children"]);
   return (
     <View
       {...rest}
-      class={`rounded-(--radius-xl) border ${
-        own.soft ? "border-border-subtle bg-surface-soft" : "border-border bg-card"
+      class={`rounded-(--radius-xl) ${
+        own.soft ? "bg-surface-soft" : "border border-border-subtle bg-card"
       } ${own.class ?? ""}`}
       style={own.elevated ? { boxShadow: cardShadow(), ...(typeof own.style === "object" && own.style ? own.style : {}) } : own.style}
     >
@@ -25,7 +26,7 @@ export function Card(props: CardProps) {
 export function CardHeader(props: ViewProps) {
   const [own, rest] = split(props, ["class", "children"]);
   return (
-    <View {...rest} class={`gap-1 border-b border-border-subtle px-4 py-3 ${own.class ?? ""}`}>
+    <View {...rest} class={`gap-1 px-6 pt-6 pb-2 ${own.class ?? ""}`}>
       {own.children}
     </View>
   );
@@ -42,7 +43,7 @@ export function CardDescription(props: { children?: JSX.Element | string; class?
 export function CardContent(props: ViewProps) {
   const [own, rest] = split(props, ["class", "children"]);
   return (
-    <View {...rest} class={`gap-3.5 p-4 ${own.class ?? ""}`}>
+    <View {...rest} class={`gap-4 px-6 py-4 ${own.class ?? ""}`}>
       {own.children}
     </View>
   );
@@ -51,7 +52,7 @@ export function CardContent(props: ViewProps) {
 export function CardFooter(props: ViewProps) {
   const [own, rest] = split(props, ["class", "children"]);
   return (
-    <View {...rest} class={`flex-row flex-wrap items-center justify-between gap-3 border-t border-border-subtle px-4 py-3 ${own.class ?? ""}`}>
+    <View {...rest} class={`flex-row flex-wrap items-center justify-between gap-3 px-6 pt-2 pb-6 ${own.class ?? ""}`}>
       {own.children}
     </View>
   );

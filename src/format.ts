@@ -55,23 +55,23 @@ export function formatNumber(value: number | undefined): string {
 
 export function statusLabel(status: string | undefined): string {
   switch (status) {
-    case "running": return "Running";
-    case "awaiting_approval": return "Approval";
-    case "completed": return "Completed";
-    case "cancelled": return "Cancelled";
-    case "failed": return "Failed";
-    case "interrupted": return "Interrupted";
-    case "idle": return "Idle";
-    default: return "Idle";
+    case "running": return "运行中";
+    case "awaiting_approval": return "待审批";
+    case "completed": return "已完成";
+    case "cancelled": return "已取消";
+    case "failed": return "执行失败";
+    case "interrupted": return "已中断";
+    case "idle": return "空闲";
+    default: return "空闲";
   }
 }
 
 export function permissionLabel(permission: string | undefined): string {
   switch (permission) {
-    case "unrestricted": return "Auto";
-    case "workspace": return "Ask";
-    case "readonly": return "Read only";
-    default: return "Ask";
+    case "unrestricted": return "自动";
+    case "workspace": return "询问";
+    case "readonly": return "只读";
+    default: return "询问";
   }
 }
 

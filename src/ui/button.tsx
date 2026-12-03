@@ -15,35 +15,35 @@ export interface UiButtonProps extends ButtonProps {
   children?: JSX.Element;
 }
 
-const baseClass = `group flex-row items-center justify-center gap-1.5 rounded-(--radius) font-medium ${motionClasses.color} ${focusRingClass} disabled:text-control-disabled-foreground`;
+const baseClass = `group flex-row items-center justify-center gap-2 rounded-(--radius) font-medium ${motionClasses.color} ${focusRingClass} disabled:text-control-disabled-foreground`;
 
 const variantClasses: Record<ButtonVariant, string> = {
-  primary: "border border-primary-hover/40 bg-primary text-primary-foreground enabled:hover:bg-primary-hover enabled:active:bg-primary-active disabled:border-transparent disabled:bg-control-disabled",
+  primary: "border border-transparent bg-primary text-primary-foreground enabled:hover:bg-primary-hover enabled:active:bg-primary-active disabled:bg-control-disabled",
   secondary: "border border-border bg-secondary text-secondary-foreground enabled:hover:border-border-strong enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed disabled:border-transparent disabled:bg-control-disabled",
   outline: "border border-border bg-transparent text-foreground enabled:hover:border-border-strong enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed disabled:border-border-subtle disabled:bg-transparent",
   ghost: "border border-transparent bg-transparent text-muted-foreground enabled:hover:bg-surface-hover enabled:hover:text-foreground enabled:active:bg-surface-pressed",
   danger: "border border-danger-border bg-danger-soft text-danger-foreground enabled:hover:bg-danger-hover disabled:border-border-subtle disabled:bg-control-disabled",
-  nav: "w-full items-stretch justify-start border border-transparent bg-transparent px-2 py-1.5 text-left enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed selected:border-border-subtle selected:bg-sidebar-accent selected:hover:bg-sidebar-accent",
+  nav: "w-full items-stretch justify-start border border-transparent bg-transparent px-3 py-2 text-left enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed selected:bg-sidebar-accent selected:hover:bg-sidebar-accent",
 };
 
 const sizeClasses: Record<ButtonSize, string> = {
-  xs: "min-h-6 px-2 py-0.5",
-  sm: "min-h-7 px-2.5 py-1",
-  md: "min-h-8 px-3 py-1",
-  icon: "size-7 min-h-7 p-0",
+  xs: "min-h-7 px-2.5 py-1",
+  sm: "min-h-8 px-3 py-1",
+  md: "min-h-9 px-4 py-2",
+  icon: "size-8 min-h-8 p-0",
 };
 
 const labelSizeClasses: Record<ButtonSize, string> = {
-  xs: "text-[11px] leading-4",
-  sm: "text-[12px] leading-4",
-  md: "text-[12px] leading-4",
-  icon: "text-[12px] leading-4",
+  xs: "text-[12px] leading-4",
+  sm: "text-[13px] leading-4",
+  md: "text-[14px] leading-5",
+  icon: "text-[13px] leading-4",
 };
 
 const iconSizeMap: Record<ButtonSize, IconSize> = {
   xs: "xs",
   sm: "sm",
-  md: "sm",
+  md: "md",
   icon: "sm",
 };
 
@@ -72,7 +72,7 @@ function textClass(variant: ButtonVariant | undefined, size: ButtonSize | undefi
   return `font-medium ${labelSizeClasses[size ?? "md"]} ${labelVariantClasses[variant ?? "primary"]}`;
 }
 
-/** Styled button over `nsh/base`'s Button on a compact 4px grid with Reicon support. */
+/** 遵循 4px 栅格与无障碍触控尺寸的纯色极简按钮。 */
 export function Button(props: UiButtonProps) {
   const [own, rest] = split(props, ["variant", "size", "label", "icon", "class", "children"]);
   const variant = () => own.variant ?? "primary";

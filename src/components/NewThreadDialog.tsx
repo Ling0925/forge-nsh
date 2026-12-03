@@ -24,6 +24,7 @@ import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../t
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
+import { SegmentedControl } from "../ui/segmented-control";
 
 const ISOLATION_OPTIONS: readonly { value: ThreadIsolation; label: string }[] = [
   { value: "worktree", label: "Worktree" },
@@ -167,41 +168,39 @@ export function NewThreadDialog() {
       class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-14 px-4" : "mt-4 px-2.5"}`}
     >
       <View
-        class={`gap-3 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-4" : "p-3.5"}`}
+        class={`gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
         style={{ boxShadow: elevatedShadow() }}
       >
         <View class="flex-row items-center justify-between gap-2">
-          <Text class={textClasses.heading}>New thread</Text>
-          <Button variant="ghost" size="icon" onPress={close} accessibilityLabel="Close dialog">
-            <Icon name="close" size="xs" tone="muted" />
+          <Text class={textClasses.heading}>新建线程</Text>
+          <Button variant="ghost" size="icon" onPress={close} accessibilityLabel="关闭新建线程窗口">
+            <Icon name="close" size="sm" tone="muted" />
           </Button>
         </View>
 
-        <Scroll style={{ maxHeight: isRegular() ? 520 : 420 }} contentClass="gap-3.5">
+        <Scroll style={{ maxHeight: isRegular() ? 520 : 420 }} contentClass="gap-4">
+        <View class="gap-2">
+          <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">线程标题（可选）</Text>
+          <Input
+            value={title()}
+            onChange={(event) => title.set(event.value)}
+            placeholder="留空则根据首条消息自动命名"
+            accessibilityLabel="线程标题"
+            class="rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          />
+        </View>
 
         <View class="gap-2">
-          <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Engine</Text>
-          <View class="flex-row items-center gap-1 rounded-(--radius) bg-surface-soft p-1">
-            {([
-              { value: "forge", label: "Forge (Hybrid)" },
-              { value: "pty", label: "CLI Agent / PTY" },
-            ] as const).map((opt) => {
-              const active = () => engine() === opt.value;
-              return (
-                <BaseButton
-                  selected={active()}
-                  onPress={() => engine.set(opt.value)}
-                  class={`flex-1 items-center justify-center rounded-(--radius-sm) px-3 py-1.5 ${motionClasses.color} ${focusRingClass} ${
-                    active() ? "bg-surface-raised" : "bg-transparent hover:bg-surface-hover"
-                  }`}
-                >
-                  <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"}`}>
-                    {opt.label}
-                  </Text>
-                </BaseButton>
-              );
-            })}
-          </View>
+          <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">执行引擎</Text>
+          <SegmentedControl
+            accessibilityLabel="执行引擎"
+            value={engine()}
+            options={[
+              { value: "forge", label: "Forge 混合对话" },
+              { value: "pty", label: "CLI 代理 / 终端" },
+            ]}
+            onChange={(next) => engine.set(next)}
+          />
           <If when={engine() === "pty"}>
             <Scroll horizontal contentClass="flex-row gap-1.5">
               <Each of={ptyPresets()} key={(p) => p.id}>

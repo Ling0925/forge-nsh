@@ -1,4 +1,4 @@
-import { effect, horizontalSizeClass, Scroll, Text, View } from "nsh";
+import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { attentionDotClass } from "../../fleet";
 import type { PtyPaneSummary } from "../../pty-client";
@@ -28,6 +28,7 @@ import { TerminalPane } from "./TerminalPane";
 
 export function TerminalDock(props: { full?: boolean }) {
   const isRegular = () => horizontalSizeClass() === "regular";
+  const focusedSide = signal<"primary" | "secondary">("primary");
   const threadId = () => activeSessionId();
   const threadCwd = () =>
     activeSnapshot()?.workspace ||
@@ -93,7 +94,7 @@ export function TerminalDock(props: { full?: boolean }) {
     if (scripts.length > 0) {
       items.push({
         id: "scripts-group",
-        label: `Run script (${scripts.length})`,
+        label: `运行项目脚本 (${scripts.length})`,
         icon: "bolt",
         children: scripts.slice(0, 14).map((script) => ({
           id: `script:${script.name}`,
@@ -130,31 +131,43 @@ export function TerminalDock(props: { full?: boolean }) {
         <Scroll horizontal contentClass="flex-row items-center gap-1" class="min-w-0 flex-1">
           <Each of={visiblePanes()} key={(p) => p.id}>
             {(pane) => {
-              const selected = () => primaryId() === pane().id;
+              const isInSplit = () => secondaryId() !== undefined;
+              const selected = () =>
+                isInSplit()
+                  ? (focusedSide() === "secondary" ? secondaryId() === pane().id : primaryId() === pane().id)
+                  : primaryId() === pane().id;
               return (
                 <View class="flex-row items-center">
                   <BaseButton
                     selected={selected()}
                     onPress={() => {
-                      activePaneId.set(pane().id);
-                      if (zoomedPaneId() && zoomedPaneId() !== pane().id) zoomedPaneId.set(pane().id);
+                      if (secondaryId() === pane().id) {
+                        // 点击副窗格标签只切换焦点，不销毁分屏
+                        focusedSide.set("secondary");
+                        if (zoomedPaneId()) zoomedPaneId.set(pane().id);
+                      } else {
+                        focusedSide.set("primary");
+                        activePaneId.set(pane().id);
+                        if (zoomedPaneId() && zoomedPaneId() !== pane().id) zoomedPaneId.set(pane().id);
+                      }
                     }}
-                    accessibilityLabel={`Select terminal ${pane().title}`}
-                    class={`flex-row items-center gap-1.5 rounded-(--radius) px-2 py-1 ${motionClasses.color} ${focusRingClass} ${
+                    accessibilityLabel={`切换到终端 ${pane().title}`}
+                    class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${motionClasses.color} ${focusRingClass} ${
                       selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                     }`}
                   >
                     <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane().state)}`} />
-                    <Text class={`text-[11.5px] leading-4 ${selected() ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
+                    <Text class={`text-[12px] leading-4 ${selected() ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
                       {pane().title}
                     </Text>
                   </BaseButton>
                   <Button
                     variant="ghost"
                     size="icon"
-                    class="size-5 min-h-5"
+                    class="size-6 min-h-6"
                     onPress={() => void closePane(pane().id)}
-                    accessibilityLabel={`Close ${pane().title}`}
+                    accessibilityLabel={`关闭终端 ${pane().title}`}
+                    tooltip="关闭并结束终端进程"
                   >
                     <Icon name="close" size="xs" tone="muted" />
                   </Button>
@@ -163,7 +176,7 @@ export function TerminalDock(props: { full?: boolean }) {
             }}
           </Each>
           <If when={visiblePanes().length === 0}>
-            <Text class={textClasses.secondary}>No active terminal</Text>
+            <Text class={textClasses.secondary}>暂无活跃终端</Text>
           </If>
         </Scroll>
 
@@ -172,13 +185,13 @@ export function TerminalDock(props: { full?: boolean }) {
             <Button
               variant="ghost"
               size="icon"
-              class="size-6 min-h-6"
+              class="size-7 min-h-7"
               disabled={ptyBusy()}
               onPress={() => {
                 const id = primaryId();
                 if (id) void restartPaneById(id);
               }}
-              accessibilityLabel="Restart terminal"
+              accessibilityLabel="重启终端"
             >
               <Icon name="refresh" size="xs" tone="accent" />
             </Button>
@@ -187,12 +200,12 @@ export function TerminalDock(props: { full?: boolean }) {
             <Button
               variant="ghost"
               size="icon"
-              class="size-6 min-h-6"
+              class="size-7 min-h-7"
               onPress={() => {
                 const id = primaryId();
                 if (id) void settlePaneById(id);
               }}
-              accessibilityLabel="Settle terminal status"
+              accessibilityLabel="标记终端已处理"
             >
               <Icon name="check" size="xs" tone="accent" />
             </Button>
@@ -201,32 +214,35 @@ export function TerminalDock(props: { full?: boolean }) {
             <Button
               variant="ghost"
               size="xs"
-              label="Unsplit"
-              onPress={() => clearSplit()}
+              label="取消分屏"
+              onPress={() => {
+                focusedSide.set("primary");
+                clearSplit();
+              }}
             />
           </If>
           <If when={isRegular() && primaryId() !== undefined}>
             <Button
               variant="ghost"
               size="xs"
-              label={paneSplitAxis() === "horizontal" ? "Split H" : "Split V"}
+              label={paneSplitAxis() === "horizontal" ? "左右分屏" : "上下分屏"}
               disabled={ptyBusy()}
               onPress={() => launchPreset("shell", paneSplitAxis())}
-              tooltip="Split terminal pane (⌘D)"
+              tooltip="分屏终端窗格 (⌘D)"
             />
           </If>
           <CascadeMenu
             items={spawnMenuItems()}
             placement={isRegular() ? "top" : "bottom"}
             align="end"
-            accessibilityLabel="New terminal or CLI agent"
+            accessibilityLabel="新建终端或 CLI 代理"
             trigger={<Icon name="plus" size="xs" tone="default" />}
           />
           <If when={isRegular() && !isPurePty()}>
             <Button
               variant="ghost"
               size="xs"
-              label={props.full ? "Split" : "Full"}
+              label={props.full ? "分栏" : "全屏"}
               onPress={() => stageMode.set(props.full ? "split" : "terminal")}
             />
           </If>
@@ -234,12 +250,12 @@ export function TerminalDock(props: { full?: boolean }) {
             <Button
               variant="ghost"
               size="icon"
-              class="size-6 min-h-6"
+              class="size-7 min-h-7"
               onPress={() => stageMode.set("chat")}
-              accessibilityLabel="Hide terminal dock"
-              tooltip="Hide terminal (⌘`)"
+              accessibilityLabel="收起终端面板"
+              tooltip="收起终端面板，后台进程保持运行 (⌘`)"
             >
-              <Icon name="close" size="xs" tone="muted" />
+              <Icon name="chevron-down" size="xs" tone="muted" />
             </Button>
           </If>
         </View>
@@ -248,9 +264,9 @@ export function TerminalDock(props: { full?: boolean }) {
       <If
         when={primaryId() !== undefined}
         else={(
-          <View class="flex-1 items-center justify-center gap-3 p-6">
+          <View class="flex-1 items-center justify-center gap-4 p-6">
             <Text class={textClasses.secondary} style={{ textAlign: "center" }}>
-              Launch a persistent shell or CLI agent in this workspace
+              在当前工作区启动持久化终端或 CLI 代理
             </Text>
             <View class="flex-row flex-wrap justify-center gap-2">
               <Each of={ptyPresets()} key={(p) => p.id}>
@@ -278,10 +294,20 @@ export function TerminalDock(props: { full?: boolean }) {
               handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
             >
               <ResizablePanel minSize={180}>
-                <TerminalPane paneId={primaryId()!} />
+                <View
+                  class={`h-full min-h-0 flex-1 border-t-2 ${focusedSide() === "primary" ? "border-primary" : "border-transparent"}`}
+                  onPress={() => focusedSide.set("primary")}
+                >
+                  <TerminalPane paneId={primaryId()!} />
+                </View>
               </ResizablePanel>
               <ResizablePanel minSize={180}>
-                <TerminalPane paneId={secondaryId()!} />
+                <View
+                  class={`h-full min-h-0 flex-1 border-t-2 ${focusedSide() === "secondary" ? "border-primary" : "border-transparent"}`}
+                  onPress={() => focusedSide.set("secondary")}
+                >
+                  <TerminalPane paneId={secondaryId()!} />
+                </View>
               </ResizablePanel>
             </ResizablePanelGroup>
           )}

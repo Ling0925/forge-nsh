@@ -1,5 +1,5 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Editor, Tree, type TreeItem } from "nsh/base";
+import { Button as BaseButton, Editor, ResizablePanel, ResizablePanelGroup, Tree, type TreeItem } from "nsh/base";
 import { workspaceDisplayName } from "../../fleet";
 import { compactPath } from "../../format";
 import {
@@ -129,143 +129,224 @@ export function FilesTab() {
         </Scroll>
       </If>
 
-      <View class="min-h-0 flex-1 overflow-hidden rounded-(--radius-lg) bg-background">
-        <Tree
-          items={treeItems()}
-          expanded={[...fileExpandedDirs()]}
-          selected={selectedFilePath() ?? null}
-          accessibilityLabel="Workspace files"
-          class="h-full w-full"
-          listClass="gap-0.5 p-1"
-          itemClass="rounded-(--radius) px-2 py-1 hover:bg-surface-hover selected:bg-surface-hover"
-          onExpandedChange={(event) => fileExpandedDirs.set(event.expanded)}
-          onExpand={(event) => {
-            if (!fileEntriesByDir()[event.id]) {
-              void loadWorkspaceDirectory(event.id);
-            }
-          }}
-          onSelectedChange={(event) => {
-            const entries = Object.values(fileEntriesByDir()).flat();
-            const match = entries.find((item) => item.path === event.selected);
-            if (match?.kind === "file") {
-              void openWorkspaceFile(match.path);
-            }
-          }}
-          onAction={(event) => {
-            const entries = Object.values(fileEntriesByDir()).flat();
-            const match = entries.find((item) => item.path === event.id);
-            if (match?.kind === "file") {
-              void openWorkspaceFile(match.path);
-            }
-          }}
-          renderItem={(entry) => (
-            <View
-              class="flex-row items-center gap-1.5"
-              style={{ paddingLeft: entry.depth * 12 }}
-            >
-              <Icon
-                name={entry.folder ? "folder" : "file"}
-                size="xs"
-                tone={entry.folder ? "accent" : "muted"}
-              />
-              <Text
-                class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-foreground"
-                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-              >
-                {entry.label}
-              </Text>
-            </View>
-          )}
-          empty={(
-            <EmptyState
-              icon="folder"
-              title={filesLoading() ? "Loading files…" : "No files available"}
-              description={filesLoading() ? undefined : "This workspace directory appears empty"}
-            />
-          )}
-        />
-      </View>
-
-      <If when={filePreview() !== undefined}>
-        <View class="min-h-0 flex-1 gap-1.5">
-          <View class="flex-row items-center justify-between gap-1.5">
-            <Text
-              class="min-w-0 flex-1 font-mono text-[11px] font-medium leading-4 text-foreground"
-              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-            >
-              {compactPath(filePreview()!.path, 26)}{isDirty() ? " •" : ""}
-            </Text>
-            <View class="shrink-0 flex-row items-center gap-1">
-              <If when={!filePreview()!.binary && !filePreview()!.truncated && Boolean(filePreview()!.path)}>
-                <If
-                  when={editing()}
-                  else={(
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      icon="edit"
-                      label="Edit"
-                      onPress={() => {
-                        editDraft.set(filePreview()!.content);
-                        editing.set(true);
-                      }}
-                    />
-                  )}
+      <If
+        when={filePreview() !== undefined}
+        else={(
+          <View class="min-h-0 flex-1 overflow-hidden rounded-(--radius-lg) bg-background">
+            <Tree
+              items={treeItems()}
+              expanded={[...fileExpandedDirs()]}
+              selected={selectedFilePath() ?? null}
+              accessibilityLabel="工作区文件树"
+              class="h-full w-full"
+              listClass="gap-1 p-2"
+              itemClass="rounded-(--radius) px-2 py-1.5 hover:bg-surface-hover selected:bg-surface-hover"
+              onExpandedChange={(event) => fileExpandedDirs.set(event.expanded)}
+              onExpand={(event) => {
+                if (!fileEntriesByDir()[event.id]) {
+                  void loadWorkspaceDirectory(event.id);
+                }
+              }}
+              onSelectedChange={(event) => {
+                const entries = Object.values(fileEntriesByDir()).flat();
+                const match = entries.find((item) => item.path === event.selected);
+                if (match?.kind === "file") {
+                  void openWorkspaceFile(match.path);
+                }
+              }}
+              onAction={(event) => {
+                const entries = Object.values(fileEntriesByDir()).flat();
+                const match = entries.find((item) => item.path === event.id);
+                if (match?.kind === "file") {
+                  void openWorkspaceFile(match.path);
+                }
+              }}
+              renderItem={(entry) => (
+                <View
+                  class="flex-row items-center gap-2"
+                  style={{ paddingLeft: entry.depth * 12 }}
                 >
+                  <Icon
+                    name={entry.folder ? "folder" : "file"}
+                    size="xs"
+                    tone={entry.folder ? "accent" : "muted"}
+                  />
+                  <Text
+                    class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
+                    style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                  >
+                    {entry.label}
+                  </Text>
+                </View>
+              )}
+              empty={(
+                <EmptyState
+                  icon="folder"
+                  title={filesLoading() ? "正在加载文件…" : "目录为空"}
+                />
+              )}
+            />
+          </View>
+        )}
+      >
+        <ResizablePanelGroup
+          axis="vertical"
+          class="min-h-0 flex-1"
+          handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
+        >
+          <ResizablePanel minSize={120}>
+            <View class="h-full min-h-0 overflow-hidden rounded-(--radius-lg) bg-background">
+              <Tree
+                items={treeItems()}
+                expanded={[...fileExpandedDirs()]}
+                selected={selectedFilePath() ?? null}
+                accessibilityLabel="工作区文件树"
+                class="h-full w-full"
+                listClass="gap-1 p-2"
+                itemClass="rounded-(--radius) px-2 py-1.5 hover:bg-surface-hover selected:bg-surface-hover"
+                onExpandedChange={(event) => fileExpandedDirs.set(event.expanded)}
+                onExpand={(event) => {
+                  if (!fileEntriesByDir()[event.id]) {
+                    void loadWorkspaceDirectory(event.id);
+                  }
+                }}
+                onSelectedChange={(event) => {
+                  const entries = Object.values(fileEntriesByDir()).flat();
+                  const match = entries.find((item) => item.path === event.selected);
+                  if (match?.kind === "file") {
+                    void openWorkspaceFile(match.path);
+                  }
+                }}
+                onAction={(event) => {
+                  const entries = Object.values(fileEntriesByDir()).flat();
+                  const match = entries.find((item) => item.path === event.id);
+                  if (match?.kind === "file") {
+                    void openWorkspaceFile(match.path);
+                  }
+                }}
+                renderItem={(entry) => (
+                  <View
+                    class="flex-row items-center gap-2"
+                    style={{ paddingLeft: entry.depth * 12 }}
+                  >
+                    <Icon
+                      name={entry.folder ? "folder" : "file"}
+                      size="xs"
+                      tone={entry.folder ? "accent" : "muted"}
+                    />
+                    <Text
+                      class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
+                      style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                    >
+                      {entry.label}
+                    </Text>
+                  </View>
+                )}
+                empty={(
+                  <EmptyState
+                    icon="folder"
+                    title={filesLoading() ? "正在加载文件…" : "目录为空"}
+                  />
+                )}
+              />
+            </View>
+          </ResizablePanel>
+          <ResizablePanel minSize={160}>
+            <View class="h-full min-h-0 flex-1 gap-2 pt-2">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text
+                  class="min-w-0 flex-1 font-mono text-[12px] font-medium leading-4 text-foreground"
+                  style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                >
+                  {compactPath(filePreview()!.path, 26)}{isDirty() ? " •" : ""}
+                </Text>
+                <View class="shrink-0 flex-row items-center gap-1">
+                  <If when={!filePreview()!.binary && !filePreview()!.truncated && Boolean(filePreview()!.path)}>
+                    <If
+                      when={editing()}
+                      else={(
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          icon="edit"
+                          label="编辑"
+                          onPress={() => {
+                            editDraft.set(filePreview()!.content);
+                            editing.set(true);
+                          }}
+                        />
+                      )}
+                    >
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        label="取消"
+                        onPress={() => {
+                          editDraft.set(filePreview()!.content);
+                          editing.set(false);
+                        }}
+                      />
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        label="保存"
+                        disabled={!isDirty() || filesLoading()}
+                        onPress={() => {
+                          const path = selectedFilePath() || filePreview()!.path;
+                          void saveEditedWorkspaceFile(path, editDraft()).then((ok) => {
+                            if (ok) editing.set(false);
+                          });
+                        }}
+                      />
+                    </If>
+                  </If>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    label="@ 引用"
+                    onPress={() => insertFilePathIntoComposer(filePreview()!.path)}
+                    accessibilityLabel="在输入框引用此文件"
+                  />
                   <Button
                     variant="ghost"
-                    size="xs"
-                    label="Cancel"
+                    size="icon"
+                    class="size-7 min-h-7"
                     onPress={() => {
-                      editDraft.set(filePreview()!.content);
                       editing.set(false);
+                      selectedFilePath.set(undefined);
+                      filePreview.set(undefined);
                     }}
-                  />
-                  <Button
-                    variant="primary"
-                    size="xs"
-                    label="Save"
-                    disabled={!isDirty() || filesLoading()}
-                    onPress={() => {
-                      const path = selectedFilePath() || filePreview()!.path;
-                      void saveEditedWorkspaceFile(path, editDraft()).then((ok) => {
-                        if (ok) editing.set(false);
-                      });
-                    }}
-                  />
-                </If>
-              </If>
-              <Button
-                variant="secondary"
-                size="xs"
-                label="@ Cite"
-                onPress={() => insertFilePathIntoComposer(filePreview()!.path)}
-                accessibilityLabel="Insert file reference into composer"
-              />
-            </View>
-          </View>
-          <If
-            when={!filePreview()!.binary}
-            else={(
-              <View class="flex-1 items-center justify-center rounded-(--radius-lg) bg-code p-4">
-                <Text class={textClasses.secondary}>Binary file ({filePreview()!.sizeBytes} bytes)</Text>
+                    accessibilityLabel="关闭文件预览"
+                    tooltip="关闭预览"
+                  >
+                    <Icon name="close" size="xs" tone="muted" />
+                  </Button>
+                </View>
               </View>
-            )}
-          >
-            <View class="min-h-0 flex-1 overflow-hidden rounded-(--radius-lg) bg-code">
-              <Editor
-                value={editing() ? editDraft() : filePreview()!.content}
-                language={filePreview()!.path}
-                readOnly={!editing()}
-                softWrap
-                onChange={(e) => {
-                  if (editing()) editDraft.set(e.value);
-                }}
-                class="h-full w-full"
-              />
+              <If
+                when={!filePreview()!.binary}
+                else={(
+                  <View class="flex-1 items-center justify-center rounded-(--radius-lg) bg-code p-4">
+                    <Text class={textClasses.secondary}>二进制文件（{filePreview()!.sizeBytes} 字节）</Text>
+                  </View>
+                )}
+              >
+                <View class="min-h-0 flex-1 overflow-hidden rounded-(--radius-lg) bg-code">
+                  <Editor
+                    value={editing() ? editDraft() : filePreview()!.content}
+                    language={filePreview()!.path}
+                    readOnly={!editing()}
+                    softWrap
+                    onChange={(e) => {
+                      if (editing()) editDraft.set(e.value);
+                    }}
+                    class="h-full w-full"
+                  />
+                </View>
+              </If>
             </View>
-          </If>
-        </View>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </If>
     </View>
   );

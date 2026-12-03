@@ -369,10 +369,10 @@ function InfoTab() {
 }
 
 const REVIEW_TABS: readonly { id: ReviewTab; label: string; icon: IconName }[] = [
-  { id: "changes", label: "Changes", icon: "git-branch" },
-  { id: "files", label: "Files", icon: "folder" },
-  { id: "agents", label: "Agents", icon: "bot" },
-  { id: "info", label: "Info", icon: "info" },
+  { id: "changes", label: "变更", icon: "git-branch" },
+  { id: "files", label: "文件", icon: "folder" },
+  { id: "agents", label: "代理", icon: "bot" },
+  { id: "info", label: "信息", icon: "info" },
 ];
 
 export function Inspector(props: { compact?: boolean }) {
@@ -385,26 +385,26 @@ export function Inspector(props: { compact?: boolean }) {
     if (id === "changes") {
       const gitCount = gitDiffData()?.files.length;
       const n = gitCount !== undefined ? gitCount : activeDiff().files.length;
-      return n > 0 ? `Changes ${n}` : "Changes";
+      return n > 0 ? `变更 ${n}` : "变更";
     }
     if (id === "agents") {
       const n =
         childSessionsForActive().length +
         panesForThread(activeSessionId()).length +
         activeAdvisorRequests().length;
-      return n > 0 ? `Agents ${n}` : "Agents";
+      return n > 0 ? `代理 ${n}` : "代理";
     }
     return REVIEW_TABS.find((t) => t.id === id)?.label ?? id;
   };
 
   return (
-    <View class={props.compact ? "h-full w-[92%] max-w-[380px] border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
-      <View class="flex-row items-center justify-between gap-1.5 border-b border-border-subtle px-2.5 py-2" style={{ minHeight: 44 }}>
+    <View class={props.compact ? "h-full w-[92%] max-w-[400px] border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
+      <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle px-3 py-2" style={{ minHeight: 52 }}>
         <Scroll horizontal class="min-w-0 flex-1" contentClass="flex-row items-center">
           <Tabs
             orientation="horizontal"
-            accessibilityLabel="Review tabs"
-            class="flex-row items-center gap-0.5"
+            accessibilityLabel="审阅标签页"
+            class="flex-row items-center gap-1"
             indicatorClass="bottom-0 h-[2px] bg-primary"
           >
             {REVIEW_TABS.map((tab) => {
@@ -413,11 +413,11 @@ export function Inspector(props: { compact?: boolean }) {
                 <Tab
                   selected={active()}
                   onPress={() => reviewTab.set(tab.id)}
-                  class={`shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1 ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
+                  class={`shrink-0 flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
                 >
                   <Icon name={tab.icon} size="xs" tone={active() ? "accent" : "muted"} />
                   <Text
-                    class={`text-[11.5px] leading-4 ${
+                    class={`text-[13px] leading-4 ${
                       active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
                     }`}
                   >
@@ -432,9 +432,9 @@ export function Inspector(props: { compact?: boolean }) {
           variant="ghost"
           size="icon"
           onPress={() => inspectorOpen.set(false)}
-          accessibilityLabel="Close review drawer"
+          accessibilityLabel="关闭审阅抽屉"
         >
-          <Icon name="close" size="xs" tone="muted" />
+          <Icon name="close" size="sm" tone="muted" />
         </Button>
       </View>
 

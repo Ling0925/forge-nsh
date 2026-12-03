@@ -65,20 +65,20 @@ export function computeSessionAttention(input: SessionAttentionInput): SessionAt
   );
 
   if (pendingApproval) {
-    return { state: "blocked", reason: "Approve", needsInbox: true, dismissable: false };
+    return { state: "blocked", reason: "待审批", needsInbox: true, dismissable: false };
   }
   if (pendingAdvisor) {
-    return { state: "blocked", reason: "Question", needsInbox: true, dismissable: false };
+    return { state: "blocked", reason: "待回答", needsInbox: true, dismissable: false };
   }
   if (queueBlocked) {
-    return { state: "blocked", reason: "Queue paused", needsInbox: true, dismissable: false };
+    return { state: "blocked", reason: "队列暂停", needsInbox: true, dismissable: false };
   }
   if (status === "failed" || status === "interrupted" || input.hasError) {
     const settled = isSettled(input.session.updatedAt, input.settledAt);
     if (!settled) {
       return {
         state: "blocked",
-        reason: status === "interrupted" ? "Interrupted" : "Failed",
+        reason: status === "interrupted" ? "已中断" : "执行失败",
         needsInbox: true,
         dismissable: true,
       };
@@ -86,26 +86,26 @@ export function computeSessionAttention(input: SessionAttentionInput): SessionAt
   }
 
   if (status === "running") {
-    return { state: "working", reason: "Working", needsInbox: !isSnoozed(input.snoozedUntil, now), dismissable: false };
+    return { state: "working", reason: "执行中", needsInbox: !isSnoozed(input.snoozedUntil, now), dismissable: false };
   }
 
   if (status === "completed") {
     if (!input.session.archived && !isSettled(input.session.updatedAt, input.settledAt)) {
       return {
         state: "done",
-        reason: "Ready",
+        reason: "待查看",
         needsInbox: !isSnoozed(input.snoozedUntil, now),
         dismissable: true,
       };
     }
-    return { state: "idle", reason: "Settled", needsInbox: false, dismissable: false };
+    return { state: "idle", reason: "已处理", needsInbox: false, dismissable: false };
   }
 
   if (status === "cancelled") {
-    return { state: "idle", reason: "Cancelled", needsInbox: false, dismissable: false };
+    return { state: "idle", reason: "已取消", needsInbox: false, dismissable: false };
   }
 
-  return { state: "idle", reason: "Idle", needsInbox: false, dismissable: false };
+  return { state: "idle", reason: "空闲", needsInbox: false, dismissable: false };
 }
 
 export function rollupAttention(states: readonly AttentionState[]): AttentionState {
@@ -120,19 +120,19 @@ export function rollupAttention(states: readonly AttentionState[]): AttentionSta
 
 export function attentionLabel(state: AttentionState): string {
   switch (state) {
-    case "blocked": return "Blocked";
-    case "working": return "Working";
-    case "done": return "Done";
-    case "idle": return "Idle";
+    case "blocked": return "待处理";
+    case "working": return "执行中";
+    case "done": return "已完成";
+    case "idle": return "空闲";
   }
 }
 
 export function attentionDotClass(state: AttentionState): string {
   switch (state) {
-    case "blocked": return "bg-warning";
+    case "blocked": return "bg-danger";
     case "working": return "bg-primary animate-pulse motion-reduce:animate-none";
     case "done": return "bg-foreground";
-    case "idle": return "bg-muted-foreground/50";
+    case "idle": return "bg-muted-foreground/45";
   }
 }
 
@@ -211,7 +211,7 @@ export function aggregateSessionChanges(snapshot: SessionSnapshot | undefined): 
 
 export function workspaceDisplayName(path: string): string {
   const trimmed = path.trim();
-  if (!trimmed) return "Workspace";
+  if (!trimmed) return "工作区";
   return basename(trimmed) || trimmed;
 }
 

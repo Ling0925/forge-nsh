@@ -24,11 +24,11 @@ const sections: readonly {
   title: string;
   icon: IconName;
 }[] = [
-  { id: "provider", title: "Providers", icon: "sparkles" },
-  { id: "general", title: "General", icon: "settings" },
-  { id: "superagent", title: "Super-agent", icon: "bot" },
-  { id: "integrations", title: "Integrations", icon: "layers" },
-  { id: "security", title: "Security", icon: "shield" },
+  { id: "provider", title: "模型与来源", icon: "sparkles" },
+  { id: "general", title: "通用设置", icon: "settings" },
+  { id: "superagent", title: "超级代理", icon: "bot" },
+  { id: "integrations", title: "集成与 MCP", icon: "layers" },
+  { id: "security", title: "安全与配对", icon: "shield" },
 ];
 
 function NavItem(props: { item: (typeof sections)[number] }) {
@@ -56,12 +56,12 @@ function NavItem(props: { item: (typeof sections)[number] }) {
 }
 
 function statusBadge(): { tone: BadgeTone; label: string } {
-  if (connectionState() !== "online") return { tone: "danger", label: "Offline" };
-  if (settingsLoadState() === "loading" && !coreSettings()) return { tone: "neutral", label: "Loading" };
-  if (settingsLoadState() === "error" && !coreSettings()) return { tone: "danger", label: "Unavailable" };
+  if (connectionState() !== "online") return { tone: "danger", label: "离线" };
+  if (settingsLoadState() === "loading" && !coreSettings()) return { tone: "neutral", label: "加载中" };
+  if (settingsLoadState() === "error" && !coreSettings()) return { tone: "danger", label: "不可用" };
   return coreSettings()?.isConfigured
-    ? { tone: "neutral", label: "Configured" }
-    : { tone: "neutral", label: "Unconfigured" };
+    ? { tone: "neutral", label: "已配置" }
+    : { tone: "neutral", label: "未配置" };
 }
 
 function SettingsUnavailable() {
@@ -71,7 +71,7 @@ function SettingsUnavailable() {
       <View class="max-w-[460px] items-center gap-6">
         <Icon name="alert" tone="muted" />
         <Text class={textClasses.title} style={{ textAlign: "center" }}>
-          {loading() ? "Loading…" : connectionState() !== "online" ? "Offline" : "Settings unavailable"}
+          {loading() ? "正在加载设置…" : connectionState() !== "online" ? "当前离线" : "设置暂不可用"}
         </Text>
         <If when={!loading() && settingsLoadError() !== undefined}>
           <Text class={`${textClasses.secondary} text-center`} role="alert">
@@ -82,7 +82,7 @@ function SettingsUnavailable() {
           variant="primary"
           size="sm"
           icon="refresh"
-          label={loading() ? "Loading…" : "Retry"}
+          label={loading() ? "加载中…" : "重试"}
           busy={loading()}
           disabled={loading() || connectionState() !== "online"}
           onPress={() => void prepareSettingsPage()}
@@ -95,28 +95,28 @@ function SettingsUnavailable() {
 function SettingsRail() {
   return (
     <View
-      class="h-full border-r border-border-subtle bg-sidebar py-3"
-      style={{ width: 200, flexShrink: 0 }}
+      class="h-full border-r border-border-subtle bg-sidebar py-4"
+      style={{ width: 220, flexShrink: 0 }}
       role="navigation"
-      accessibilityLabel="Settings navigation"
+      accessibilityLabel="设置导航"
     >
-      <View class="gap-3 px-3">
+      <View class="gap-3 px-4">
         <Button
           variant="ghost"
           size="xs"
           icon="arrow-left"
-          class="w-fit px-1.5"
-          label="Back"
+          class="w-fit px-2"
+          label="返回工作台"
           onPress={() => void requestCloseSettings()}
-          accessibilityLabel="Back to workbench"
+          accessibilityLabel="返回工作台"
         />
         <View class="flex-row items-center gap-2 px-1">
           <Icon name="settings" size="sm" />
-          <Text class={textClasses.title}>Settings</Text>
+          <Text class={textClasses.title}>系统设置</Text>
         </View>
       </View>
 
-      <View class="gap-0.5 px-2 pt-4">
+      <View class="gap-1 px-2 pt-4">
         <Each of={sections} key={(item) => item.id}>
           {(item) => <NavItem item={item()} />}
         </Each>
@@ -130,8 +130,8 @@ function SettingsContentHeader() {
   const badge = () => statusBadge();
   return (
     <View
-      class="flex-row flex-wrap items-center justify-between gap-3 border-b border-border-subtle bg-background px-5 py-2.5"
-      style={{ minHeight: 44 }}
+      class="flex-row flex-wrap items-center justify-between gap-3 border-b border-border-subtle bg-background px-6 py-3"
+      style={{ minHeight: 52 }}
     >
       <View class="min-w-0 flex-row items-center gap-2">
         <Icon name={current().icon} size="sm" tone="accent" />
@@ -144,8 +144,8 @@ function SettingsContentHeader() {
         busy={settingsLoadState() === "loading"}
         disabled={settingsLoadState() === "loading" || connectionState() !== "online"}
         onPress={() => void prepareSettingsPage()}
-        accessibilityLabel="Refresh settings"
-        tooltip="Refresh"
+        accessibilityLabel="刷新设置"
+        tooltip="刷新"
       >
         <Icon
           name="refresh"

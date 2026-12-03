@@ -1,4 +1,4 @@
-import { effect, horizontalSizeClass, type KeyEvent, Picker, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, Image, type KeyEvent, Picker, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { clampText, errorText, oneLine } from "../format";
 import { gatewaySearchFiles } from "../git-client";
@@ -57,9 +57,9 @@ const PERMISSION_MODES: readonly {
   icon?: IconName;
   tooltip: string;
 }[] = [
-  { value: "unrestricted", label: "Auto", icon: "bolt", tooltip: "Auto mode: run commands without per-call approval" },
-  { value: "workspace", label: "Ask", icon: "shield", tooltip: "Ask mode: prompt before commands execute" },
-  { value: "readonly", label: "Read", icon: "file", tooltip: "Read-only mode: disallow file mutations and commands" },
+  { value: "unrestricted", label: "自动", icon: "bolt", tooltip: "自动模式：直接执行命令与修改，无需逐步审批" },
+  { value: "workspace", label: "询问", icon: "shield", tooltip: "询问模式：执行危险命令前先请求确认" },
+  { value: "readonly", label: "只读", icon: "file", tooltip: "只读模式：禁止修改文件和执行写命令" },
 ];
 
 async function fileToDataUrl(file: File): Promise<string> {
@@ -88,7 +88,7 @@ async function pickImages(): Promise<void> {
     const attachments: ImageAttachment[] = [];
     for (const item of picked) {
       if (item.file.size > 2 * 1024 * 1024) {
-        lastError.set(`Image ${item.file.name} exceeds 2 MiB limit`);
+        showToast(`图片 ${item.file.name} 超过 2 MiB 上限`, { tone: "danger" });
         continue;
       }
       const dataUrl = await fileToDataUrl(item.file);
@@ -149,15 +149,16 @@ function PermissionSwitcher() {
       )}
     >
       <SegmentedControl
-        accessibilityLabel="Execution mode"
+        accessibilityLabel="执行权限"
         value={current()}
         disabled={disabled()}
         options={PERMISSION_MODES.map((option) => ({
           value: option.value,
           label: option.label,
           icon: option.icon,
+          tooltip: option.tooltip,
           accent: option.value === "unrestricted",
-          accessibilityLabel: `Execution mode: ${option.label}`,
+          accessibilityLabel: `执行权限：${option.label}`,
         }))}
         onChange={(next) => void setPermissionMode(next)}
       />
@@ -180,18 +181,18 @@ function RunModeSwitcher() {
           }`}
         >
           <Icon name={mode() === "build" ? "code" : "compass"} size="xs" tone={mode() === "plan" ? "accent" : "default"} />
-          <Text class={`text-[11.5px] font-semibold leading-4 ${mode() === "plan" ? "text-primary" : "text-foreground"}`}>
-            {mode() === "build" ? "Build" : "Plan"}
+          <Text class={`text-[12px] font-semibold leading-4 ${mode() === "plan" ? "text-primary" : "text-foreground"}`}>
+            {mode() === "build" ? "构建" : "规划"}
           </Text>
         </BaseButton>
       )}
     >
       <SegmentedControl
-        accessibilityLabel="Run mode"
+        accessibilityLabel="运行模式"
         value={mode()}
         options={[
-          { value: "build", label: "Build", icon: "code", accessibilityLabel: "Build mode" },
-          { value: "plan", label: "Plan", icon: "compass", accent: true, accessibilityLabel: "Plan mode" },
+          { value: "build", label: "构建", icon: "code", tooltip: "直接编码并执行工具", accessibilityLabel: "构建模式" },
+          { value: "plan", label: "规划", icon: "compass", accent: true, tooltip: "先产出实现方案再动手", accessibilityLabel: "规划模式" },
         ]}
         onChange={(next) => composerRunMode.set(next)}
       />
@@ -261,21 +262,22 @@ function ModelPicker() {
 }
 
 const EFFORT_OPTIONS: readonly { value: ReasoningEffort; label: string }[] = [
-  { value: "default", label: "Auto" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Med" },
-  { value: "high", label: "High" },
-  { value: "max", label: "Max" },
+  { value: "default", label: "默认" },
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+  { value: "max", label: "极高" },
 ];
 
 function EffortPicker() {
   const current = (): ReasoningEffort => coreSettings()?.reasoningEffort ?? "default";
-  const currentLabel = () => EFFORT_OPTIONS.find((o) => o.value === current())?.label ?? "Auto";
+  const currentLabel = () => EFFORT_OPTIONS.find((o) => o.value === current())?.label ?? "默认";
 
   const setEffort = async (effort: ReasoningEffort) => {
     try {
       await saveSettings({ settings: { reasoningEffort: effort } });
-      showToast(`Reasoning effort: ${effort}`);
+      const label = EFFORT_OPTIONS.find((o) => o.value === effort)?.label ?? effort;
+      showToast(`推理深度已切换为：${label}`);
     } catch (err) {
       showToast(errorText(err), { tone: "danger" });
     }
@@ -284,7 +286,7 @@ function EffortPicker() {
   const items = (): readonly CascadeMenuItem[] =>
     EFFORT_OPTIONS.map((opt) => ({
       id: `effort:${opt.value}`,
-      label: `Reasoning: ${opt.label}`,
+      label: `推理深度：${opt.label}`,
       selected: opt.value === current(),
       onSelect: () => void setEffort(opt.value),
     }));
@@ -372,21 +374,22 @@ function RunningModeSwitcher() {
       else={(
         <BaseButton
           onPress={() => runningSubmitMode.set(mode() === "steer" ? "queue" : "steer")}
-          accessibilityLabel={`Switch running input mode (current: ${mode()})`}
-          class={`h-7 flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-2.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+          accessibilityLabel={`切换运行中发送方式（当前：${mode() === "steer" ? "即时插话" : "排队发送"}）`}
+          class={`h-8 flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-3 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
-          <Text class="text-[11.5px] font-semibold leading-4 text-foreground">
-            {mode() === "steer" ? "Steer" : "Queue"}
+          <Icon name={mode() === "steer" ? "bolt" : "layers"} size="xs" tone="accent" />
+          <Text class="text-[12px] font-semibold leading-4 text-foreground">
+            {mode() === "steer" ? "即时插话" : "排队"}
           </Text>
         </BaseButton>
       )}
     >
       <SegmentedControl
-        accessibilityLabel="Running input mode"
+        accessibilityLabel="运行中发送方式"
         value={mode()}
         options={[
-          { value: "steer", label: "Steer", accessibilityLabel: "Steer active run" },
-          { value: "queue", label: "Queue", accessibilityLabel: "Queue follow-up" },
+          { value: "steer", label: "即时插话", icon: "bolt", accent: true, tooltip: "在当前工具间隙立即纠偏", accessibilityLabel: "即时插话纠偏" },
+          { value: "queue", label: "排队发送", icon: "layers", tooltip: "等当前轮次结束后自动执行", accessibilityLabel: "加入队列等待执行" },
         ]}
         onChange={(next) => runningSubmitMode.set(next)}
       />
@@ -399,45 +402,45 @@ function ApprovalCard() {
   const busy = () => isBusy("approval") || isBusy("permission");
   return (
     <If when={approval() !== undefined}>
-      <View class="mx-auto mb-2 w-full max-w-[780px]">
-        <Surface variant="bordered" class="gap-2 border-warning-border bg-warning-soft p-3">
+      <View class="mx-auto mb-3 w-full max-w-[780px]">
+        <Surface variant="bordered" class="gap-3 border-primary-border bg-primary-soft/50 p-4">
           <View class="flex-row items-center gap-2">
-            <Icon name="alert" size="sm" tone="warning" />
-            <Text class="flex-1 text-[12px] font-semibold leading-4 text-foreground">
-              {approval()?.toolName ?? "Tool"} approval
+            <Icon name="alert" size="sm" tone="accent" />
+            <Text class="flex-1 text-[14px] font-semibold leading-5 text-foreground">
+              {approval()?.toolName ?? "工具"} 执行审批
             </Text>
           </View>
-          <Text class="text-[11.5px] leading-4 text-muted-foreground">
+          <Text class="text-[13px] leading-5 text-muted-foreground">
             {clampText(approval()?.description ?? "", 500)}
           </Text>
           <If when={(approval()?.command?.length ?? 0) > 0}>
-            <View class="rounded-(--radius-sm) bg-background px-2 py-1">
-              <Text class="font-mono text-[11px] leading-4 text-foreground">
+            <View class="rounded-(--radius) bg-background px-3 py-2">
+              <Text class="font-mono text-[12px] leading-4 text-foreground">
                 {oneLine(approval()?.command?.join(" ") ?? "", 220)}
               </Text>
             </View>
           </If>
-          <View class="flex-row flex-wrap items-center justify-end gap-1.5">
+          <View class="flex-row flex-wrap items-center justify-end gap-2">
             <Button
               variant="outline"
-              size="xs"
-              label="Deny"
+              size="sm"
+              label="拒绝"
               onPress={() => void answerApproval(false)}
               disabled={busy()}
             />
             <Button
               variant="secondary"
-              size="xs"
-              label="Approve once"
+              size="sm"
+              label="允许一次"
               busy={isBusy("approval")}
               onPress={() => void answerApproval(true)}
               disabled={busy()}
             />
             <Button
               variant="primary"
-              size="xs"
+              size="sm"
               icon="bolt"
-              label="Auto mode"
+              label="切换自动模式"
               busy={isBusy("permission")}
               onPress={() => void enableAutoAndApprove()}
               disabled={busy()}
@@ -454,18 +457,18 @@ function AdvisorAlertBar() {
   const first = () => requests()[0];
   return (
     <If when={first() !== undefined}>
-      <View class="mx-auto mb-2 w-full max-w-[780px]">
-        <View class="flex-row items-center justify-between gap-2 rounded-(--radius-lg) bg-warning-soft px-3 py-2">
+      <View class="mx-auto mb-3 w-full max-w-[780px]">
+        <View class="flex-row items-center justify-between gap-3 rounded-(--radius-lg) bg-surface-soft px-4 py-3">
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            <Icon name="alert" size="xs" tone="warning" />
-            <Text class="min-w-0 flex-1 text-[12px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-              Sub-agent question: {first()!.question}
+            <Icon name="alert" size="sm" tone="accent" />
+            <Text class="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+              子代理待确认：{first()!.question}
             </Text>
           </View>
           <Button
             variant="secondary"
             size="xs"
-            label="Inspect"
+            label="去处理"
             onPress={() => openReview("agents")}
           />
         </View>
@@ -481,16 +484,16 @@ function InputQueueBar() {
 
   return (
     <If when={items().length > 0 || paused()}>
-      <View class="mx-auto mb-2 w-full max-w-[780px] gap-1 rounded-(--radius-lg) bg-surface-soft px-3 py-2">
+      <View class="mx-auto mb-3 w-full max-w-[780px] gap-2 rounded-(--radius-lg) bg-surface-soft px-4 py-3">
         <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-[11.5px] font-semibold leading-4 text-foreground">
-            Queue ({items().length}){paused() ? " · Paused" : ""}
+          <Text class="text-[12px] font-semibold leading-4 text-foreground">
+            待执行队列（{items().length}）{paused() ? " · 已暂停" : ""}
           </Text>
           <If when={sessionId() !== undefined}>
             <Button
               variant="ghost"
               size="xs"
-              label={paused() ? "Resume" : "Pause"}
+              label={paused() ? "继续" : "暂停"}
               onPress={() => void toggleInputQueuePause(sessionId()!)}
             />
           </If>
@@ -499,20 +502,19 @@ function InputQueueBar() {
           {(item) => (
             <View class="flex-row items-center justify-between gap-2">
               <Text
-                class="min-w-0 flex-1 text-[11.5px] leading-4 text-muted-foreground"
+                class="min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground"
                 style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
               >
-                {oneLine(item().input?.prompt ?? "(attachment)", 100)}
+                {oneLine(item().input?.prompt ?? "（附件）", 100)}
               </Text>
               <Button
                 variant="ghost"
                 size="icon"
-                class="size-5 min-h-5"
                 onPress={() => {
                   const id = sessionId();
                   if (id) void cancelQueuedInput(id, item().inputId);
                 }}
-                accessibilityLabel="Remove queued prompt"
+                accessibilityLabel="移除排队消息"
               >
                 <Icon name="close" size="xs" tone="muted" />
               </Button>
@@ -583,13 +585,13 @@ interface SlashCommandDef {
 
 function getSlashCommands(openHistory: () => void): readonly SlashCommandDef[] {
   return [
-    { cmd: "/plan", label: "Switch to Plan mode", run: () => composerRunMode.set("plan") },
-    { cmd: "/build", label: "Switch to Build mode", run: () => composerRunMode.set("build") },
-    { cmd: "/history", label: "Insert from recent prompts", run: openHistory },
-    { cmd: "/open", label: "Quick open file (⌘P)", run: () => quickOpenDialogOpen.set(true) },
+    { cmd: "/plan", label: "切换到规划模式", run: () => composerRunMode.set("plan") },
+    { cmd: "/build", label: "切换到构建模式", run: () => composerRunMode.set("build") },
+    { cmd: "/history", label: "插入近期发送过的指令", run: openHistory },
+    { cmd: "/open", label: "快速打开文件 (⌘P)", run: () => quickOpenDialogOpen.set(true) },
     {
       cmd: "/compact",
-      label: "Compact session context",
+      label: "压缩当前会话上下文",
       run: () => {
         const id = activeSessionId();
         if (id) void compactSession(id);
@@ -597,21 +599,21 @@ function getSlashCommands(openHistory: () => void): readonly SlashCommandDef[] {
     },
     {
       cmd: "/fork",
-      label: "Fork current thread",
+      label: "从当前线程创建分支",
       run: () => {
         const id = activeSessionId();
         if (id) void forkSession(id);
       },
     },
-    { cmd: "/review", label: "Open Changes & Diff drawer", run: () => openReview("changes") },
-    { cmd: "/files", label: "Open Workspace Files drawer", run: () => openReview("files") },
-    { cmd: "/agents", label: "Open Agents drawer", run: () => openReview("agents") },
+    { cmd: "/review", label: "打开代码变更与 Diff 抽屉", run: () => openReview("changes") },
+    { cmd: "/files", label: "打开工作区文件抽屉", run: () => openReview("files") },
+    { cmd: "/agents", label: "打开代理与终端抽屉", run: () => openReview("agents") },
     {
       cmd: "/term",
-      label: "Toggle Terminal view",
+      label: "切换底部终端视图",
       run: () => stageMode.set(stageMode() === "chat" ? "split" : "chat"),
     },
-    { cmd: "/new", label: "Create new thread…", run: () => openNewThreadDialog() },
+    { cmd: "/new", label: "新建线程…", run: () => openNewThreadDialog() },
   ];
 }
 
@@ -893,13 +895,13 @@ export function Composer() {
   };
 
   const submitLabel = () => {
-    if (busySubmit()) return "Sending…";
-    if (running()) return runningSubmitMode() === "steer" ? "Steer" : "Queue";
-    return composerRunMode() === "plan" ? "Plan" : "Send";
+    if (busySubmit()) return "发送中…";
+    if (running()) return runningSubmitMode() === "steer" ? "插话" : "排队";
+    return composerRunMode() === "plan" ? "规划" : "发送";
   };
 
   return (
-    <View class={`bg-background ${isRegular() ? "px-4 pb-4 pt-2" : "px-2.5 pb-2.5 pt-1.5"}`}>
+    <View class={`bg-background ${isRegular() ? "px-6 pb-5 pt-2" : "px-3 pb-3 pt-2"}`}>
       <ApprovalCard />
       <AdvisorAlertBar />
       <InputQueueBar />
@@ -968,20 +970,23 @@ export function Composer() {
             </View>
           </If>
           <If when={composerImages().length > 0}>
-            <View class="flex-row flex-wrap gap-1.5 px-1">
+            <View class="flex-row flex-wrap gap-2 px-1">
               <Each of={composerImages()} key={(img, idx) => `${idx}-${img.name}`}>
                 {(img, idx) => (
-                  <View class="flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-2 py-0.5">
-                    <Icon name="file" size="xs" tone="muted" />
-                    <Text class="font-mono text-[11px] leading-4 text-foreground" style={{ numberOfLines: 1 }}>
+                  <View class="group relative flex-row items-center gap-2 rounded-(--radius-lg) bg-surface-soft p-1.5 pr-2">
+                    <Image
+                      src={img().dataUrl}
+                      style={{ width: 40, height: 40, borderRadius: 8 }}
+                    />
+                    <Text class="max-w-[120px] font-mono text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {img().name}
                     </Text>
                     <Button
                       variant="ghost"
                       size="icon"
-                      class="size-4 min-h-4"
+                      class="size-6 min-h-6"
                       onPress={() => removeComposerImage(idx())}
-                      accessibilityLabel={`Remove ${img().name}`}
+                      accessibilityLabel={`移除图片 ${img().name}`}
                     >
                       <Icon name="close" size="xs" tone="muted" />
                     </Button>
@@ -998,37 +1003,35 @@ export function Composer() {
             onSubmit={handleSubmit}
             submitBehavior="submit"
             readonly={!hasSession()}
-            accessibilityLabel={hasSession() ? `Message ${activeSnapshot()?.title ?? "Forge"}` : "Message Forge"}
+            accessibilityLabel={hasSession() ? `发送消息到 ${activeSnapshot()?.title ?? "Forge"}` : "输入消息"}
             placeholder={hasSession()
               ? running()
                 ? runningSubmitMode() === "steer"
-                  ? "Steer active run…"
-                  : "Queue follow-up message…"
+                  ? "输入补充指令，立即插话纠偏…"
+                  : "输入下一条指令，加入执行队列…"
                 : composerRunMode() === "plan"
-                  ? "Describe what to plan…"
-                  : `Message ${activeSnapshot()?.title ?? "Forge"}…`
-              : "Create a thread…"}
-            class={`rounded-(--radius) px-2 py-1 text-foreground caret-primary placeholder:text-dim-foreground selection:bg-selection focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 ${
-              isRegular() ? "text-[12px] leading-[18px]" : "text-[13px] leading-[19px]"
-            }`}
+                  ? "描述要规划的需求（支持 /命令 和 @文件）…"
+                  : `向 ${activeSnapshot()?.title ?? "Forge"} 发送消息（支持 /命令 和 @文件）…`
+              : "先新建或选择一个线程…"}
+            class="rounded-(--radius) px-2 py-2 text-[14px] leading-6 text-foreground caret-primary placeholder:text-dim-foreground selection:bg-selection focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
             classList={{
               "bg-transparent": hasSession(),
               "bg-surface-soft": !hasSession(),
             }}
-            style={{ minHeight: isRegular() ? 38 : 36, maxHeight: isRegular() ? 140 : 108 }}
+            style={{ minHeight: 44, maxHeight: isRegular() ? 160 : 120 }}
           />
           <View class="flex-row items-center justify-between gap-2">
-            <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+            <View class="min-w-0 flex-1 flex-row items-center gap-2">
               <Button
                 variant="ghost"
                 size="icon"
-                class={isRegular() ? "size-6 min-h-6 shrink-0" : "size-7 min-h-7 shrink-0 rounded-(--radius) bg-surface-soft"}
+                class="shrink-0"
                 disabled={!hasSession() || composerImages().length >= 4}
                 onPress={() => void pickImages()}
-                accessibilityLabel="Attach images"
-                tooltip="Attach images (up to 4)"
+                accessibilityLabel="添加图片附件"
+                tooltip="添加图片（最多 4 张）"
               >
-                <Icon name="plus" size="xs" tone="muted" />
+                <Icon name="plus" size="sm" tone="muted" />
               </Button>
               <PermissionSwitcher />
               <If when={!running()}>
@@ -1038,13 +1041,13 @@ export function Composer() {
                 <RunningModeSwitcher />
               </If>
             </View>
-            <View class="shrink-0 flex-row items-center gap-1.5">
-              <If when={isRegular() && !running() && canSend()}>
+            <View class="shrink-0 flex-row items-center gap-2">
+              <If when={isRegular() && !running()}>
                 <Button
                   variant="ghost"
-                  size="xs"
-                  label="Send & New"
-                  tooltip="Submit in background and open a fresh thread (⌘↵)"
+                  size="sm"
+                  label="后台发送并新建"
+                  tooltip="后台提交当前内容并开启新线程 (⌘↵)"
                   onPress={() => void backgroundSubmitAndNew()}
                   disabled={!canSend() || isBusy("create")}
                 />

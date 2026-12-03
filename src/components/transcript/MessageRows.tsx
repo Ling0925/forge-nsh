@@ -1,4 +1,4 @@
-import { Clipboard, createMotion, effect, horizontalSizeClass, openUrl, signal, Text, View } from "nsh";
+import { Clipboard, createMotion, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Collapsible, TextView } from "nsh/base";
 import { oneLine } from "../../format";
 import type { MessageCitation } from "../../protocol";
@@ -180,24 +180,22 @@ export function UserMessageRow(props: { item: UserTranscriptItem }) {
   const isRegular = () => horizontalSizeClass() === "regular";
   const enterMotion = useSubtleEnterMotion(props.item.animateEnter === true);
   return (
-    <View class="group items-end gap-0.5" style={enterMotion?.style}>
+    <View class="group items-end gap-1" style={enterMotion?.style}>
       <View
-        class={`${isRegular() ? "max-w-[82%]" : "max-w-[92%]"} gap-1.5 rounded-(--radius-xl) border border-border-subtle bg-surface-soft px-3.5 py-2.5 ${motionClasses.color}`}
+        class={`${isRegular() ? "max-w-[82%]" : "max-w-[92%]"} gap-2 rounded-(--radius-xl) bg-surface-soft px-4 py-3 ${motionClasses.color}`}
       >
         <View selectable>
-          <Text class={`${isRegular() ? "text-[12.5px] leading-[19px]" : "text-[13px] leading-[19px]"} text-foreground selection:bg-selection`}>
+          <Text class="text-[14px] leading-6 text-foreground selection:bg-selection">
             {props.item.text}
           </Text>
         </View>
         <If when={props.item.attachments !== undefined && props.item.attachments > 0}>
-          <Badge tone="neutral" label={`${props.item.attachments} attachment(s)`} />
+          <Badge tone="neutral" label={`${props.item.attachments} 个附件`} />
         </If>
       </View>
-      <If when={isRegular()}>
-        <View class={`min-h-6 flex-row items-center justify-end ${intentRevealClass}`}>
-          <CopyButton text={props.item.text} accessibilityLabel="Copy prompt" />
-        </View>
-      </If>
+      <View class={`min-h-7 flex-row items-center justify-end ${isRegular() ? intentRevealClass : ""}`}>
+        <CopyButton text={props.item.text} accessibilityLabel="复制提问" />
+      </View>
     </View>
   );
 }
@@ -213,39 +211,29 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
   );
 
   return (
-    <View class="group gap-1.5" style={enterMotion?.style}>
-      <View class="min-h-6 flex-row items-center justify-between gap-2">
+    <View class="group gap-2" style={enterMotion?.style}>
+      <View class="min-h-7 flex-row items-center justify-between gap-2">
         <View class="min-w-0 flex-1 flex-row items-center gap-2">
-          <View
-            class={`size-5 shrink-0 items-center justify-center rounded-(--radius) border ${motionClasses.color} ${
-              isLive()
-                ? "border-primary/45 bg-primary-soft"
-                : isBot()
-                  ? "border-primary/25 bg-primary-soft/60"
-                  : "border-border-subtle bg-surface-soft"
-            }`}
-          >
-            <Icon
-              name={isBot() ? "bot" : "sparkles"}
-              size="xs"
-              tone={isLive() || isBot() ? "accent" : "muted"}
-            />
-          </View>
-          <Text class="shrink-0 text-[12px] font-semibold leading-4 text-foreground">
-            {isBot() ? "Bot" : "Forge"}
+          <Icon
+            name={isBot() ? "bot" : "sparkles"}
+            size="sm"
+            tone={isLive() || isBot() ? "accent" : "muted"}
+          />
+          <Text class="shrink-0 text-[13px] font-semibold leading-5 text-foreground">
+            {isBot() ? "调度中心" : "Forge"}
           </Text>
           <If when={props.item.model !== undefined && props.item.model.length > 0}>
-            <Text class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+            <Text class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
               {props.item.model}
             </Text>
           </If>
           <If when={isLive()}>
-            <Badge dot tone="primary" label="Streaming" />
+            <Badge dot tone="primary" label="生成中" />
           </If>
         </View>
-        <View class={`min-h-6 shrink-0 ${isRegular() ? intentRevealClass : ""}`}>
+        <View class={`min-h-7 shrink-0 ${isRegular() ? intentRevealClass : ""}`}>
           <If when={!isLive()}>
-            <CopyButton text={props.item.text} accessibilityLabel="Copy assistant response" />
+            <CopyButton text={props.item.text} accessibilityLabel="复制回复" />
           </If>
         </View>
       </View>
@@ -323,11 +311,13 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
         open={open()}
         reveal={!isLive()}
         content={(
-          <View selectable class="border-t border-border-subtle/70 px-3 pb-2.5 pt-2">
-            <Text class="text-[11.5px] leading-[17px] text-muted-foreground selection:bg-selection">
-              {displayedReasoning()}
-            </Text>
-          </View>
+          <Scroll style={{ maxHeight: 240 }} contentClass="px-3 pb-3 pt-2">
+            <View selectable>
+              <Text class="text-[12px] leading-5 text-muted-foreground selection:bg-selection">
+                {displayedReasoning()}
+              </Text>
+            </View>
+          </Scroll>
         )}
       >
         <BaseButton

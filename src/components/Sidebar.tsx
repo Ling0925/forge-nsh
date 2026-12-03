@@ -67,7 +67,7 @@ function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   if (att.dismissable) {
     items.push({
       id: "settle",
-      label: att.state === "blocked" ? "Dismiss" : "Settle",
+      label: att.state === "blocked" ? "忽略" : "标记已处理",
       icon: "check",
       onSelect: () => settleSession(session.id),
     });
@@ -75,20 +75,20 @@ function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   if (att.needsInbox) {
     items.push({
       id: "snooze",
-      label: "Snooze 30m",
+      label: "稍后提醒（30 分钟）",
       onSelect: () => snoozeSession(session.id, 30 * 60 * 1000),
     });
   }
   items.push(
     {
       id: "pin",
-      label: isSessionPinned(session.id) ? "Unpin" : "Pin to top",
+      label: isSessionPinned(session.id) ? "取消置顶" : "置顶线程",
       icon: "pin",
       onSelect: () => void togglePinSession(session.id),
     },
     {
       id: "rename",
-      label: "Rename",
+      label: "重命名",
       icon: "edit",
       onSelect: () => renameTargetSessionId.set(session.id),
     },
@@ -96,7 +96,7 @@ function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   if (!ptyOnly) {
     items.push({
       id: "fork",
-      label: "Fork",
+      label: "分支会话",
       icon: "plus",
       onSelect: () => void forkSession(session.id),
     });
@@ -104,7 +104,7 @@ function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   if (meta?.worktreePath) {
     items.push({
       id: "remove-wt",
-      label: "Remove worktree",
+      label: "移除工作树",
       icon: "trash",
       danger: true,
       onSelect: () => void removeWorktreeForThread(session.id),
@@ -112,7 +112,7 @@ function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   }
   items.push({
     id: "archive",
-    label: session.archived ? "Unarchive" : "Archive",
+    label: session.archived ? "取消归档" : "归档线程",
     icon: "trash",
     danger: !session.archived,
     onSelect: () => void archiveSession(session.id, !session.archived),
@@ -123,10 +123,10 @@ function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
 function isolationTag(sessionId: string): string | undefined {
   const meta = threadMetaFor(sessionId);
   const parts: string[] = [];
-  if (meta?.pinned) parts.push("pinned");
-  if (meta?.kind === "pty") parts.push(meta.machine ? `hc:${meta.machine}` : (meta.preset || "pty"));
-  if (meta?.isolation === "worktree") parts.push("wt");
-  else if (meta?.isolation === "scratch") parts.push("scratch");
+  if (meta?.pinned) parts.push("置顶");
+  if (meta?.kind === "pty") parts.push(meta.machine ? `hc:${meta.machine}` : (meta.preset || "终端"));
+  if (meta?.isolation === "worktree") parts.push("工作树");
+  else if (meta?.isolation === "scratch") parts.push("临时");
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
@@ -138,47 +138,58 @@ function InboxRow(props: { entry: InboxSessionEntry; compact?: boolean }) {
   const canSettle = () => attention().state === "done" || attention().state === "blocked";
 
   return (
-    <View class="group relative flex-row items-center">
-      <If when={selected()}>
-        <View class="pointer-events-none absolute left-0.5 z-10 h-4 w-[2px] rounded-full bg-primary" />
-      </If>
-      <Button
-        variant="nav"
-        selected={selected()}
-        onPress={() => void selectSession(session().id)}
-        accessibilityLabel={`Open thread ${session().title}`}
-        class="pr-7"
-      >
-        <View class="min-w-0 flex-1 flex-row items-center gap-2">
-          <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(attention().state)}`} />
-          <View class="min-w-0 flex-1 gap-0.5">
-            <Text
-              class={`text-[12px] leading-4 ${selected() ? "font-semibold text-foreground" : "font-normal text-foreground"}`}
-              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-            >
-              {session().title || "Untitled thread"}
-            </Text>
-            <Text class={textClasses.secondary} style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-              {attention().reason} · {projectById(session().projectId)?.name ?? (isolationTag(session().id) === "scratch" ? "Scratch" : workspaceDisplayName(session().originWorkspace || session().workspace))} · {formatTime(session().updatedAt)}
-            </Text>
+    <RowContextMenu
+      items={sessionMenuItems(session())}
+      trigger={(
+        <View class="group relative flex-row items-center">
+          <If when={selected()}>
+            <View class="pointer-events-none absolute left-0.5 z-10 h-5 w-[2px] rounded-full bg-primary" />
+          </If>
+          <Button
+            variant="nav"
+            selected={selected()}
+            onPress={() => void selectSession(session().id)}
+            accessibilityLabel={`打开线程 ${session().title}`}
+            class="pr-14"
+          >
+            <View class="min-w-0 flex-1 flex-row items-center gap-2">
+              <View class={`size-2 shrink-0 rounded-full ${attentionDotClass(attention().state)}`} />
+              <View class="min-w-0 flex-1 gap-0.5">
+                <Text
+                  class={`text-[13px] leading-5 ${selected() ? "font-semibold text-foreground" : "font-normal text-foreground"}`}
+                  style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                >
+                  {session().title || "未命名线程"}
+                </Text>
+                <Text class={textClasses.secondary} style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                  {attention().reason} · {projectById(session().projectId)?.name ?? (isolationTag(session().id) === "临时" ? "临时目录" : workspaceDisplayName(session().originWorkspace || session().workspace))} · {formatTime(session().updatedAt)}
+                </Text>
+              </View>
+            </View>
+          </Button>
+          <View class={`absolute right-1 flex-row items-center gap-0.5 ${isRegular() ? intentRevealClass : ""}`}>
+            <If when={canSettle()}>
+              <Button
+                variant="ghost"
+                size="icon"
+                class="size-7 min-h-7"
+                onPress={() => settleSession(session().id)}
+                accessibilityLabel={`标记已处理 ${session().title}`}
+                tooltip="标记已处理"
+              >
+                <Icon name="check" size="xs" tone="muted" />
+              </Button>
+            </If>
+            <CascadeMenu
+              items={sessionMenuItems(session())}
+              accessibilityLabel={`${session().title} 的更多操作`}
+              triggerClass={`size-7 items-center justify-center rounded-(--radius) bg-transparent hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              trigger={<Icon name="more" size="xs" tone="muted" />}
+            />
           </View>
         </View>
-      </Button>
-      <If when={canSettle()}>
-        <View class={`absolute right-1 ${isRegular() ? intentRevealClass : ""}`}>
-          <Button
-            variant="ghost"
-            size="icon"
-            class="size-6 min-h-6"
-            onPress={() => settleSession(session().id)}
-            accessibilityLabel={`Settle ${session().title}`}
-            tooltip="Settle"
-          >
-            <Icon name="check" size="xs" tone="muted" />
-          </Button>
-        </View>
-      </If>
-    </View>
+      )}
+    />
   );
 }
 
@@ -490,11 +501,9 @@ export function Sidebar(props: { compact?: boolean }) {
       role="navigation"
       accessibilityLabel="Forge workspaces and inbox"
     >
-      <View class="flex-row items-center justify-between gap-2 px-3 pb-2.5">
+      <View class="flex-row items-center justify-between gap-2 px-4 pb-3">
         <View class="flex-row items-center gap-2">
-          <View class="size-6 shrink-0 items-center justify-center rounded-(--radius) border border-primary-hover/40 bg-primary">
-            <Icon name="sparkles" size="xs" tone="inverse" />
-          </View>
+          <Icon name="sparkles" size="md" tone="accent" />
           <Text class={textClasses.title}>Forge NSH</Text>
         </View>
         <View class="flex-row items-center gap-1">
@@ -502,8 +511,8 @@ export function Sidebar(props: { compact?: boolean }) {
             variant="ghost"
             size="icon"
             onPress={() => commandPaletteOpen.set(true)}
-            accessibilityLabel="Open command palette"
-            tooltip="Command palette (⌘K)"
+            accessibilityLabel="打开命令面板"
+            tooltip="命令面板 (⌘K)"
           >
             <Icon name="search" size="sm" tone="muted" />
           </Button>
@@ -513,8 +522,8 @@ export function Sidebar(props: { compact?: boolean }) {
             onPress={() => openNewThreadDialog()}
             busy={isBusy("create")}
             disabled={isBusy("create")}
-            accessibilityLabel="Create a new thread"
-            tooltip="New thread (⌘N)"
+            accessibilityLabel="新建线程"
+            tooltip="新建线程 (⌘N)"
           >
             <Icon name="plus" size="sm" tone={isBusy("create") ? "disabled" : "inverse"} />
           </Button>
@@ -523,7 +532,7 @@ export function Sidebar(props: { compact?: boolean }) {
               variant="ghost"
               size="icon"
               onPress={() => sidebarOpen.set(false)}
-              accessibilityLabel="Close sidebar"
+              accessibilityLabel="关闭侧边栏"
             >
               <Icon name="close" size="sm" tone="muted" />
             </Button>
@@ -531,7 +540,7 @@ export function Sidebar(props: { compact?: boolean }) {
         </View>
       </View>
 
-      <View class="px-3 pb-2">
+      <View class="px-3 pb-3">
         <BaseButton
           selected={isBotSessionActive()}
           disabled={botOpening() || connectionState() !== "online"}
@@ -539,43 +548,28 @@ export function Sidebar(props: { compact?: boolean }) {
             void openBotSession();
             if (props.compact) sidebarOpen.set(false);
           }}
-          accessibilityLabel="Open Bot main dispatcher"
-          tooltip="Bot · Single entry point to dispatch & manage sessions"
-          class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius-lg) border px-2.5 py-2 ${motionClasses.color} ${focusRingClass} ${
+          accessibilityLabel="打开调度中心"
+          tooltip="统一调度各项目与并行任务"
+          class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius-lg) px-3 py-2.5 ${motionClasses.color} ${focusRingClass} ${
             isBotSessionActive()
-              ? "border-primary/45 bg-primary-soft"
-              : "border-border bg-background hover:bg-surface-hover"
+              ? "bg-primary-soft"
+              : "bg-surface-soft hover:bg-surface-hover"
           } disabled:opacity-60`}
         >
-          <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            <View
-              class={`size-7 shrink-0 items-center justify-center rounded-(--radius) border ${motionClasses.color} ${
-                isBotSessionActive()
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-primary/25 bg-primary-soft"
-              }`}
-            >
-              <Icon name="bot" size="sm" tone={isBotSessionActive() ? "inverse" : "accent"} />
-            </View>
+          <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
+            <Icon name="bot" size="md" tone={isBotSessionActive() ? "accent" : "default"} />
             <View class="min-w-0 flex-1">
-              <View class="flex-row items-center gap-1.5">
-                <Text class={`text-[12.5px] font-semibold leading-4 ${isBotSessionActive() ? "text-primary" : "text-foreground"}`}>
-                  Bot
-                </Text>
-                <Text class="text-[10.5px] leading-4 text-muted-foreground">
-                  主入口
-                </Text>
-              </View>
-              <Text class="text-[10.5px] leading-3.5 text-muted-foreground" style={{ numberOfLines: 1 }}>
+              <Text class={`text-[13px] font-semibold leading-5 ${isBotSessionActive() ? "text-primary" : "text-foreground"}`}>
+                调度中心
+              </Text>
+              <Text class="text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
                 {botCounts().blocked > 0
-                  ? `${botCounts().blocked} waiting approval`
+                  ? `${botCounts().blocked} 项待审批`
                   : botCounts().working > 0
-                    ? `${botCounts().working} running · ${botCounts().total} managed`
+                    ? `${botCounts().working} 个运行中 · 共 ${botCounts().total}`
                     : botCounts().total > 0
-                      ? `${botCounts().total} managed sessions`
-                      : botSummary()
-                        ? "Dispatch across projects"
-                        : "Start coordinator"}
+                      ? `已托管 ${botCounts().total} 个会话`
+                      : "多项目统一入口"}
               </Text>
             </View>
           </View>
@@ -583,7 +577,7 @@ export function Sidebar(props: { compact?: boolean }) {
             <View
               class={`size-2 shrink-0 rounded-full ${
                 botCounts().blocked > 0
-                  ? "bg-warning"
+                  ? "bg-danger"
                   : "bg-primary animate-pulse motion-reduce:animate-none"
               }`}
             />
@@ -591,16 +585,16 @@ export function Sidebar(props: { compact?: boolean }) {
         </BaseButton>
       </View>
 
-      <View class="px-3 pb-2.5">
-        <View class="flex-row items-center gap-1.5 rounded-(--radius) border border-border bg-surface-inset px-2 py-1">
+      <View class="px-3 pb-3">
+        <View class="flex-row items-center gap-2 rounded-(--radius) bg-surface-inset px-3 py-1.5">
           <Icon name="search" size="xs" tone="muted" />
           <Input
             value={filterQuery()}
             onChange={(e) => filterQuery.set(e.value)}
-            placeholder="Filter threads…"
-            accessibilityLabel="Filter threads and workspaces"
-            class="min-w-0 flex-1 bg-transparent text-[11.5px] leading-4 text-foreground placeholder:text-dim-foreground"
-            style={{ minHeight: 20 }}
+            placeholder="筛选线程或工作区…"
+            accessibilityLabel="筛选线程和工作区"
+            class="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-dim-foreground"
+            style={{ minHeight: 24 }}
           />
           <If
             when={filterQuery().length > 0}
@@ -613,9 +607,9 @@ export function Sidebar(props: { compact?: boolean }) {
             <Button
               variant="ghost"
               size="icon"
-              class="size-4 min-h-4"
+              class="size-6 min-h-6"
               onPress={() => filterQuery.set("")}
-              accessibilityLabel="Clear filter"
+              accessibilityLabel="清除筛选"
             >
               <Icon name="close" size="xs" tone="muted" />
             </Button>
@@ -623,33 +617,34 @@ export function Sidebar(props: { compact?: boolean }) {
         </View>
       </View>
 
-      <Scroll class="min-h-0 flex-1" contentClass="gap-4 px-2 pb-3">
+      <Scroll class="min-h-0 flex-1" contentClass="gap-5 px-2 pb-4">
         <If when={hasInboxItems()}>
-          <View class="gap-1">
+          <View class="gap-1.5">
             <View class="flex-row items-center justify-between px-2">
               <View class="flex-row items-center gap-1.5">
-                <Icon name="inbox" size="xs" tone="accent" />
-                <Text class="text-[10.5px] font-semibold uppercase tracking-wider leading-4 text-muted-foreground">Inbox</Text>
-                <Text class={textClasses.secondary}>{fleetCounts().total}</Text>
+                <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">待处理</Text>
+                <Text class={textClasses.secondary}>
+                  {queryText() ? filteredInbox().length : fleetCounts().total}
+                </Text>
               </View>
               <View class="flex-row items-center gap-1">
                 <If when={fleetCounts().done > 1}>
                   <Button
                     variant="ghost"
                     size="xs"
-                    label="Settle done"
+                    label="清空已完成"
                     onPress={() => settleAllDone()}
-                    accessibilityLabel="Settle all completed threads"
+                    accessibilityLabel="标记所有已完成线程为已处理"
                   />
                 </If>
                 <If when={fleetCounts().blocked > 0}>
                   <Button
                     variant="ghost"
                     size="xs"
-                    label="Next blocked"
+                    label="下一项"
                     onPress={() => void jumpToNextBlocked()}
-                    accessibilityLabel="Jump to next blocked thread"
-                    tooltip="Next blocked (⌘J)"
+                    accessibilityLabel="跳转到下一个待处理线程"
+                    tooltip="跳转到下一个待处理 (⌘J)"
                   />
                 </If>
               </View>
@@ -659,24 +654,24 @@ export function Sidebar(props: { compact?: boolean }) {
               <View class="gap-1 px-1">
                 <Each of={pendingOutbox()} key={(item) => item.id}>
                   {(item) => (
-                    <View class="flex-row items-center justify-between gap-1.5 rounded-(--radius) bg-warning-soft px-2 py-1.5">
+                    <View class="flex-row items-center justify-between gap-2 rounded-(--radius) bg-surface-soft px-3 py-2">
                       <BaseButton
                         onPress={() => openReview("changes")}
-                        class="min-w-0 flex-1 flex-row items-center gap-1.5"
+                        class="min-w-0 flex-1 flex-row items-center gap-2"
                       >
-                        <View class="size-1.5 shrink-0 rounded-full bg-warning" />
-                        <Text class="min-w-0 flex-1 text-[11.5px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-                          Outbox · {item().kind}
+                        <View class="size-2 shrink-0 rounded-full bg-danger" />
+                        <Text class="min-w-0 flex-1 text-[13px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                          待审外发 · {item().kind}
                         </Text>
                       </BaseButton>
                       <Button
                         variant="ghost"
                         size="icon"
-                        class="size-5 min-h-5"
+                        class="size-7 min-h-7"
                         disabled={superAgentBusy()}
                         onPress={() => void decideOutbox(item().id, true)}
-                        accessibilityLabel="Approve outbox item"
-                        tooltip="Approve"
+                        accessibilityLabel="批准外发项"
+                        tooltip="批准"
                       >
                         <Icon name="check" size="xs" tone="accent" />
                       </Button>
@@ -690,18 +685,18 @@ export function Sidebar(props: { compact?: boolean }) {
               <View class="gap-1 px-1">
                 <Each of={pendingSuggestions()} key={(s) => s.id}>
                   {(s) => (
-                    <View class="flex-row items-center justify-between gap-1.5 rounded-(--radius) bg-surface-soft px-2 py-1.5">
-                      <Text class="min-w-0 flex-1 text-[11.5px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                    <View class="flex-row items-center justify-between gap-2 rounded-(--radius) bg-surface-soft px-3 py-2">
+                      <Text class="min-w-0 flex-1 text-[13px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                         {oneLine(s().brief, 48)}
                       </Text>
                       <Button
                         variant="ghost"
                         size="icon"
-                        class="size-5 min-h-5"
+                        class="size-7 min-h-7"
                         disabled={superAgentBusy()}
                         onPress={() => void decideSuggestion(s().id, true)}
-                        accessibilityLabel="Accept suggestion"
-                        tooltip="Accept"
+                        accessibilityLabel="采纳建议"
+                        tooltip="采纳"
                       >
                         <Icon name="check" size="xs" tone="accent" />
                       </Button>
@@ -720,12 +715,9 @@ export function Sidebar(props: { compact?: boolean }) {
         </If>
 
         <If when={filteredPinned().length > 0}>
-          <View class="gap-1 border-t border-border-subtle/70 pt-3">
+          <View class="gap-1.5">
             <View class="flex-row items-center justify-between px-2">
-              <View class="flex-row items-center gap-1.5">
-                <Icon name="pin" size="xs" tone="muted" />
-                <Text class="text-[10.5px] font-semibold uppercase tracking-wider leading-4 text-muted-foreground">Pinned</Text>
-              </View>
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">置顶</Text>
               <Text class={textClasses.secondary}>{filteredPinned().length}</Text>
             </View>
             <View class="gap-0.5">
@@ -736,11 +728,10 @@ export function Sidebar(props: { compact?: boolean }) {
           </View>
         </If>
 
-        <View class="gap-1.5 border-t border-border-subtle/70 pt-3">
+        <View class="gap-2">
           <View class="flex-row items-center justify-between px-2">
             <View class="flex-row items-center gap-1.5">
-              <Icon name="layers" size="xs" tone="accent" />
-              <Text class="text-[10.5px] font-semibold uppercase tracking-wider leading-4 text-muted-foreground">Projects</Text>
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">项目</Text>
               <If when={projectGroups().length > 0}>
                 <Text class={textClasses.secondary}>{projectGroups().length}</Text>
               </If>
@@ -748,11 +739,11 @@ export function Sidebar(props: { compact?: boolean }) {
             <Button
               variant="ghost"
               size="icon"
-              class="size-6 min-h-6"
+              class="size-7 min-h-7"
               onPress={() => openProjectDialog()}
               disabled={connectionState() !== "online"}
-              accessibilityLabel="Create new project"
-              tooltip="New project (isolated memory & folders)"
+              accessibilityLabel="新建项目"
+              tooltip="新建项目"
             >
               <Icon name="plus" size="xs" tone="muted" />
             </Button>
@@ -766,11 +757,11 @@ export function Sidebar(props: { compact?: boolean }) {
                   <BaseButton
                     onPress={() => openProjectDialog()}
                     disabled={connectionState() !== "online"}
-                    class={`mx-1 flex-row items-center gap-1.5 rounded-(--radius) border border-dashed border-border-subtle px-2.5 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                    class={`mx-1 flex-row items-center gap-2 rounded-(--radius) px-3 py-2 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                   >
                     <Icon name="plus" size="xs" tone="muted" />
-                    <Text class="text-[11.5px] leading-4 text-muted-foreground">
-                      New project (isolated memory)
+                    <Text class="text-[13px] leading-5 text-muted-foreground">
+                      新建项目
                     </Text>
                   </BaseButton>
                 </If>
@@ -783,29 +774,26 @@ export function Sidebar(props: { compact?: boolean }) {
           </View>
         </View>
 
-        <View class="gap-1.5 border-t border-border-subtle/70 pt-3">
+        <View class="gap-2">
           <View class="flex-row items-center justify-between px-2">
-            <View class="flex-row items-center gap-1.5">
-              <Icon name="folder" size="xs" tone="muted" />
-              <Text class="text-[10.5px] font-semibold uppercase tracking-wider leading-4 text-muted-foreground">Workspaces</Text>
-            </View>
+            <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">工作区</Text>
             <View class="flex-row items-center gap-1">
               <Button
                 variant="ghost"
                 size="xs"
-                label={showArchivedSessions() ? "Hide archived" : "Archived"}
+                label={showArchivedSessions() ? "隐藏归档" : "已归档"}
                 onPress={() => showArchivedSessions.update((v) => !v)}
-                accessibilityLabel="Toggle archived threads"
+                accessibilityLabel="切换显示已归档线程"
               />
               <If when={canMultiWorkspace()}>
                 <Button
                   variant="ghost"
                   size="icon"
-                  class="size-6 min-h-6"
+                  class="size-7 min-h-7"
                   onPress={() => workspaceBrowserOpen.set(true)}
                   disabled={connectionState() !== "online"}
-                  accessibilityLabel="Add workspace directory"
-                  tooltip="Add workspace"
+                  accessibilityLabel="添加工作区目录"
+                  tooltip="添加工作区"
                 >
                   <Icon name="plus" size="xs" tone="muted" />
                 </Button>
@@ -818,7 +806,7 @@ export function Sidebar(props: { compact?: boolean }) {
               when={filteredGroups().length > 0}
               else={(
                 <View class="px-2 py-4">
-                  <Text class={textClasses.secondary}>{queryText() ? "No matching threads" : "No workspaces"}</Text>
+                  <Text class={textClasses.secondary}>{queryText() ? "未找到匹配线程" : "暂无工作区"}</Text>
                 </View>
               )}
             >
@@ -830,9 +818,9 @@ export function Sidebar(props: { compact?: boolean }) {
         </View>
 
         <If when={filteredScratch().length > 0}>
-          <View class="gap-1">
+          <View class="gap-1.5">
             <View class="flex-row items-center justify-between px-2">
-              <Text class="text-[11px] font-semibold leading-4 text-foreground">Scratch</Text>
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">临时目录</Text>
               <Text class={textClasses.secondary}>{filteredScratch().length}</Text>
             </View>
             <View class="gap-0.5">
@@ -844,9 +832,9 @@ export function Sidebar(props: { compact?: boolean }) {
         </If>
 
         <If when={filteredStandalonePanes().length > 0}>
-          <View class="gap-1">
+          <View class="gap-1.5">
             <View class="flex-row items-center justify-between px-2">
-              <Text class="text-[11px] font-semibold leading-4 text-foreground">Terminals</Text>
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">独立终端</Text>
               <Text class={textClasses.secondary}>{filteredStandalonePanes().length}</Text>
             </View>
             <View class="gap-0.5">
@@ -859,13 +847,13 @@ export function Sidebar(props: { compact?: boolean }) {
                         focusPane(pane().id, "terminal");
                         if (props.compact) sidebarOpen.set(false);
                       }}
-                      accessibilityLabel={`Focus terminal ${pane().title}`}
-                      class="pr-7"
+                      accessibilityLabel={`聚焦终端 ${pane().title}`}
+                      class="pr-9"
                     >
                       <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                        <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane().state)}`} />
+                        <View class={`size-2 shrink-0 rounded-full ${attentionDotClass(pane().state)}`} />
                         <View class="min-w-0 flex-1 gap-0.5">
-                          <Text class="text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                          <Text class="text-[13px] leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                             {pane().title}
                           </Text>
                           <Text class={textClasses.secondary} style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
@@ -878,9 +866,9 @@ export function Sidebar(props: { compact?: boolean }) {
                       <Button
                         variant="ghost"
                         size="icon"
-                        class="size-6 min-h-6"
+                        class="size-7 min-h-7"
                         onPress={() => void closePane(pane().id)}
-                        accessibilityLabel={`Close terminal ${pane().title}`}
+                        accessibilityLabel={`关闭终端 ${pane().title}`}
                       >
                         <Icon name="close" size="xs" tone="muted" />
                       </Button>
@@ -900,9 +888,9 @@ export function Sidebar(props: { compact?: boolean }) {
             else commandPaletteOpen.set(true);
           }}
           accessibilityLabel={connectionSummary()}
-          class={`min-w-0 flex-1 flex-row items-center gap-1.5 rounded-(--radius) px-1 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+          class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) px-2 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
-          <View class={`size-1.5 shrink-0 rounded-full ${connectionDotClass()}`} />
+          <View class={`size-2 shrink-0 rounded-full ${connectionDotClass()}`} />
           <Text class={textClasses.secondary} style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
             {connectionSummary()}
           </Text>
@@ -911,9 +899,9 @@ export function Sidebar(props: { compact?: boolean }) {
           variant="ghost"
           size="xs"
           icon="settings"
-          label="Settings"
+          label="设置"
           onPress={() => openSettings()}
-          accessibilityLabel="Open Forge settings"
+          accessibilityLabel="打开系统设置"
         />
       </View>
     </View>

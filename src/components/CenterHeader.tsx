@@ -113,20 +113,20 @@ export function CenterHeader() {
     const items: CascadeMenuItem[] = [
       {
         id: "new-thread",
-        label: "New thread…",
+        label: "新建线程…",
         icon: "plus",
         disabled: isBusy("create") || connectionState() !== "online",
         onSelect: () => openNewThreadDialog(),
       },
       {
         id: "command-palette",
-        label: "Command palette",
+        label: "命令面板",
         icon: "search",
         onSelect: () => commandPaletteOpen.set(true),
       },
       {
         id: "refresh",
-        label: "Refresh",
+        label: "刷新",
         icon: "refresh",
         disabled: isBusy("refresh") || connectionState() !== "online",
         onSelect: () => void manualRefresh(),
@@ -138,24 +138,24 @@ export function CenterHeader() {
       const threadChildren: CascadeMenuItem[] = [
         {
           id: "thread-settle",
-          label: "Settle",
+          label: "标记已处理",
           icon: "check",
           onSelect: () => settleSession(id),
         },
         {
           id: "thread-snooze",
-          label: "Snooze 30m",
+          label: "稍后提醒（30 分钟）",
           onSelect: () => snoozeSession(id, 30 * 60 * 1000),
         },
         {
           id: "thread-pin",
-          label: isSessionPinned(id) ? "Unpin" : "Pin to top",
+          label: isSessionPinned(id) ? "取消置顶" : "置顶线程",
           icon: "pin",
           onSelect: () => void togglePinSession(id),
         },
         {
           id: "thread-rename",
-          label: "Rename",
+          label: "重命名",
           icon: "edit",
           onSelect: () => renameTargetSessionId.set(id),
         },
@@ -164,20 +164,20 @@ export function CenterHeader() {
         threadChildren.push(
           {
             id: "thread-fork",
-            label: "Fork thread",
+            label: "分支会话",
             icon: "plus",
             disabled: isBusy("sessionOp"),
             onSelect: () => void forkSession(id),
           },
           {
             id: "thread-compact",
-            label: "Compact context",
+            label: "压缩上下文",
             disabled: isBusy("sessionOp"),
             onSelect: () => void compactSession(id),
           },
           {
             id: "thread-export",
-            label: "Copy Markdown",
+            label: "复制 Markdown",
             icon: "copy",
             onSelect: () => {
               const md = exportActiveSessionMarkdown();
@@ -189,7 +189,7 @@ export function CenterHeader() {
       if (meta()?.worktreePath) {
         threadChildren.push({
           id: "thread-remove-wt",
-          label: "Remove worktree",
+          label: "移除工作树",
           icon: "trash",
           danger: true,
           disabled: isBusy("sessionOp"),
@@ -198,7 +198,7 @@ export function CenterHeader() {
       }
       threadChildren.push({
         id: "thread-archive",
-        label: snap.archived ? "Unarchive" : "Archive",
+        label: snap.archived ? "取消归档" : "归档线程",
         icon: "trash",
         danger: !snap.archived,
         disabled: isBusy("sessionOp"),
@@ -206,7 +206,7 @@ export function CenterHeader() {
       });
       items.push({
         id: "thread-actions",
-        label: "Thread",
+        label: "当前线程",
         icon: "edit",
         children: threadChildren,
       });
@@ -215,26 +215,26 @@ export function CenterHeader() {
     items.push(
       {
         id: "execution-mode",
-        label: "Execution mode",
+        label: "执行权限",
         icon: currentMode() === "unrestricted" ? "bolt" : "shield",
         children: [
           {
             id: "mode-auto",
-            label: "Auto (full access)",
+            label: "自动执行",
             icon: "bolt",
             selected: currentMode() === "unrestricted",
             onSelect: () => void setPermissionMode("unrestricted"),
           },
           {
             id: "mode-ask",
-            label: "Ask (workspace)",
+            label: "执行前询问",
             icon: "shield",
             selected: currentMode() === "workspace",
             onSelect: () => void setPermissionMode("workspace"),
           },
           {
             id: "mode-readonly",
-            label: "Read only",
+            label: "仅只读",
             selected: currentMode() === "readonly",
             onSelect: () => void setPermissionMode("readonly"),
           },
@@ -242,24 +242,24 @@ export function CenterHeader() {
       },
       {
         id: "appearance",
-        label: "Appearance",
+        label: "外观主题",
         icon: "sparkles",
         children: [
           {
             id: "theme-system",
-            label: "System",
+            label: "跟随系统",
             selected: currentTheme() === "system",
             onSelect: () => void applyThemePreference("system"),
           },
           {
             id: "theme-light",
-            label: "Light",
+            label: "浅色模式",
             selected: currentTheme() === "light",
             onSelect: () => void applyThemePreference("light"),
           },
           {
             id: "theme-dark",
-            label: "Dark",
+            label: "深色模式",
             selected: currentTheme() === "dark",
             onSelect: () => void applyThemePreference("dark"),
           },
@@ -267,32 +267,32 @@ export function CenterHeader() {
       },
       {
         id: "settings",
-        label: "Settings",
+        label: "系统设置",
         icon: "settings",
         children: [
           {
             id: "settings-provider",
-            label: "Providers",
+            label: "模型与来源",
             onSelect: () => openSettings("provider"),
           },
           {
             id: "settings-general",
-            label: "General",
+            label: "通用设置",
             onSelect: () => openSettings("general"),
           },
           {
             id: "settings-superagent",
-            label: "Super-agent",
+            label: "超级代理",
             onSelect: () => openSettings("superagent"),
           },
           {
             id: "settings-integrations",
-            label: "Integrations & MCP",
+            label: "集成与 MCP",
             onSelect: () => openSettings("integrations"),
           },
           {
             id: "settings-security",
-            label: "Security & Pairing",
+            label: "安全与配对",
             onSelect: () => openSettings("security"),
           },
         ],
@@ -305,21 +305,21 @@ export function CenterHeader() {
   return (
     <View
       class={`group flex-row items-center border-b border-border-subtle bg-background ${
-        isRegular() ? "gap-2 px-4 py-2" : "gap-1.5 px-2.5 py-1.5"
+        isRegular() ? "gap-3 px-4 py-2" : "gap-2 px-3 py-2"
       }`}
-      style={{ minHeight: isRegular() ? 44 : 46 }}
+      style={{ minHeight: 52 }}
     >
       <Button
         variant="ghost"
         size="icon"
         onPress={toggleSidebar}
-        accessibilityLabel={isRegular() ? "Toggle sidebar" : "Open sidebar"}
-        tooltip="Sidebar"
+        accessibilityLabel={isRegular() ? "展开或收起侧边栏" : "打开侧边栏"}
+        tooltip="侧边栏"
       >
         <Icon name="menu" size="sm" tone="muted" />
       </Button>
 
-      <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+      <View class="min-w-0 flex-1 flex-row items-center gap-2">
         <If when={!isRegular() && activeSnapshot() !== undefined}>
           <View class={`size-2 shrink-0 rounded-full ${attentionDotClass(attention()?.state ?? "idle")}`} />
         </If>
@@ -327,15 +327,15 @@ export function CenterHeader() {
           <If
             when={isBotSessionActive()}
             else={(
-              <View class="shrink-0 flex-row items-center gap-1.5">
+              <View class="shrink-0 flex-row items-center gap-2">
                 <If
                   when={activeProject() !== undefined}
                   else={(
                     <View class="shrink-0 flex-row items-center gap-1">
                       <Icon name="folder" size="xs" tone="muted" />
-                      <Text class="shrink-0 text-[12px] font-medium leading-4 text-muted-foreground">
+                      <Text class="shrink-0 text-[13px] font-medium leading-5 text-muted-foreground">
                         {meta()?.isolation === "scratch"
-                          ? "Scratch"
+                          ? "临时目录"
                           : workspaceDisplayName(meta()?.repoRoot || activeSnapshot()!.originWorkspace || activeSnapshot()!.workspace)}
                       </Text>
                     </View>
@@ -343,36 +343,36 @@ export function CenterHeader() {
                 >
                   <BaseButton
                     onPress={() => openProjectDialog(activeProject()!.id)}
-                    accessibilityLabel={`Edit project ${activeProject()!.name}`}
-                    tooltip="Project settings & folders"
-                    class={`shrink-0 flex-row items-center gap-1 rounded-(--radius) px-1.5 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                    accessibilityLabel={`编辑项目 ${activeProject()!.name}`}
+                    tooltip="项目设置与目录"
+                    class={`shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                   >
                     <Icon name="layers" size="xs" tone="accent" />
-                    <Text class="text-[12px] font-semibold leading-4 text-primary">
+                    <Text class="text-[13px] font-semibold leading-5 text-primary">
                       {activeProject()!.name}
                     </Text>
                     <If when={activeProject()!.additionalFolders.length > 0}>
-                      <Text class="font-mono text-[10px] leading-4 text-primary/80">
+                      <Text class="font-mono text-[11px] leading-4 text-primary">
                         +{activeProject()!.additionalFolders.length}
                       </Text>
                     </If>
                   </BaseButton>
                 </If>
-                <Text class="text-[12px] leading-4 text-muted-foreground/50">/</Text>
+                <Text class="text-[13px] leading-5 text-muted-foreground">/</Text>
               </View>
             )}
           >
-            <View class="shrink-0 flex-row items-center gap-1 rounded-(--radius) border border-primary/30 bg-primary-soft px-2 py-0.5">
+            <View class="shrink-0 flex-row items-center gap-1.5 rounded-(--radius) bg-primary-soft px-2.5 py-1">
               <Icon name="bot" size="xs" tone="accent" />
-              <Text class="text-[11px] font-semibold leading-4 text-primary">
-                {botCounts().total > 0 ? `Bot · ${botCounts().total} sessions` : "Bot · Dispatcher"}
+              <Text class="text-[12px] font-semibold leading-4 text-primary">
+                {botCounts().total > 0 ? `调度中心 · ${botCounts().total}` : "调度中心"}
               </Text>
             </View>
           </If>
         </If>
         <If when={!isBotSessionActive() || !isRegular() || (activeSnapshot()?.title && activeSnapshot()!.title !== "Bot")}>
           <Text
-            class={isRegular() ? textClasses.title : "text-[13px] font-semibold leading-4 text-foreground"}
+            class={isRegular() ? textClasses.title : "text-[14px] font-semibold leading-5 text-foreground"}
             style={{ numberOfLines: 1, textOverflow: "ellipsis", flexShrink: 1 }}
           >
             {activeSnapshot()?.title ?? "Forge NSH"}
@@ -384,9 +384,9 @@ export function CenterHeader() {
             <If
               when={branchMenuItems().length > 1 && meta()?.isolation !== "scratch"}
               else={(
-                <View class="flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-2 py-0.5">
+                <View class="flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-2 py-1">
                   <Icon name="git-branch" size="xs" tone="muted" />
-                  <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
+                  <Text class="font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
                     {branchLabel()}
                   </Text>
                 </View>
@@ -394,12 +394,12 @@ export function CenterHeader() {
             >
               <CascadeMenu
                 items={branchMenuItems()}
-                accessibilityLabel="Switch Git branch"
-                triggerClass={`h-6 flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-2 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                accessibilityLabel="切换 Git 分支"
+                triggerClass={`h-7 flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-2 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                 trigger={(
                   <View class="flex-row items-center gap-1">
                     <Icon name="git-branch" size="xs" tone="muted" />
-                    <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
+                    <Text class="font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
                       {branchLabel()}
                     </Text>
                     <Icon name="chevron-down" size="xs" tone="muted" />
@@ -417,21 +417,21 @@ export function CenterHeader() {
         </If>
       </View>
 
-      <View class="shrink-0 flex-row items-center gap-1">
+      <View class="shrink-0 flex-row items-center gap-2">
         <If when={!isPtyThread(activeSessionId())}>
           <SegmentedControl
-            accessibilityLabel="Stage view"
+            accessibilityLabel="视图切换"
             value={!isRegular() && stageMode() === "split" ? "terminal" : stageMode()}
             options={(isRegular() ? (["chat", "split", "terminal"] as readonly StageMode[]) : (["chat", "terminal"] as readonly StageMode[])).map((mode) => {
               const paneCount = panesForThread(activeSessionId()).length;
               const ptyAtt = paneAttentionForThread(activeSessionId());
-              const label = mode === "chat" ? "Chat" : mode === "split" ? "Split" : "Term";
+              const label = mode === "chat" ? "对话" : mode === "split" ? "分屏" : "终端";
               return {
                 value: mode,
                 label,
                 dotClass: mode === "terminal" && paneCount > 0 ? attentionDotClass(ptyAtt) : undefined,
                 count: mode === "terminal" && isRegular() ? paneCount : undefined,
-                accessibilityLabel: `Switch stage to ${label}`,
+                accessibilityLabel: `切换到${label}视图`,
               };
             })}
             onChange={(mode) => {
@@ -452,17 +452,17 @@ export function CenterHeader() {
           />
         </If>
 
-        <If when={isRegular() && diffTotals().files > 0}>
+        <If when={diffTotals().files > 0}>
           <BaseButton
             onPress={() => openReview("changes")}
-            accessibilityLabel={`Review ${diffTotals().files} changed files`}
-            tooltip="Review changes (⌘⇧R)"
-            class={`flex-row items-center gap-1.5 rounded-(--radius) bg-surface-soft px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+            accessibilityLabel={`查看 ${diffTotals().files} 个变更文件`}
+            tooltip="查看代码变更 (⌘⇧R)"
+            class={`flex-row items-center gap-1.5 rounded-(--radius) bg-surface-soft px-2.5 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
           >
-            <Text class="font-mono text-[11px] font-medium leading-4 text-success-foreground">
+            <Text class="font-mono text-[12px] font-medium leading-4 text-foreground">
               +{diffTotals().added}
             </Text>
-            <Text class="font-mono text-[11px] font-medium leading-4 text-danger-foreground">
+            <Text class="font-mono text-[12px] font-medium leading-4 text-danger-foreground">
               -{diffTotals().removed}
             </Text>
           </BaseButton>
@@ -473,12 +473,12 @@ export function CenterHeader() {
             variant="secondary"
             size="xs"
             icon="check"
-            label={attention()?.state === "blocked" ? "Dismiss" : "Settle"}
+            label={attention()?.state === "blocked" ? "忽略" : "已处理"}
             onPress={() => {
               const id = activeSessionId();
               if (id) settleSession(id);
             }}
-            accessibilityLabel={attention()?.state === "blocked" ? "Dismiss alert" : "Settle thread"}
+            accessibilityLabel={attention()?.state === "blocked" ? "忽略提醒" : "标记已处理"}
           />
         </If>
 
@@ -490,8 +490,8 @@ export function CenterHeader() {
               onPress={() => void manualRefresh()}
               disabled={isBusy("refresh") || connectionState() !== "online"}
               busy={isBusy("refresh")}
-              accessibilityLabel="Refresh threads"
-              tooltip="Refresh"
+              accessibilityLabel="刷新线程"
+              tooltip="刷新"
             >
               <Icon name="refresh" size="sm" tone={isBusy("refresh") || connectionState() !== "online" ? "disabled" : "muted"} />
             </Button>
@@ -502,15 +502,15 @@ export function CenterHeader() {
           variant={inspectorOpen() ? "secondary" : "ghost"}
           size="icon"
           onPress={() => inspectorOpen.update((v) => !v)}
-          accessibilityLabel="Toggle review drawer"
-          tooltip="Review drawer (⌘⇧R)"
+          accessibilityLabel="展开或收起审阅抽屉"
+          tooltip="审阅抽屉 (⌘⇧R)"
         >
           <Icon name="panel-right" size="sm" tone={inspectorOpen() ? "default" : "muted"} />
         </Button>
 
         <CascadeMenu
           items={menuItems()}
-          accessibilityLabel="Workbench menu"
+          accessibilityLabel="工作台菜单"
           trigger={<Icon name="more" size="sm" />}
         />
       </View>

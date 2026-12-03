@@ -10,6 +10,7 @@ import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHead
 
 export function SecuritySettings() {
   const busy = signal(false);
+  const confirmRevokeAll = signal(false);
   const notice = signal<string | undefined>();
   const error = signal<string | undefined>();
   const notifPermission = signal<string>("default");
@@ -112,23 +113,20 @@ export function SecuritySettings() {
 
       <Card soft>
         <CardHeader class="flex-row flex-wrap items-center justify-between gap-2">
-          <View class="gap-0.5">
-            <View class="flex-row items-center gap-2">
-              <CardTitle>LAN Device Pairing</CardTitle>
-              <Badge
-                dot
-                tone={authState().required ? "primary" : "neutral"}
-                label={authState().required ? "Protected" : "Loopback / Open"}
-              />
-            </View>
-            <CardDescription>Manage trusted browsers and 6-digit pairing credentials.</CardDescription>
+          <View class="flex-row items-center gap-2">
+            <CardTitle>局域网设备配对</CardTitle>
+            <Badge
+              dot
+              tone={authState().required ? "primary" : "neutral"}
+              label={authState().required ? "已启用保护" : "本机回环免密"}
+            />
           </View>
           <If when={authState().required && authState().authenticated}>
             <Button
               variant="outline"
               size="xs"
               icon="refresh"
-              label="Rotate code"
+              label="轮换配对码"
               disabled={busy()}
               onPress={() => void handleRotateCode()}
             />
@@ -138,21 +136,21 @@ export function SecuritySettings() {
         <CardContent>
           <If when={authState().pairingCode !== undefined}>
             <View class="flex-row flex-wrap items-center justify-between gap-2">
-              <Text class={textClasses.secondary}>Active pairing code</Text>
-              <View class="flex-row items-center gap-1.5">
-                <Kbd class="px-2.5 py-1">
+              <Text class={textClasses.secondary}>当前一次性配对码</Text>
+              <View class="flex-row items-center gap-2">
+                <Kbd class="px-3 py-1">
                   {authState().pairingCode!}
                 </Kbd>
                 <Button
                   variant="ghost"
                   size="xs"
                   icon="copy"
-                  label="Code"
+                  label="复制配对码"
                   onPress={() => {
                     const code = authState().pairingCode;
                     if (code) {
                       void Clipboard.writeText(code);
-                      notice.set("Copied 6-digit pairing code");
+                      notice.set("已复制 6 位配对码");
                     }
                   }}
                 />
@@ -161,12 +159,12 @@ export function SecuritySettings() {
                     variant="secondary"
                     size="xs"
                     icon="copy"
-                    label="1-click URL"
+                    label="复制配对链接"
                     onPress={() => {
                       const link = pairingLink();
                       if (link) {
                         void Clipboard.writeText(link);
-                        notice.set("Copied 1-click pairing URL for current domain");
+                        notice.set("已复制一键配对链接");
                       }
                     }}
                   />
@@ -175,31 +173,30 @@ export function SecuritySettings() {
             </View>
           </If>
           <View class="flex-row items-center justify-between gap-2">
-            <Text class={textClasses.secondary}>Paired devices</Text>
+            <Text class={textClasses.secondary}>已配对设备数</Text>
             <Badge tone="neutral" label={String(authState().deviceCount)} />
           </View>
 
           <If when={(authState().devices?.length ?? 0) > 0}>
-            <Separator />
-            <View class="gap-1.5">
+            <View class="gap-2 pt-2">
               <Each of={authState().devices ?? []} key={(d) => d.id}>
                 {(device) => (
-                  <View class="flex-row items-center justify-between gap-2 rounded-(--radius-lg) border border-border-subtle bg-background px-3 py-2">
+                  <View class="flex-row items-center justify-between gap-3 rounded-(--radius-lg) bg-background px-4 py-3">
                     <View class="min-w-0 flex-1 gap-0.5">
-                      <View class="flex-row items-center gap-1.5">
-                        <Text class="text-[12px] font-semibold leading-4 text-foreground">{device().label}</Text>
+                      <View class="flex-row items-center gap-2">
+                        <Text class="text-[13px] font-semibold leading-5 text-foreground">{device().label}</Text>
                         <If when={device().current}>
-                          <Badge tone="primary" label="This device" />
+                          <Badge tone="primary" label="当前设备" />
                         </If>
                       </View>
-                      <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground">
-                        {device().id} · paired {formatDateTime(device().createdAt)}
+                      <Text class="font-mono text-[12px] leading-4 text-muted-foreground">
+                        {device().id} · 配对于 {formatDateTime(device().createdAt)}
                       </Text>
                     </View>
                     <Button
                       variant="ghost"
                       size="xs"
-                      label="Revoke"
+                      label="吊销"
                       disabled={busy()}
                       onPress={() => void handleRevokeDevice(device().id, device().current)}
                     />
@@ -214,40 +211,56 @@ export function SecuritySettings() {
           <CardFooter>
             <Button
               variant="outline"
-              size="xs"
-              label="Sign out this device"
+              size="sm"
+              label="退出当前设备"
               disabled={busy()}
               onPress={() => void handleLogout()}
             />
-            <Button
-              variant="danger"
-              size="xs"
-              label="Revoke all & rotate code"
-              disabled={busy()}
-              onPress={() => void handleRevokeAll()}
-            />
+            <If
+              when={confirmRevokeAll()}
+              else={(
+                <Button
+                  variant="danger"
+                  size="sm"
+                  label="吊销全部设备…"
+                  disabled={busy()}
+                  onPress={() => confirmRevokeAll.set(true)}
+                />
+              )}
+            >
+              <View class="flex-row items-center gap-2">
+                <Button variant="ghost" size="sm" label="取消" onPress={() => confirmRevokeAll.set(false)} />
+                <Button
+                  variant="danger"
+                  size="sm"
+                  label="确认吊销全部并轮换"
+                  disabled={busy()}
+                  onPress={() => {
+                    confirmRevokeAll.set(false);
+                    void handleRevokeAll();
+                  }}
+                />
+              </View>
+            </If>
           </CardFooter>
         </If>
       </Card>
 
       <Card soft>
-        <CardHeader class="flex-row items-center justify-between gap-2 border-b-0">
-          <View class="gap-0.5">
-            <View class="flex-row items-center gap-2">
-              <CardTitle>Attention Notifications</CardTitle>
-              <Badge
-                dot
-                tone={notifPermission() === "granted" ? "success" : "neutral"}
-                label={notifPermission()}
-              />
-            </View>
-            <CardDescription>Desktop alerts when a thread or worker needs approval.</CardDescription>
+        <CardHeader class="flex-row items-center justify-between gap-2 pb-6">
+          <View class="flex-row items-center gap-2">
+            <CardTitle>桌面提醒通知</CardTitle>
+            <Badge
+              dot
+              tone={notifPermission() === "granted" ? "primary" : "neutral"}
+              label={notifPermission() === "granted" ? "已开启" : notifPermission() === "denied" ? "已拒绝" : "未开启"}
+            />
           </View>
           <If when={notifPermission() === "default"}>
             <Button
               variant="secondary"
-              size="xs"
-              label="Enable alerts"
+              size="sm"
+              label="开启通知"
               onPress={() => void enableNotifications()}
             />
           </If>
@@ -256,23 +269,22 @@ export function SecuritySettings() {
 
       <Card soft>
         <CardHeader>
-          <CardTitle>Agent Orchestration Socket</CardTitle>
-          <CardDescription>Local IPC socket and CLI/MCP bridge used by Bot and external agents.</CardDescription>
+          <CardTitle>本地编排控制面</CardTitle>
         </CardHeader>
         <CardContent>
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class={textClasses.secondary}>Control socket</Text>
-            <Text class="font-mono text-[11px] text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+          <View class="flex-row items-center justify-between gap-3">
+            <Text class={textClasses.secondary}>Unix 控制套接字</Text>
+            <Text class="font-mono text-[12px] text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
               {runtimeInfo()?.controlSocketPath ?? "—"}
             </Text>
           </View>
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class={textClasses.secondary}>CLI / MCP entrypoint</Text>
+          <View class="flex-row items-center justify-between gap-3">
+            <Text class={textClasses.secondary}>CLI / MCP 入口</Text>
             <Button
               variant="outline"
               size="xs"
               icon="copy"
-              label="Copy CLI"
+              label="复制命令"
               onPress={() => {
                 const script = runtimeInfo()?.ctlScriptPath;
                 if (script) void Clipboard.writeText(`node ${script} pane ls`);

@@ -240,20 +240,20 @@ export function TerminalPane(props: {
                 variant="secondary"
                 size="xs"
                 icon="refresh"
-                label="Restart"
+                label="重启"
                 disabled={ptyBusy()}
                 onPress={() => void restartPaneById(props.paneId)}
-                accessibilityLabel="Restart exited terminal"
+                accessibilityLabel="重启已退出终端"
               />
             </If>
             <If when={pane()?.state === "done" || pane()?.state === "blocked"}>
               <Button
                 variant="ghost"
                 size="icon"
-                class="size-6 min-h-6"
+                class="size-7 min-h-7"
                 onPress={() => void settlePaneById(props.paneId)}
-                accessibilityLabel="Settle terminal status"
-                tooltip="Settle"
+                accessibilityLabel="标记终端状态为已处理"
+                tooltip="已处理"
               >
                 <Icon name="check" size="xs" tone="accent" />
               </Button>
@@ -264,61 +264,66 @@ export function TerminalPane(props: {
                 <Button
                   variant="ghost"
                   size="xs"
-                  label={copiedTail() ? "Copied" : "Copy"}
+                  label={copiedTail() ? "已复制" : "复制"}
                   onPress={() => void copyScreenTail()}
-                  tooltip="Copy recent terminal output"
+                  tooltip="复制最近终端输出"
                 />
                 <Button
                   variant="ghost"
                   size="xs"
-                  label="Clear"
+                  label="清屏"
                   onPress={() => termRef?.reset()}
-                  tooltip="Clear scrollback display"
+                  tooltip="清空终端显示缓冲"
                 />
                 <Button
                   variant="ghost"
                   size="xs"
                   label="A-"
                   onPress={() => adjustTerminalFontSize(-1)}
-                  accessibilityLabel="Decrease terminal font size"
+                  accessibilityLabel="缩小终端字号"
+                  tooltip={`当前字号 ${terminalFontSize()}px`}
                 />
+                <Text class="px-0.5 font-mono text-[11px] leading-4 text-muted-foreground">
+                  {terminalFontSize()}
+                </Text>
                 <Button
                   variant="ghost"
                   size="xs"
                   label="A+"
                   onPress={() => adjustTerminalFontSize(1)}
-                  accessibilityLabel="Increase terminal font size"
+                  accessibilityLabel="放大终端字号"
+                  tooltip={`当前字号 ${terminalFontSize()}px`}
                 />
                 <Button
                   variant={showInputBar() ? "secondary" : "ghost"}
                   size="xs"
-                  label="Input"
+                  label="输入框"
                   onPress={() => showInputBar.update((v) => !v)}
-                  tooltip="Toggle IME input bar"
+                  tooltip="展开或收起中文输入法辅助框"
                 />
                 <Button
                   variant="ghost"
                   size="xs"
-                  label="Split"
+                  label="分屏"
                   onPress={() => splitHere("horizontal")}
-                  accessibilityLabel="Split terminal right"
-                  tooltip="Split right (⌘D)"
+                  accessibilityLabel="向右分屏"
+                  tooltip="向右分屏 (⌘D)"
                 />
                 <Button
                   variant="ghost"
                   size="xs"
-                  label={isZoomed() ? "Unzoom" : "Zoom"}
+                  label={isZoomed() ? "还原" : "放大"}
                   onPress={() => togglePaneZoom(props.paneId)}
-                  accessibilityLabel="Toggle terminal zoom"
-                  tooltip="Zoom pane (⌘⇧Z)"
+                  accessibilityLabel="放大或还原窗格"
+                  tooltip="放大窗格 (⌘⇧Z)"
                 />
                 <Button
                   variant="ghost"
                   size="icon"
-                  class="size-6 min-h-6"
+                  class="size-7 min-h-7"
                   onPress={() => void closePane(props.paneId)}
-                  accessibilityLabel="Close terminal pane"
-                  tooltip="Close pane"
+                  accessibilityLabel="关闭并终止终端"
+                  tooltip="关闭并终止终端进程"
                 >
                   <Icon name="close" size="xs" tone="muted" />
                 </Button>

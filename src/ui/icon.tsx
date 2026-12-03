@@ -79,15 +79,15 @@ export type IconTone = "default" | "muted" | "accent" | "inverse" | "danger" | "
 export type IconSize = "xs" | "sm" | "md" | "lg" | "xl";
 
 const ICON_METRICS: Record<IconSize, { frameClass: string; glyphSize: number }> = {
-  xs: { frameClass: "size-3.5", glyphSize: 12 },
-  sm: { frameClass: "size-4", glyphSize: 14 },
-  md: { frameClass: "size-5", glyphSize: 16 },
+  xs: { frameClass: "size-4", glyphSize: 14 },
+  sm: { frameClass: "size-5", glyphSize: 16 },
+  md: { frameClass: "size-6", glyphSize: 18 },
   lg: { frameClass: "size-6", glyphSize: 20 },
-  xl: { frameClass: "size-7", glyphSize: 24 },
+  xl: { frameClass: "size-8", glyphSize: 24 },
 };
 
 function toneColor(tone: IconTone): string {
-  // Read colorScheme reactively so icon tint updates on light/dark switches.
+  // 响应式订阅主题切换，图标保持纯色单色系（不引入额外杂色）。
   colorScheme();
   switch (tone) {
     case "muted":
@@ -99,9 +99,9 @@ function toneColor(tone: IconTone): string {
     case "danger":
       return token("danger-foreground");
     case "success":
-      return token("success-foreground");
+      return token("foreground");
     case "warning":
-      return token("warning-foreground");
+      return token("primary");
     case "disabled":
       return token("control-disabled-foreground");
     default:

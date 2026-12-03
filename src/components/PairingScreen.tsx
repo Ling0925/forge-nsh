@@ -2,11 +2,11 @@ import { createMotion, signal, Text, View } from "nsh";
 import { authBusy, authError, submitPairingCode } from "../pty-store";
 import { boot } from "../store";
 import { elevatedShadow, textClasses } from "../theme";
-import { Button, Card, OtpCodeInput, PairingHeroEmblem } from "../ui";
+import { Button, Icon, OtpCodeInput } from "../ui";
 
 export function PairingScreen() {
   const code = signal("");
-  const cardMotion = createMotion({ enter: "fadeInUp", duration: 240 });
+  const cardMotion = createMotion({ enter: "fadeInUp", duration: 200 });
 
   const submit = async (overrideCode?: string) => {
     const value = (overrideCode ?? code()).trim();
@@ -19,29 +19,30 @@ export function PairingScreen() {
   };
 
   return (
-    <View class="h-full w-full items-center justify-center bg-sidebar p-6">
-      <Card
-        class="w-full max-w-[392px] gap-5 rounded-(--radius-2xl) bg-surface-overlay p-6"
+    <View class="h-full w-full items-center justify-center bg-background p-6">
+      <View
+        class="w-full max-w-[400px] gap-6 rounded-(--radius-2xl) border border-border bg-surface-overlay p-8"
         style={{ ...cardMotion.style, boxShadow: elevatedShadow() }}
       >
-        <View class="items-center gap-2.5">
-          <PairingHeroEmblem />
-          <View class="items-center gap-1">
-            <Text class={textClasses.heading} style={{ textAlign: "center" }}>
-              Pair device
-            </Text>
-            <Text class={textClasses.secondary} style={{ textAlign: "center" }}>
-              Enter the 6-digit pairing code shown in your Forge NSH terminal.
-            </Text>
-          </View>
+        <View class="items-center gap-3">
+          <Icon name="shield" size="lg" tone="accent" />
+          <Text class={textClasses.heading} style={{ textAlign: "center" }}>
+            设备配对
+          </Text>
+          <Text class={textClasses.secondary} style={{ textAlign: "center" }}>
+            请输入终端显示的 6 位配对码
+          </Text>
         </View>
 
-        <View class="gap-2">
+        <View class="gap-3">
           <OtpCodeInput
             value={code()}
             disabled={authBusy()}
-            accessibilityLabel="6-digit pairing code"
-            onChange={(value) => code.set(value)}
+            accessibilityLabel="6 位配对码"
+            onChange={(value) => {
+              code.set(value);
+              if (authError()) authError.set(undefined);
+            }}
             onComplete={(value) => {
               code.set(value);
               void submit(value);
@@ -49,7 +50,7 @@ export function PairingScreen() {
           />
 
           <If when={authError() !== undefined}>
-            <Text class="text-[12px] leading-4 text-danger-foreground" role="alert" style={{ textAlign: "center" }}>
+            <Text class="text-[13px] leading-5 text-danger-foreground" role="alert" style={{ textAlign: "center" }}>
               {authError()}
             </Text>
           </If>
@@ -59,12 +60,12 @@ export function PairingScreen() {
           variant="primary"
           size="md"
           icon="shield"
-          label={authBusy() ? "Pairing…" : "Connect"}
+          label={authBusy() ? "正在配对…" : "连接工作台"}
           busy={authBusy()}
           disabled={authBusy() || code().trim().length < 6}
           onPress={() => void submit()}
         />
-      </Card>
+      </View>
     </View>
   );
 }

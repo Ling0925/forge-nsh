@@ -32,6 +32,7 @@ import { Icon } from "../../ui/icon";
 
 export function IntegrationsSettings() {
   const addingMcp = signal(false);
+  const confirmRemoveMcpId = signal<string | undefined>();
   const mcpId = signal("");
   const mcpLabel = signal("");
   const mcpCommand = signal("");
@@ -164,30 +165,47 @@ export function IntegrationsSettings() {
                         {server().url || `${server().command} ${server().args.join(" ")}`}
                       </Text>
                     </View>
-                    <View class="flex-row items-center gap-1">
+                    <View class="flex-row items-center gap-1.5">
                       <Button
                         variant="ghost"
                         size="xs"
-                        label="Check"
+                        label="检测"
                         onPress={() => void checkMcpHealth(server().id)}
                       />
                       <Button
                         variant="secondary"
                         size="xs"
-                        label={server().enabled ? "Disable" : "Enable"}
+                        label={server().enabled ? "停用" : "启用"}
                         disabled={integrationsBusy()}
                         onPress={() => void toggleMcpServer(server().id, !server().enabled)}
                       />
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        class="size-6 min-h-6"
-                        disabled={integrationsBusy()}
-                        onPress={() => void removeMcpServer(server().id)}
-                        accessibilityLabel={`Remove ${server().label}`}
+                      <If
+                        when={confirmRemoveMcpId() === server().id}
+                        else={(
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            class="size-7 min-h-7"
+                            disabled={integrationsBusy()}
+                            onPress={() => confirmRemoveMcpId.set(server().id)}
+                            accessibilityLabel={`移除 MCP 服务 ${server().label}`}
+                          >
+                            <Icon name="close" size="xs" tone="danger" />
+                          </Button>
+                        )}
                       >
-                        <Icon name="close" size="xs" tone="danger" />
-                      </Button>
+                        <Button variant="ghost" size="xs" label="取消" onPress={() => confirmRemoveMcpId.set(undefined)} />
+                        <Button
+                          variant="danger"
+                          size="xs"
+                          label="确认移除"
+                          disabled={integrationsBusy()}
+                          onPress={() => {
+                            confirmRemoveMcpId.set(undefined);
+                            void removeMcpServer(server().id);
+                          }}
+                        />
+                      </If>
                     </View>
                   </View>
                 );
@@ -198,10 +216,10 @@ export function IntegrationsSettings() {
       </View>
 
       <View class="gap-3">
-        <Text class={textClasses.heading}>Plugins</Text>
+        <Text class={textClasses.heading}>插件扩展</Text>
         <If
           when={plugins().length > 0}
-          else={<Text class={textClasses.secondary}>No plugins discovered</Text>}
+          else={<Text class={textClasses.secondary}>未发现已安装插件</Text>}
         >
           <View class="gap-2">
             <Each of={plugins()} key={(p) => p.manifest.id}>

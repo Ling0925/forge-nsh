@@ -24,16 +24,13 @@ export interface SegmentedControlProps<T extends string = string> {
   class?: string;
 }
 
-/**
- * shadcn-style segmented control built over `nsh/base`'s keyboard-navigable
- * `ToggleGroup` + `Toggle` primitives with tactile active pill contrast.
- */
+/** 纯色分段切换控件（支持键盘导航与 Tooltip 透传）。 */
 export function SegmentedControl<T extends string = string>(props: SegmentedControlProps<T>) {
   const isXs = () => (props.size ?? "sm") === "xs";
   return (
     <ToggleGroup
       disabled={props.disabled}
-      class={`w-fit flex-row items-center gap-0.5 rounded-(--radius) border border-border-subtle bg-surface-inset p-0.5 ${props.class ?? ""}`}
+      class={`w-fit flex-row items-center gap-1 rounded-(--radius) bg-surface-inset p-1 ${props.class ?? ""}`}
     >
       {props.options.map((option) => {
         const active = () => props.value === option.value;
@@ -42,23 +39,24 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
           <Toggle
             pressed={active()}
             disabled={props.disabled}
+            tooltip={option.tooltip}
             onChange={(event) => {
               if (event.pressed || props.value !== option.value) {
                 props.onChange(option.value);
               }
             }}
             accessibilityLabel={option.accessibilityLabel ?? `${props.accessibilityLabel}: ${option.label}`}
-            class={`shrink-0 flex-row items-center justify-center gap-1 rounded-(--radius-sm) border ${
-              isXs() ? "px-1.5 py-0.5" : "px-2 py-0.5"
+            class={`shrink-0 flex-row items-center justify-center gap-1.5 rounded-(--radius-sm) border ${
+              isXs() ? "px-2 py-1" : "px-3 py-1"
             } ${motionClasses.color} ${focusRingClass} ${
               active()
                 ? (useAccent()
                   ? "border-primary-border bg-primary-soft"
-                  : "border-border bg-surface-raised")
+                  : "border-border-subtle bg-surface-raised")
                 : "border-transparent bg-transparent hover:bg-surface-hover"
             } disabled:opacity-50`}
             style={{
-              minHeight: isXs() ? 20 : 22,
+              minHeight: isXs() ? 24 : 28,
               ...(active() ? { boxShadow: subtleShadow() } : {}),
             }}
           >
@@ -73,7 +71,7 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
               />
             </If>
             <Text
-              class={`${isXs() ? "text-[10.5px]" : "text-[11px]"} leading-4 ${
+              class={`${isXs() ? "text-[12px]" : "text-[13px]"} leading-4 ${
                 active()
                   ? (useAccent() ? "font-semibold text-primary" : "font-semibold text-foreground")
                   : "font-medium text-muted-foreground"

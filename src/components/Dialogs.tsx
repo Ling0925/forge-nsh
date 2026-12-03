@@ -56,37 +56,37 @@ export function WorkspaceBrowserDialog() {
     <Dialog
       open={workspaceBrowserOpen()}
       animation="fade"
-      accessibilityLabel="Add workspace directory"
+      accessibilityLabel="添加工作区目录"
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
       backdropClass="bg-black/35"
-      class={`mx-auto w-full max-w-[520px] ${isRegular() ? "mt-16 px-4" : "mt-6 px-2.5"}`}
+      class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-16 px-4" : "mt-6 px-3"}`}
     >
       <View
-        class="gap-3 rounded-(--radius-2xl) border border-border bg-surface-overlay p-4"
+        class="gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay p-6"
         style={{ boxShadow: elevatedShadow() }}
       >
-        <View class="flex-row items-center justify-between gap-2">
-          <Text class={textClasses.heading}>Add workspace</Text>
-          <Button variant="ghost" size="icon" onPress={close} accessibilityLabel="Close dialog">
-            <Icon name="close" size="xs" tone="muted" />
+        <View class="flex-row items-center justify-between gap-3">
+          <Text class={textClasses.heading}>添加工作区</Text>
+          <Button variant="ghost" size="icon" onPress={close} accessibilityLabel="关闭窗口">
+            <Icon name="close" size="sm" tone="muted" />
           </Button>
         </View>
 
-        <View class="flex-row items-center justify-between gap-2 rounded-(--radius) bg-surface-soft px-3 py-2">
+        <View class="flex-row items-center justify-between gap-3 rounded-(--radius-lg) bg-surface-soft px-4 py-3">
           <Text
-            class="min-w-0 flex-1 font-mono text-[11.5px] leading-4 text-foreground"
+            class="min-w-0 flex-1 font-mono text-[13px] leading-5 text-foreground"
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
           >
-            {page()?.path ? compactPath(page()!.path, 52) : "Loading…"}
+            {page()?.path ? compactPath(page()!.path, 52) : "正在读取目录…"}
           </Text>
           <If when={page()?.parent !== null && page()?.parent !== undefined}>
             <Button
               variant="ghost"
               size="xs"
               icon="arrow-left"
-              label="Up"
+              label="上一级"
               disabled={loading()}
               onPress={() => void loadPath(page()?.parent ?? undefined)}
             />
@@ -94,18 +94,18 @@ export function WorkspaceBrowserDialog() {
         </View>
 
         <If when={error() !== undefined}>
-          <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">
+          <Text class="text-[13px] leading-5 text-danger-foreground" role="alert">
             {error()}
           </Text>
         </If>
 
-        <Scroll style={{ maxHeight: 280 }} contentClass="gap-0.5">
+        <Scroll style={{ maxHeight: 280 }} contentClass="gap-1">
           <If
             when={(page()?.directories.length ?? 0) > 0}
             else={(
               <EmptyState
                 icon="folder"
-                title={loading() ? "Loading directories…" : "No subdirectories"}
+                title={loading() ? "正在加载目录…" : "暂无子目录"}
               />
             )}
           >
@@ -113,12 +113,12 @@ export function WorkspaceBrowserDialog() {
               {(dir) => (
                 <BaseButton
                   onPress={() => void loadPath(dir().path)}
-                  accessibilityLabel={`Open directory ${dir().name}`}
-                  class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                  accessibilityLabel={`打开目录 ${dir().name}`}
+                  class={`w-full flex-row items-center justify-between gap-3 rounded-(--radius) px-3 py-2 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                 >
                   <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                    <Icon name="folder" size="xs" tone="accent" />
-                    <Text class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                    <Icon name="folder" size="sm" tone="muted" />
+                    <Text class="min-w-0 flex-1 font-mono text-[13px] leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {dir().name}
                     </Text>
                   </View>
@@ -129,12 +129,12 @@ export function WorkspaceBrowserDialog() {
           </If>
         </Scroll>
 
-        <View class="flex-row flex-wrap items-center justify-end gap-2 border-t border-border-subtle pt-3">
-          <Button variant="ghost" size="sm" label="Cancel" onPress={close} />
+        <View class="flex-row flex-wrap items-center justify-end gap-2 pt-2">
+          <Button variant="ghost" size="sm" label="取消" onPress={close} />
           <Button
             variant="secondary"
             size="sm"
-            label="Add workspace"
+            label="仅添加"
             disabled={!page()?.path || loading()}
             onPress={() => void selectCurrent(false)}
           />
@@ -142,7 +142,7 @@ export function WorkspaceBrowserDialog() {
             variant="primary"
             size="sm"
             icon="plus"
-            label="Add & New thread"
+            label="添加并新建线程"
             disabled={!page()?.path || loading()}
             onPress={() => void selectCurrent(true)}
           />
@@ -176,33 +176,33 @@ export function RenameThreadDialog() {
     <Dialog
       open={renameTargetSessionId() !== undefined}
       animation="fade"
-      accessibilityLabel="Rename thread"
+      accessibilityLabel="重命名线程"
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
       backdropClass="bg-black/35"
-      class="mx-auto mt-24 w-full max-w-[420px] px-4"
+      class="mx-auto mt-24 w-full max-w-[440px] px-4"
     >
       <View
-        class="gap-3 rounded-(--radius-2xl) border border-border bg-surface-overlay p-4"
+        class="gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay p-6"
         style={{ boxShadow: elevatedShadow() }}
       >
-        <Text class={textClasses.heading}>Rename thread</Text>
+        <Text class={textClasses.heading}>重命名线程</Text>
         <Input
           autoFocus
           value={draft()}
           onChange={(event) => draft.set(event.value)}
           onSubmit={() => void submit()}
-          placeholder="Thread title"
-          accessibilityLabel="Thread title"
-          class="rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          placeholder="输入线程名称"
+          accessibilityLabel="线程名称"
+          class="rounded-(--radius) border border-input bg-background px-3 py-2 text-[14px] leading-5 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         />
         <View class="flex-row items-center justify-end gap-2">
-          <Button variant="ghost" size="sm" label="Cancel" onPress={close} />
+          <Button variant="ghost" size="sm" label="取消" onPress={close} />
           <Button
             variant="primary"
             size="sm"
-            label="Save"
+            label="保存"
             disabled={!draft().trim()}
             onPress={() => void submit()}
           />
