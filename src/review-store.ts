@@ -307,17 +307,29 @@ export async function refreshGitSummaryBatch(paths: readonly string[]): Promise<
   }
 }
 
+function normalizeWorkspaceFilePath(path: string, rootPath: string | undefined): string {
+  const cleaned = path.trim();
+  if (!cleaned || !rootPath) return cleaned;
+  const normalizedRoot = rootPath.replace(/\/+$/, "");
+  if (cleaned === normalizedRoot) return "";
+  if (cleaned.startsWith(`${normalizedRoot}/`)) {
+    return cleaned.slice(normalizedRoot.length + 1);
+  }
+  return cleaned;
+}
+
 export async function saveEditedWorkspaceFile(filePath: string, content: string): Promise<boolean> {
   const rootPath = fileRootPath() || activeCheckoutPath();
-  if (!rootPath || !filePath) return false;
+  const normalizedPath = normalizeWorkspaceFilePath(filePath, rootPath);
+  if (!rootPath || !normalizedPath) return false;
   filesLoading.set(true);
   try {
-    await gatewayWriteFile({ rootPath, filePath, content });
+    await gatewayWriteFile({ rootPath, filePath: normalizedPath, content });
     const current = filePreview();
-    if (current && current.path === filePath) {
-      filePreview.set({ ...current, content, sizeBytes: content.length });
+    if (current && (current.path === filePath || normalizeWorkspaceFilePath(current.path, rootPath) === normalizedPath)) {
+      filePreview.set({ ...current, path: normalizedPath, content, sizeBytes: content.length });
     }
-    showToast(`Saved ${filePath.split("/").pop() ?? filePath}`, { tone: "primary" });
+    showToast(`已保存 ${normalizedPath.split("/").pop() ?? normalizedPath}`, { tone: "primary" });
     void refreshGitForActive();
     return true;
   } catch (error) {
@@ -545,20 +557,22 @@ export async function loadWorkspaceDirectory(dirPath?: string, asRoot = false): 
 export async function openWorkspaceFile(path: string): Promise<void> {
   const id = activeSessionId();
   if (!id) return;
-  const fallbackRoot = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || activeThreadMeta()?.workspace;
+  const fallbackRoot = fileRootPath() || activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || activeThreadMeta()?.workspace;
+  const normalizedPath = normalizeWorkspaceFilePath(path, fallbackRoot);
   const useGateway = isPtyThread(id) || connectionState() !== "online";
   if (useGateway && !fallbackRoot) return;
-  selectedFilePath.set(path);
+  selectedFilePath.set(normalizedPath);
   filesLoading.set(true);
   try {
     const preview: WorkspaceFilePreviewDto = useGateway
-      ? await gatewayReadFile({ rootPath: fallbackRoot!, filePath: path })
+      ? await gatewayReadFile({ rootPath: fallbackRoot!, filePath: normalizedPath })
       : await client.rpc<WorkspaceFilePreviewDto>("readWorkspaceFile", {
           sessionId: id,
-          path,
+          path: normalizedPath,
         });
-    if (selectedFilePath() === path) {
-      filePreview.set(preview);
+    if (selectedFilePath() === normalizedPath) {
+      const displayPath = normalizeWorkspaceFilePath(preview.path || normalizedPath, fallbackRoot);
+      filePreview.set({ ...preview, path: displayPath });
     }
   } catch (error) {
     lastError.set(errorText(error));

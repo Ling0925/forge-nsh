@@ -100,12 +100,14 @@ function upsertPane(next: PtyPaneSummary): void {
 
 function removePaneLocal(paneId: string): void {
   const remaining = ptyPanes().filter((p) => p.id !== paneId);
+  const prevSecondary = secondaryPaneId();
   batch(() => {
     ptyPanes.set(remaining);
     if (zoomedPaneId() === paneId) zoomedPaneId.set(undefined);
-    if (secondaryPaneId() === paneId) secondaryPaneId.set(undefined);
+    if (prevSecondary === paneId) secondaryPaneId.set(undefined);
     if (activePaneId() === paneId) {
-      activePaneId.set(secondaryPaneId() ?? remaining[0]?.id);
+      const fallback = prevSecondary && prevSecondary !== paneId ? prevSecondary : remaining[0]?.id;
+      activePaneId.set(fallback);
     }
   });
 }
@@ -135,9 +137,12 @@ export async function checkAuthAndAutoPair(): Promise<boolean> {
       authChecked.set(true);
     });
     return !status.required || status.authenticated;
-  } catch {
-    authChecked.set(true);
-    return true;
+  } catch (err) {
+    batch(() => {
+      authError.set(errorText(err));
+      authChecked.set(true);
+    });
+    return false;
   }
 }
 
@@ -223,6 +228,7 @@ export async function spawnThreadPane(input: {
   cwd?: string;
   preset?: string;
   command?: string;
+  argv?: readonly string[];
   title?: string;
   openMode?: StageMode;
   asSplit?: PaneSplitAxis;
@@ -236,6 +242,7 @@ export async function spawnThreadPane(input: {
       cwd: input.cwd,
       preset: input.preset ?? "shell",
       command: input.command,
+      argv: input.argv,
       title: input.title,
     });
     batch(() => {

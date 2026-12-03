@@ -196,7 +196,7 @@ export function FilesTab() {
               {compactPath(filePreview()!.path, 26)}{isDirty() ? " •" : ""}
             </Text>
             <View class="shrink-0 flex-row items-center gap-1">
-              <If when={!filePreview()!.binary && !filePreview()!.truncated && !filePreview()!.path.startsWith("/")}>
+              <If when={!filePreview()!.binary && !filePreview()!.truncated && Boolean(filePreview()!.path)}>
                 <If
                   when={editing()}
                   else={(

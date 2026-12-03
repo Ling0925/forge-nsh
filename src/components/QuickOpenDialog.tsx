@@ -1,4 +1,4 @@
-import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, type KeyEvent, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Dialog, Input } from "nsh/base";
 import { gatewaySearchFiles } from "../git-client";
 import { insertFilePathIntoComposer, openWorkspaceFile } from "../review-store";
@@ -9,7 +9,7 @@ import {
   quickOpenDialogOpen,
   workspace,
 } from "../store";
-import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
@@ -18,9 +18,11 @@ export function QuickOpenDialog() {
   const isRegular = () => horizontalSizeClass() === "regular";
   const query = signal("");
   const results = signal<readonly string[]>([]);
+  const selectedIndex = signal(0);
   const totalCount = signal(0);
   const loading = signal(false);
   let searchSeq = 0;
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
   const activeRoot = () =>
     activeSnapshot()?.workspace ||
@@ -32,6 +34,8 @@ export function QuickOpenDialog() {
     const root = activeRoot();
     if (!root) {
       results.set([]);
+      selectedIndex.set(0);
+      totalCount.set(0);
       return;
     }
     const seq = ++searchSeq;
@@ -40,45 +44,80 @@ export function QuickOpenDialog() {
       const res = await gatewaySearchFiles({ rootPath: root, query: q, limit: 40 });
       if (seq !== searchSeq) return;
       results.set(res.files);
+      selectedIndex.set(0);
       totalCount.set(res.total);
     } catch {
-      if (seq === searchSeq) results.set([]);
+      if (seq === searchSeq) {
+        results.set([]);
+        selectedIndex.set(0);
+      }
     } finally {
       if (seq === searchSeq) loading.set(false);
     }
   };
 
   effect(() => {
+    if (searchTimer !== undefined) {
+      clearTimeout(searchTimer);
+      searchTimer = undefined;
+    }
     if (!quickOpenDialogOpen()) return;
-    void runSearch(query());
+    const q = query();
+    const delay = q.trim() === "" ? 0 : 100;
+    searchTimer = setTimeout(() => {
+      searchTimer = undefined;
+      void runSearch(q);
+    }, delay);
   });
 
   const close = () => {
+    if (searchTimer !== undefined) {
+      clearTimeout(searchTimer);
+      searchTimer = undefined;
+    }
     quickOpenDialogOpen.set(false);
     query.set("");
+    selectedIndex.set(0);
   };
 
   const openFile = (relPath: string) => {
-    const root = activeRoot();
     close();
     openReview("files");
-    if (root) {
-      const full = relPath.startsWith("/") ? relPath : `${root.replace(/\/$/, "")}/${relPath}`;
-      void openWorkspaceFile(full);
-    }
+    void openWorkspaceFile(relPath);
   };
 
   const citeFile = (relPath: string) => {
     insertFilePathIntoComposer(relPath);
     close();
-    showToast(`Cited @${relPath}`);
+    showToast(`已引用 @${relPath}`);
+  };
+
+  const handleKeyDown = (event: KeyEvent) => {
+    const list = results();
+    if (event.key === "Escape") {
+      close();
+      return;
+    }
+    if (list.length === 0) return;
+    if (event.key === "ArrowDown") {
+      selectedIndex.set((selectedIndex() + 1) % list.length);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      selectedIndex.set((selectedIndex() - 1 + list.length) % list.length);
+      return;
+    }
+    if (event.key === "Enter" && event.modifiers.shift) {
+      const chosen = list[selectedIndex()] ?? list[0];
+      if (chosen) citeFile(chosen);
+    }
   };
 
   return (
     <Dialog
       open={quickOpenDialogOpen()}
       animation="fade"
-      accessibilityLabel="Quick open file"
+      accessibilityLabel="快速打开文件"
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
@@ -86,6 +125,8 @@ export function QuickOpenDialog() {
       class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-20 px-4" : "mt-6 px-2.5"}`}
     >
       <View
+        captureKeys={["up", "down", "shift+enter", "escape"]}
+        onKeyDown={handleKeyDown}
         class="overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
         style={{ boxShadow: elevatedShadow() }}
       >
@@ -96,17 +137,18 @@ export function QuickOpenDialog() {
             value={query()}
             onChange={(e) => query.set(e.value)}
             onSubmit={() => {
-              const first = results()[0];
-              if (first) openFile(first);
+              const list = results();
+              const chosen = list[selectedIndex()] ?? list[0];
+              if (chosen) openFile(chosen);
             }}
-            placeholder="Quick open file in workspace…"
-            accessibilityLabel="Search workspace files"
+            placeholder="搜索并打开工作区文件（Shift+Enter 直接引用）…"
+            accessibilityLabel="搜索工作区文件"
             class="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-muted-foreground"
           />
           <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground">
             {loading() ? "…" : `${totalCount()}`}
           </Text>
-          <Button variant="ghost" size="icon" class="size-6 min-h-6" onPress={close} accessibilityLabel="Close quick open">
+          <Button variant="ghost" size="icon" class="size-6 min-h-6" onPress={close} accessibilityLabel="关闭快速打开">
             <Icon name="close" size="xs" tone="muted" />
           </Button>
         </View>
@@ -117,36 +159,47 @@ export function QuickOpenDialog() {
             else={(
               <View class="items-center justify-center py-8">
                 <Text class={textClasses.secondary}>
-                  {loading() ? "Searching files…" : "No matching files"}
+                  {loading() ? "正在搜索文件…" : "未找到匹配文件"}
                 </Text>
               </View>
             )}
           >
             <Each of={results()} key={(path) => path}>
-              {(relPath) => (
-                <View class="group flex-row items-center gap-1">
-                  <BaseButton
-                    onPress={() => openFile(relPath())}
-                    accessibilityLabel={`Open ${relPath()}`}
-                    class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              {(relPath, index) => {
+                const active = () => selectedIndex() === index();
+                return (
+                  <View
+                    onMouseEnter={() => selectedIndex.set(index())}
+                    class={`group flex-row items-center gap-1 rounded-(--radius) ${
+                      active() ? "bg-surface-hover" : "bg-transparent"
+                    } ${motionClasses.color}`}
                   >
-                    <Icon name="file" size="xs" tone="muted" />
-                    <Text
-                      class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
-                      style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                    <BaseButton
+                      selected={active()}
+                      onPress={() => openFile(relPath())}
+                      accessibilityLabel={`打开 ${relPath()}`}
+                      class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} ${focusRingClass}`}
                     >
-                      {relPath()}
-                    </Text>
-                  </BaseButton>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    label="@ Cite"
-                    onPress={() => citeFile(relPath())}
-                    accessibilityLabel={`Cite ${relPath()} in composer`}
-                  />
-                </View>
-              )}
+                      <Icon name="file" size="xs" tone={active() ? "accent" : "muted"} />
+                      <Text
+                        class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
+                        style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                      >
+                        {relPath()}
+                      </Text>
+                    </BaseButton>
+                    <View class={isRegular() && !active() ? intentRevealClass : ""}>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        label="@ 引用"
+                        onPress={() => citeFile(relPath())}
+                        accessibilityLabel={`在输入框引用 ${relPath()}`}
+                      />
+                    </View>
+                  </View>
+                );
+              }}
             </Each>
           </If>
         </Scroll>

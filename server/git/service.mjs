@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { createAllowedRoots, isInside } from "../fleet-store.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -56,8 +57,53 @@ async function runGit(args, cwd, timeoutMs = 20000) {
   return runExec("git", args, cwd, timeoutMs);
 }
 
-function isInside(child, parent) {
-  return child === parent || child.startsWith(parent + sep);
+function forbidden(message) {
+  return Object.assign(new Error(message), { statusCode: 403 });
+}
+
+function assertSafeGitRef(value, label) {
+  if (typeof value !== "string" || !value || Buffer.byteLength(value) > 255 ||
+      value.startsWith("-") || value === "@" || value.includes("..") || value.includes("@{") ||
+      /[\s\p{Cc}\\~^:?*\[]/u.test(value) || value.endsWith(".") ||
+      value.split("/").some((part) => !part || part.startsWith(".") || part.endsWith(".lock"))) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return value;
+}
+
+function assertSafeRemote(value) {
+  assertSafeGitRef(value, "Git remote");
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(value)) throw new Error("Invalid Git remote");
+  return value;
+}
+
+async function requireConfiguredRemote(remote, repoRoot) {
+  const remotes = await runGit(["remote"], repoRoot);
+  if (!remotes.ok || !remotes.stdout.split(/\r?\n/).includes(remote)) {
+    throw new Error("Git remote is not configured");
+  }
+}
+
+function resolveFileCandidate(rootDir, inputPath) {
+  const raw = typeof inputPath === "string" ? inputPath.trim() : "";
+  if (!raw || raw.includes("\0")) throw new Error("File path is required");
+  const candidate = resolve(rootDir, raw);
+  if (candidate === rootDir || !isInside(candidate, rootDir)) {
+    throw forbidden("File outside workspace");
+  }
+  return candidate;
+}
+
+async function resolveFileParent(candidate, rootDir) {
+  const parentReal = await realpath(dirname(candidate));
+  if (!isInside(parentReal, rootDir)) throw forbidden("Target parent escapes workspace");
+  return join(parentReal, basename(candidate));
+}
+
+function assertOutsideGitMetadata(file, root) {
+  if (relative(root, file).split(sep).includes(".git")) {
+    throw forbidden("Modifying .git is forbidden");
+  }
 }
 
 function parseBranchHeader(line) {
@@ -150,7 +196,10 @@ async function syntheticPatchForUntracked(cwd, filePath) {
   return { added: count, removed: 0, patch };
 }
 
-export function createGitService({ runDir, launchWorkspace, fleetStore }) {
+export function createGitService({
+  runDir, launchWorkspace, fleetStore,
+  getAllowedRoots = createAllowedRoots({ runDir, launchWorkspace, fleetStore }),
+}) {
   const worktreesRoot = join(runDir, "worktrees");
   const scratchRoot = join(runDir, "scratch");
 
@@ -161,16 +210,34 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
     }
     const real = await realpath(raw).catch(() => undefined);
     if (!real) throw new Error(`Directory not found: ${raw}`);
+    assertAllowed(real);
     const info = await stat(real).catch(() => undefined);
     if (!info?.isDirectory()) throw new Error(`Not a directory: ${raw}`);
     return real;
   }
 
-  async function detectRepoRoot(dirPath) {
+  function assertAllowed(real) {
+    if (!getAllowedRoots().some((root) => isInside(real, root))) {
+      throw forbidden("Directory is outside the allowed workspaces");
+    }
+  }
+
+  async function detectRepoRoot(dirPath, { fileSearch = false } = {}) {
     const res = await runGit(["rev-parse", "--show-toplevel"], dirPath);
     if (!res.ok) return undefined;
-    const root = res.stdout.trim();
-    return root ? await realpath(root).catch(() => root) : undefined;
+    const root = await realpath(res.stdout.replace(/\r?\n$/, ""));
+    // Git can discover and operate on a parent checkout even when its cwd is allowed.
+    if (fileSearch && !getAllowedRoots().some((allowed) => isInside(root, allowed))) return undefined;
+    assertAllowed(root);
+    return root;
+  }
+
+  async function ensureManagedDirectory(path) {
+    await mkdir(path).catch((error) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+    if (await realpath(path) !== path) throw forbidden("Managed directory resolves outside its expected path");
+    if (!(await stat(path)).isDirectory()) throw new Error("Managed path is not a directory");
   }
 
   async function repoInfo(inputPath) {
@@ -230,37 +297,38 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
   }
 
   async function createWorktree({ repoPath, branchName, baseRef, slug }) {
+    const base = assertSafeGitRef(baseRef === undefined ? "HEAD" : baseRef, "base ref");
+    if (branchName !== undefined) assertSafeGitRef(branchName, "branch name");
     const dir = await resolveSafeDirectory(repoPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Selected workspace is not a Git repository");
 
-    const base = typeof baseRef === "string" && baseRef.trim() ? baseRef.trim() : "HEAD";
-    const baseRevRes = await runGit(["rev-parse", base], repoRoot);
+    const baseRevRes = await runGit(["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`], repoRoot);
     if (!baseRevRes.ok) throw new Error(`Base ref not found: ${base}`);
     const baseRevision = baseRevRes.stdout.trim();
 
     const token = shortToken();
-    const safeBranch = typeof branchName === "string" && branchName.trim()
-      ? branchName.trim().replace(/[^a-zA-Z0-9._/-]+/g, "-")
-      : `forge/${slugify(slug)}-${token}`;
+    const safeBranch = branchName ?? `forge/${slugify(slug)}-${token}`;
 
     const repoBucket = join(worktreesRoot, shortHash(repoRoot));
-    await mkdir(repoBucket, { recursive: true });
+    await ensureManagedDirectory(worktreesRoot);
+    await ensureManagedDirectory(repoBucket);
     const targetDir = join(repoBucket, `${slugify(slug)}-${token}`);
 
-    const addRes = await runGit(["worktree", "add", "-b", safeBranch, targetDir, baseRevision], repoRoot);
+    const addRes = await runGit(["worktree", "add", "-b", safeBranch, "--", targetDir, baseRevision], repoRoot);
     if (!addRes.ok) {
       throw new Error(addRes.stderr.trim() || `git worktree add failed (${addRes.exitCode})`);
     }
 
-    const relSubdir = relative(repoRoot, dir);
-    const workspaceDir = relSubdir && !relSubdir.startsWith("..") ? join(targetDir, relSubdir) : targetDir;
-    const realWorktree = await realpath(targetDir).catch(() => targetDir);
-    const realWorkspace = await realpath(workspaceDir).catch(() => workspaceDir);
+    const realWorktree = await realpath(targetDir);
+    if (!isInside(realWorktree, worktreesRoot)) throw forbidden("Worktree outside managed worktrees");
+    const workspaceDir = isInside(dir, repoRoot) ? join(realWorktree, relative(repoRoot, dir)) : realWorktree;
+    const realWorkspace = await realpath(workspaceDir).catch(() => realWorktree);
 
     return {
       worktreePath: realWorktree,
-      workspacePath: realWorkspace,
+      // The selected subdirectory may be a symlink on the base ref, or absent there.
+      workspacePath: isInside(realWorkspace, realWorktree) ? realWorkspace : realWorktree,
       repoRoot,
       branch: safeBranch,
       baseRevision,
@@ -268,26 +336,31 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
   }
 
   async function removeWorktree({ worktreePath, repoRoot }) {
-    if (!worktreePath || !isAbsolute(worktreePath)) throw new Error("Expected absolute worktreePath");
-    const realRoot = await realpath(worktreesRoot).catch(() => worktreesRoot);
-    const realTarget = await realpath(worktreePath).catch(() => resolve(worktreePath));
-    if (!isInside(realTarget, realRoot)) {
-      throw new Error("Refusing to remove a directory outside managed worktrees");
+    if (typeof worktreePath !== "string" || !isAbsolute(worktreePath) || worktreePath.includes("\0")) {
+      throw new Error("Expected absolute worktreePath");
     }
-    const gitCwd = repoRoot ? await resolveSafeDirectory(repoRoot).catch(() => undefined) : undefined;
+    const candidate = resolve(worktreePath);
+    const realTarget = await realpath(candidate).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (!isInside(candidate, worktreesRoot) || candidate === worktreesRoot || (realTarget && realTarget !== candidate)) {
+      throw forbidden("Refusing to remove a directory outside managed worktrees");
+    }
+    if (!realTarget) return { removed: true, path: candidate };
+    const gitCwd = repoRoot ? await resolveSafeDirectory(repoRoot) : undefined;
     if (gitCwd) {
-      await runGit(["worktree", "remove", "--force", realTarget], gitCwd);
+      if (await detectRepoRoot(gitCwd)) await runGit(["worktree", "remove", "--force", "--", realTarget], gitCwd);
     }
     await rm(realTarget, { recursive: true, force: true });
     return { removed: true, path: realTarget };
   }
 
   async function createScratch({ slug } = {}) {
-    await mkdir(scratchRoot, { recursive: true });
+    await ensureManagedDirectory(scratchRoot);
     const dir = join(scratchRoot, `${slugify(slug)}-${shortToken()}`);
-    await mkdir(dir, { recursive: true });
-    const real = await realpath(dir).catch(() => dir);
-    return { path: real };
+    await mkdir(dir);
+    return { path: dir };
   }
 
   async function status(inputPath) {
@@ -354,6 +427,7 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
   }
 
   async function diff({ path: inputPath, mode = "working", baseRef }) {
+    if (baseRef !== undefined) assertSafeGitRef(baseRef, "base ref");
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) {
@@ -364,8 +438,8 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
     let diffArgs;
     if (mode === "staged") {
       diffArgs = ["diff", "--cached", "--no-color", "--unified=3"];
-    } else if (mode === "branch" && typeof baseRef === "string" && baseRef.trim()) {
-      diffArgs = ["diff", "--no-color", "--unified=3", baseRef.trim()];
+    } else if (mode === "branch" && baseRef !== undefined) {
+      diffArgs = ["diff", "--no-color", "--unified=3", baseRef];
     } else {
       // Compare working tree + index against HEAD when HEAD exists, else working tree diff.
       diffArgs = statusInfo.head
@@ -373,7 +447,7 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
         : ["diff", "--no-color", "--unified=3"];
     }
 
-    const diffRes = await runGit(diffArgs, repoRoot);
+    const diffRes = await runGit([...diffArgs, "--"], repoRoot);
     const patchMap = splitPatchByFile(diffRes.ok ? diffRes.stdout : "");
 
     const files = [];
@@ -431,10 +505,10 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
   }
 
   async function checkout({ path: inputPath, branch, activeSessionIds = [] }) {
+    assertSafeGitRef(branch, "branch name");
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
-    if (typeof branch !== "string" || !branch.trim()) throw new Error("Branch name is required");
 
     // Branch Collision Guardrail: block switching branch while another session is actively running in this checkout.
     const lock = fleetStore.findRunningCheckoutLock(dir, activeSessionIds);
@@ -444,7 +518,7 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
       throw err;
     }
 
-    const res = await runGit(["checkout", branch.trim()], dir);
+    const res = await runGit(["checkout", branch, "--"], dir);
     if (!res.ok) throw new Error(res.stderr.trim() || `git checkout failed (${res.exitCode})`);
     return await status(dir);
   }
@@ -475,26 +549,32 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
     };
   }
 
-  async function push({ path: inputPath, remote = "origin" }) {
+  async function push({ path: inputPath, remote = "origin", branch }) {
+    assertSafeRemote(remote);
+    if (branch !== undefined) assertSafeGitRef(branch, "branch name");
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
-    const statusInfo = await status(dir);
-    if (!statusInfo.branch || statusInfo.branch === "HEAD") {
+    const targetBranch = branch ?? (await status(dir)).branch;
+    if (!targetBranch || targetBranch === "HEAD") {
       throw new Error("Cannot push detached HEAD; create or switch to a branch first");
     }
-    const pushRes = await runGit(["push", "-u", String(remote), statusInfo.branch], repoRoot, 60000);
+    assertSafeGitRef(targetBranch, "branch name");
+    await requireConfiguredRemote(remote, repoRoot);
+    const pushRes = await runGit(["push", "-u", "--", remote, targetBranch], repoRoot, 60000);
     if (!pushRes.ok) {
       throw new Error((pushRes.stderr || pushRes.stdout).trim() || "git push failed");
     }
     return {
-      branch: statusInfo.branch,
-      remote: String(remote),
+      branch: targetBranch,
+      remote,
       output: (pushRes.stdout || pushRes.stderr).trim(),
     };
   }
 
-  async function createPr({ path: inputPath, title, body = "", base, draft = false }) {
+  async function createPr({ path: inputPath, title, body = "", base, head, draft = false }) {
+    if (base !== undefined) assertSafeGitRef(base, "PR base ref");
+    if (head !== undefined) assertSafeGitRef(head, "PR head ref");
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
@@ -502,7 +582,8 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
     if (!trimmedTitle) throw new Error("PR title is required");
 
     const args = ["pr", "create", "--title", trimmedTitle, "--body", String(body ?? "")];
-    if (typeof base === "string" && base.trim()) args.push("--base", base.trim());
+    if (base !== undefined) args.push("--base", base);
+    if (head !== undefined) args.push("--head", head);
     if (draft) args.push("--draft");
 
     const prRes = await runExec("gh", args, repoRoot, 60000);
@@ -521,20 +602,25 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
-    const rel = typeof filePath === "string" ? filePath.trim() : "";
-    if (!rel || isAbsolute(rel) || rel.includes("\0") || rel.startsWith("..")) {
+    if (typeof filePath !== "string" || isAbsolute(filePath.trim())) {
       throw new Error("Invalid relative file path");
     }
-    const target = resolve(repoRoot, rel);
-    if (!isInside(target, repoRoot) || target === repoRoot) {
-      throw new Error("Target path escapes repository root");
-    }
+    const candidate = resolveFileCandidate(repoRoot, filePath);
+    assertOutsideGitMetadata(candidate, repoRoot);
+    const rel = relative(repoRoot, candidate);
     const statusInfo = await status(repoRoot);
-    if (statusInfo.untracked.includes(rel)) {
-      await rm(target, { recursive: true, force: true });
+    const target = await resolveFileParent(candidate, repoRoot);
+    assertOutsideGitMetadata(target, repoRoot);
+    if (statusInfo.untracked.includes(rel) || statusInfo.untracked.includes(`${rel}/`)) {
+      const info = await lstat(target).catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+        return undefined;
+      });
+      if (info?.isSymbolicLink()) await unlink(target);
+      else if (info) await rm(target, { recursive: info.isDirectory(), force: true });
     } else {
-      await runGit(["reset", "HEAD", "--", rel], repoRoot);
-      const checkoutRes = await runGit(["checkout", "--", rel], repoRoot);
+      await runGit(["--literal-pathspecs", "reset", "HEAD", "--", rel], repoRoot);
+      const checkoutRes = await runGit(["--literal-pathspecs", "checkout", "--", rel], repoRoot);
       if (!checkoutRes.ok) {
         throw new Error((checkoutRes.stderr || checkoutRes.stdout).trim() || "git checkout failed");
       }
@@ -547,10 +633,9 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
     const targetRaw = typeof dirPath === "string" && dirPath.trim()
       ? (isAbsolute(dirPath.trim()) ? dirPath.trim() : resolve(rootDir, dirPath.trim()))
       : rootDir;
-    const realTarget = await realpath(targetRaw).catch(() => undefined);
-    if (!realTarget || !isInside(realTarget, rootDir)) {
-      throw new Error("Directory outside workspace");
-    }
+    if (!isInside(resolve(targetRaw), rootDir)) throw forbidden("Directory outside workspace");
+    const realTarget = await realpath(targetRaw);
+    if (!isInside(realTarget, rootDir)) throw forbidden("Directory outside workspace");
     const entries = await readdir(realTarget, { withFileTypes: true });
     const items = [];
     for (const entry of entries) {
@@ -579,13 +664,9 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
 
   async function readFilePreview({ rootPath, filePath }) {
     const rootDir = await resolveSafeDirectory(rootPath);
-    const raw = typeof filePath === "string" ? filePath.trim() : "";
-    if (!raw || raw.includes("\0")) throw new Error("File path is required");
-    const candidate = isAbsolute(raw) ? raw : resolve(rootDir, raw);
-    const realTarget = await realpath(candidate).catch(() => undefined);
-    if (!realTarget || !isInside(realTarget, rootDir)) {
-      throw new Error("File outside workspace");
-    }
+    const candidate = resolveFileCandidate(rootDir, filePath);
+    const realTarget = await realpath(candidate);
+    if (realTarget === rootDir || !isInside(realTarget, rootDir)) throw forbidden("File outside workspace");
     const info = await stat(realTarget);
     if (!info.isFile()) throw new Error("Not a regular file");
     const maxBytes = 256 * 1024;
@@ -624,21 +705,19 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
   }
 
   async function commitDiff({ path: inputPath, hash }) {
+    const cleanHash = assertSafeGitRef(hash, "commit hash");
+    if (!/^[0-9a-f]{4,64}$/i.test(cleanHash)) throw new Error("Invalid commit hash");
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
-    const cleanHash = typeof hash === "string" ? hash.trim() : "";
-    if (!/^[0-9a-f]{4,40}$/i.test(cleanHash)) {
-      throw new Error("Invalid commit hash");
-    }
-    const res = await runGit(["show", "--format=", "--unified=3", cleanHash], repoRoot);
+    const res = await runGit(["show", "--format=", "--unified=3", cleanHash, "--"], repoRoot);
     if (!res.ok) throw new Error(res.stderr.trim() || "git show failed");
     return { hash: cleanHash, patch: res.stdout };
   }
 
   async function searchFiles({ rootPath, query = "", limit = 60 }) {
     const rootDir = await resolveSafeDirectory(rootPath);
-    const repoRoot = await detectRepoRoot(rootDir);
+    const repoRoot = await detectRepoRoot(rootDir, { fileSearch: true });
     let allFiles = [];
 
     if (repoRoot) {
@@ -701,29 +780,44 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
 
   async function writeFileContent({ rootPath, filePath, content }) {
     const rootDir = await resolveSafeDirectory(rootPath);
-    const raw = typeof filePath === "string" ? filePath.trim() : "";
-    if (!raw || raw.includes("\0")) throw new Error("File path is required");
-    const candidate = isAbsolute(raw) ? raw : resolve(rootDir, raw);
-    const parentReal = await realpath(dirname(candidate)).catch(() => undefined);
-    if (!parentReal || !isInside(parentReal, rootDir)) {
-      throw new Error("Target path escapes workspace");
-    }
+    const candidate = resolveFileCandidate(rootDir, filePath);
+    assertOutsideGitMetadata(candidate, rootDir);
+    const target = await resolveFileParent(candidate, rootDir);
+    assertOutsideGitMetadata(target, rootDir);
     const rel = relative(rootDir, candidate);
-    if (rel === ".git" || rel.startsWith(`.git${sep}`) || rel.startsWith("..")) {
-      throw new Error("Writing inside .git is forbidden");
+    const entry = await lstat(target).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (entry) {
+      const realTarget = await realpath(target).catch((error) => {
+        if (entry.isSymbolicLink()) throw forbidden("Cannot resolve file symlink safely");
+        throw error;
+      });
+      if (realTarget === rootDir || !isInside(realTarget, rootDir)) throw forbidden("File outside workspace");
+      assertOutsideGitMetadata(realTarget, rootDir);
     }
     const text = String(content ?? "");
     if (Buffer.byteLength(text, "utf8") > 1024 * 1024) {
       throw new Error("File exceeds 1 MiB editor save limit");
     }
-    const tmp = `${candidate}.forge-tmp-${shortToken()}`;
-    await writeFile(tmp, text, "utf8");
-    await rename(tmp, candidate);
+    const tmp = `${target}.forge-tmp-${shortToken()}`;
+    await writeFile(tmp, text, { encoding: "utf8", flag: "wx" });
+    try {
+      await rename(tmp, target);
+    } finally {
+      await rm(tmp, { force: true }).catch(() => {});
+    }
     return { path: rel, sizeBytes: Buffer.byteLength(text, "utf8") };
   }
 
   async function discoverScripts({ path: inputPath }) {
     const dir = await resolveSafeDirectory(inputPath);
+    const readWorkspaceFile = async (name) => {
+      const file = await realpath(join(dir, name));
+      if (!isInside(file, dir)) throw forbidden("File outside workspace");
+      return readFile(file, "utf8");
+    };
     const scripts = [];
     let runner = "npm";
     const lockChecks = [
@@ -741,7 +835,7 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
     }
 
     try {
-      const rawPkg = await readFile(join(dir, "package.json"), "utf8");
+      const rawPkg = await readWorkspaceFile("package.json");
       const pkg = JSON.parse(rawPkg);
       if (pkg?.scripts && typeof pkg.scripts === "object") {
         for (const [name, cmd] of Object.entries(pkg.scripts)) {
@@ -755,7 +849,7 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
     }
 
     try {
-      const rawMake = await readFile(join(dir, "Makefile"), "utf8");
+      const rawMake = await readWorkspaceFile("Makefile");
       const seen = new Set(scripts.map((s) => s.name));
       for (const line of rawMake.split("\n")) {
         const match = line.match(/^([a-zA-Z0-9][a-zA-Z0-9._-]{0,39})\s*:(?!=)/);
@@ -772,30 +866,32 @@ export function createGitService({ runDir, launchWorkspace, fleetStore }) {
     return { path: dir, runner, scripts: scripts.slice(0, 40) };
   }
 
-  async function createBranch({ path: inputPath, branch, activeSessionIds = [] }) {
+  async function createBranch({ path: inputPath, branch, baseRef, activeSessionIds = [] }) {
+    assertSafeGitRef(branch, "branch name");
+    if (baseRef !== undefined) assertSafeGitRef(baseRef, "base ref");
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
-    const clean = typeof branch === "string" ? branch.trim() : "";
-    if (!clean || !/^[a-zA-Z0-9._/-]+$/.test(clean) || clean.startsWith("-") || clean.includes("..")) {
-      throw new Error("Invalid branch name");
-    }
     const lock = fleetStore.findRunningCheckoutLock(dir, activeSessionIds);
     if (lock) {
       const err = new Error(`Checkout is locked by active thread (${lock.sessionId.slice(0, 8)}). Create a worktree instead.`);
       err.statusCode = 409;
       throw err;
     }
-    const res = await runGit(["checkout", "-b", clean], dir);
+    const res = await runGit(["checkout", "-b", branch, ...(baseRef === undefined ? [] : [baseRef]), "--"], dir);
     if (!res.ok) throw new Error((res.stderr || res.stdout).trim() || "git checkout -b failed");
     return await status(dir);
   }
 
-  async function pull({ path: inputPath }) {
+  async function pull({ path: inputPath, remote, branch }) {
+    if (remote !== undefined) assertSafeRemote(remote);
+    if (branch !== undefined) assertSafeGitRef(branch, "branch name");
+    const targetRemote = remote ?? (branch === undefined ? undefined : "origin");
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
-    const res = await runGit(["pull", "--ff-only"], repoRoot, 60000);
+    if (targetRemote !== undefined) await requireConfiguredRemote(targetRemote, repoRoot);
+    const res = await runGit(["pull", "--ff-only", "--", ...[targetRemote, branch].filter((value) => value !== undefined)], repoRoot, 60000);
     if (!res.ok) throw new Error((res.stderr || res.stdout).trim() || "git pull failed");
     return {
       output: (res.stdout || res.stderr).trim() || "Already up to date.",

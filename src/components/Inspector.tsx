@@ -3,9 +3,11 @@ import { Button as BaseButton, Tab, Tabs } from "nsh/base";
 import { workspaceDisplayName } from "../fleet";
 import { compactPath, formatDateTime, formatNumber, formatTime, permissionLabel, shortId, statusLabel } from "../format";
 import { pageOrigin } from "../protocol";
+import { panesForThread } from "../pty-store";
 import {
   diagnosticsData,
   gitActionBusy,
+  gitDiffData,
   gitRepoData,
   loadWorkspaceDirectory,
   projectContextData,
@@ -16,6 +18,7 @@ import {
   usageStats,
 } from "../review-store";
 import {
+  activeAdvisorRequests,
   activeDiff,
   activeProject,
   activeRun,
@@ -380,11 +383,15 @@ export function Inspector(props: { compact?: boolean }) {
 
   const tabCountLabel = (id: ReviewTab): string => {
     if (id === "changes") {
-      const n = activeDiff().files.length;
+      const gitCount = gitDiffData()?.files.length;
+      const n = gitCount !== undefined ? gitCount : activeDiff().files.length;
       return n > 0 ? `Changes ${n}` : "Changes";
     }
     if (id === "agents") {
-      const n = childSessionsForActive().length;
+      const n =
+        childSessionsForActive().length +
+        panesForThread(activeSessionId()).length +
+        activeAdvisorRequests().length;
       return n > 0 ? `Agents ${n}` : "Agents";
     }
     return REVIEW_TABS.find((t) => t.id === id)?.label ?? id;

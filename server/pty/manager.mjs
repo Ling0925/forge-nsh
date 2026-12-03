@@ -1,13 +1,22 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createAllowedRoots, isInside } from "../fleet-store.mjs";
 import { createPaneDetector } from "./detector.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BRIDGE_SCRIPT = join(__dirname, "pty_bridge.py");
 const RING_BUFFER_MAX_BYTES = 256 * 1024;
+
+export function assertSafeArgv(argv) {
+  if (!Array.isArray(argv) || argv.length === 0 ||
+      Array.from(argv).some((arg) => typeof arg !== "string" || !arg || arg.includes("\0"))) {
+    throw new Error("argv must be a non-empty array of non-empty strings without NUL bytes");
+  }
+}
 
 function which(binary) {
   const res = spawnSync("which", [binary], { encoding: "utf8" });
@@ -58,7 +67,10 @@ export function detectPtyPresets() {
  * Owns POSIX PTY processes, 256 KiB replay RingBuffers, multi-client WebSocket fan-out,
  * and 4-state agent attention detection.
  */
-export function createPtyManager({ launchWorkspace, onFleetEvent, log }) {
+export function createPtyManager({
+  launchWorkspace, runDir, fleetStore, onFleetEvent, log,
+  getAllowedRoots = createAllowedRoots({ launchWorkspace, runDir, fleetStore }),
+}) {
   const presets = detectPtyPresets();
   const panes = new Map();
 
@@ -112,6 +124,12 @@ export function createPtyManager({ launchWorkspace, onFleetEvent, log }) {
   }, 600);
   sweepTimer.unref?.();
 
+  function assertAllowedCwd(real) {
+    if (!getAllowedRoots().some((root) => isInside(real, root))) {
+      throw Object.assign(new Error("Working directory is outside the allowed workspaces"), { statusCode: 403 });
+    }
+  }
+
   async function resolveSafeCwd(cwd) {
     const candidate = typeof cwd === "string" && cwd.trim() ? cwd.trim() : launchWorkspace;
     if (!isAbsolute(candidate) || candidate.includes("\0")) {
@@ -119,6 +137,7 @@ export function createPtyManager({ launchWorkspace, onFleetEvent, log }) {
     }
     const real = await realpath(candidate).catch(() => undefined);
     if (!real) throw new Error(`Directory not found: ${candidate}`);
+    assertAllowedCwd(real);
     const info = await stat(real).catch(() => undefined);
     if (!info?.isDirectory()) throw new Error(`Not a directory: ${candidate}`);
     return real;
@@ -139,6 +158,7 @@ export function createPtyManager({ launchWorkspace, onFleetEvent, log }) {
     cwd,
     preset = "shell",
     command,
+    argv: requestedArgv,
     title,
     cols = 120,
     rows = 34,
@@ -149,10 +169,18 @@ export function createPtyManager({ launchWorkspace, onFleetEvent, log }) {
     let argv;
     let commandLabel;
     let isAgent = matchedPreset.isAgent;
-    if (typeof command === "string" && command.trim()) {
+    let selectedPreset = matchedPreset.id;
+    if (requestedArgv !== undefined) {
+      assertSafeArgv(requestedArgv);
+      argv = [...requestedArgv];
+      commandLabel = argv.join(" ");
+      selectedPreset = "custom";
+      isAgent = true;
+    } else if (typeof command === "string" && command.trim()) {
       const shell = process.env.SHELL || "/bin/bash";
       argv = [shell, "-lc", command.trim()];
       commandLabel = command.trim();
+      selectedPreset = "custom";
       isAgent = true;
     } else {
       argv = matchedPreset.argv;
@@ -167,7 +195,7 @@ export function createPtyManager({ launchWorkspace, onFleetEvent, log }) {
       threadId: typeof threadId === "string" && threadId.trim() ? threadId.trim() : undefined,
       workspace: typeof workspace === "string" && workspace.trim() ? workspace.trim() : safeCwd,
       cwd: safeCwd,
-      preset: command ? "custom" : matchedPreset.id,
+      preset: selectedPreset,
       title: typeof title === "string" && title.trim() ? title.trim() : commandLabel,
       commandLabel,
       argv,
@@ -271,6 +299,11 @@ export function createPtyManager({ launchWorkspace, onFleetEvent, log }) {
   function restartPane(paneId) {
     const pane = panes.get(paneId);
     if (!pane) return undefined;
+    // Restart also launches a process; the original path may have moved or lost authorization.
+    const cwd = realpathSync(pane.cwd);
+    assertAllowedCwd(cwd);
+    if (!statSync(cwd).isDirectory()) throw new Error(`Not a directory: ${cwd}`);
+    pane.cwd = cwd;
     try {
       if (pane.child && pane.child.exitCode === null) {
         if (pane.child.stdin?.writable) {

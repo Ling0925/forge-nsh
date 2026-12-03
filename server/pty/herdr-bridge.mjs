@@ -1,5 +1,6 @@
 import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
+import { assertSafeArgv } from "./manager.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -112,14 +113,17 @@ export function createHerdrBridge({ ptyManager }) {
     };
   }
 
-  async function runTerminal({ command, machine, task }) {
+  async function runTerminal({ command, argv, machine, task }) {
     if (!hcBin) throw new Error("herdr-core (hc) is not installed on this host");
-    const cmd = typeof command === "string" && command.trim() ? command.trim() : "bash";
+    const program = argv === undefined ? [typeof command === "string" && command.trim() ? command.trim() : "bash"] : argv;
+    assertSafeArgv(program);
     const args = ["run", "--bg", "--json"];
     if (typeof machine === "string" && machine.trim() && machine !== "local") {
-      args.push("--on", machine.trim());
+      const target = machine.trim();
+      if (target.startsWith("-") || target.includes("\0")) throw new Error("Invalid Herdr machine identifier");
+      args.push("--on", target);
     }
-    args.push(cmd);
+    args.push("--", ...program);
     if (typeof task === "string" && task.trim()) args.push(task.trim());
 
     const res = await runHc(hcBin, args, 15000);
@@ -130,14 +134,14 @@ export function createHerdrBridge({ ptyManager }) {
   async function attachTerminal({ target, threadId, workspace, cwd }) {
     if (!hcBin) throw new Error("herdr-core (hc) is not installed on this host");
     const id = typeof target === "string" ? target.trim() : "";
-    if (!id || !/^[a-zA-Z0-9._:@/-]+$/.test(id)) {
+    if (!id || id.startsWith("-") || !/^[a-zA-Z0-9._:@/-]+$/.test(id)) {
       throw new Error("Invalid Herdr terminal identifier");
     }
     return ptyManager.spawnPane({
       threadId,
       workspace,
       cwd,
-      command: `${hcBin} attach ${id}`,
+      argv: [hcBin, "attach", id],
       title: `hc:${id}`,
     });
   }
@@ -145,7 +149,7 @@ export function createHerdrBridge({ ptyManager }) {
   async function killTerminal(target) {
     if (!hcBin) throw new Error("herdr-core (hc) is not installed on this host");
     const id = typeof target === "string" ? target.trim() : "";
-    if (!id || !/^[a-zA-Z0-9._:@/-]+$/.test(id)) {
+    if (!id || id.startsWith("-") || !/^[a-zA-Z0-9._:@/-]+$/.test(id)) {
       throw new Error("Invalid Herdr terminal identifier");
     }
     const res = await runHc(hcBin, ["kill", id], 8000);

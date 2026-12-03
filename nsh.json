@@ -6,7 +6,10 @@
   "appearance": "dark",
   "capabilities": {
     "picker": true,
-    "notifications": true
+    "notifications": true,
+    "openUrl": {
+      "schemes": ["https", "http"]
+    }
   },
   "theme": {
     "cssVars": {

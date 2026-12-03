@@ -1,9 +1,10 @@
-import { Clipboard, createMotion, effect, horizontalSizeClass, signal, Text, View } from "nsh";
+import { Clipboard, createMotion, effect, horizontalSizeClass, openUrl, signal, Text, View } from "nsh";
 import { Button as BaseButton, Collapsible, TextView } from "nsh/base";
 import { oneLine } from "../../format";
 import type { MessageCitation } from "../../protocol";
 import { activeRun, activeStatus, isBotSessionActive, showLiveWorking } from "../../store";
 import { focusRingClass, intentRevealClass, markdownClasses, motionClasses, textClasses } from "../../theme";
+import { showToast } from "../../toast";
 import {
   type AssistantTranscriptItem,
   formatCharCount,
@@ -267,12 +268,31 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
           <View class="flex-row flex-wrap gap-1.5 pt-2">
             <Each of={props.item.citations ?? []} key={(citation) => citation.url}>
               {(citation) => (
-                <View class="flex-row items-center gap-1 rounded-(--radius) border border-border-subtle bg-surface-soft px-2 py-0.5">
+                <BaseButton
+                  onPress={() => {
+                    const url = citation().url;
+                    if (!url) return;
+                    void openUrl(url)
+                      .then((res) => {
+                        if (!res.opened) {
+                          void Clipboard.writeText(url);
+                          showToast(`已复制链接：${citationLabel(citation())}`);
+                        }
+                      })
+                      .catch(() => {
+                        void Clipboard.writeText(url);
+                        showToast(`已复制链接：${citationLabel(citation())}`);
+                      });
+                  }}
+                  tooltip={citation().url}
+                  accessibilityLabel={`打开引用链接 ${citationLabel(citation())}`}
+                  class={`flex-row items-center gap-1 rounded-(--radius) border border-border-subtle bg-surface-soft px-2 py-1 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
+                >
                   <Icon name="arrow-up-right" size="xs" tone="accent" />
                   <Text class="text-[11px] leading-4 text-foreground" style={{ numberOfLines: 1 }}>
                     {citationLabel(citation())}
                   </Text>
-                </View>
+                </BaseButton>
               )}
             </Each>
           </View>

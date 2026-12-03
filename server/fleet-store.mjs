@@ -1,5 +1,29 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { realpathSync } from "node:fs";
+import { mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+
+function isAbsoluteDirectoryPath(path) {
+  return typeof path === "string" && isAbsolute(path) && !path.includes("\0");
+}
+
+export function isInside(child, parent) {
+  return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+}
+
+export function createAllowedRoots({ runDir, launchWorkspace, fleetStore }) {
+  const workspace = realpathSync(launchWorkspace);
+  const fixedRoots = [workspace, ...(runDir ? [join(runDir, "worktrees"), join(runDir, "scratch")] : [])];
+  return () => {
+    const legacy = Object.values(fleetStore?.getAll?.() ?? {}).flatMap((meta) =>
+      [meta?.workspace, meta?.repoRoot, meta?.worktreePath]);
+    // Do not re-resolve saved roots: replacing a registered directory with a symlink must not grant access elsewhere.
+    return [...new Set([
+      ...fixedRoots,
+      ...(fleetStore?.getAllowedWorkspaces?.() ?? []),
+      ...legacy.filter(isAbsoluteDirectoryPath).map((path) => resolve(path)),
+    ])];
+  };
+}
 
 /**
  * Durable control-plane metadata for Forge NSH threads:
@@ -10,6 +34,7 @@ export function createFleetStore(runDir) {
   let state = {
     version: 1,
     threads: {},
+    allowedWorkspaces: [],
   };
   let writeChain = Promise.resolve();
 
@@ -18,24 +43,52 @@ export function createFleetStore(runDir) {
       const raw = await readFile(filePath, "utf8");
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object" && parsed.threads && typeof parsed.threads === "object") {
-        state = { version: 1, threads: parsed.threads };
+        state = {
+          version: 1,
+          threads: parsed.threads,
+          allowedWorkspaces: Array.isArray(parsed.allowedWorkspaces)
+            ? [...new Set(parsed.allowedWorkspaces.filter(isAbsoluteDirectoryPath).map((path) => resolve(path)))]
+            : [],
+        };
       }
     } catch {
       // Fresh state file on first boot.
     }
   }
 
+  async function persist(snapshot) {
+    await mkdir(dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.tmp`;
+    await writeFile(tmp, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
+    await rename(tmp, filePath);
+  }
+
+  function enqueueWrite(task) {
+    const work = writeChain.then(task);
+    writeChain = work.catch(() => {});
+    return work;
+  }
+
   function save() {
-    const snapshot = `${JSON.stringify(state, null, 2)}\n`;
-    writeChain = writeChain.then(async () => {
-      await mkdir(dirname(filePath), { recursive: true });
-      const tmp = `${filePath}.tmp`;
-      await writeFile(tmp, snapshot, "utf8");
-      await rename(tmp, filePath);
-    }).catch(() => {
-      // Best-effort persistence; never crash the gateway on transient IO errors.
+    // Thread metadata retains its existing best-effort persistence.
+    return enqueueWrite(() => persist(state)).catch(() => {});
+  }
+
+  async function addAllowedWorkspace(dir) {
+    if (!isAbsoluteDirectoryPath(dir)) throw new Error("Expected an absolute workspace directory path");
+    const path = await realpath(dir);
+    if (!(await stat(path)).isDirectory()) throw new Error("Expected a workspace directory");
+    return enqueueWrite(async () => {
+      if (state.allowedWorkspaces.includes(path)) return path;
+      const allowedWorkspaces = [...state.allowedWorkspaces, path];
+      await persist({ ...state, allowedWorkspaces });
+      state.allowedWorkspaces = allowedWorkspaces;
+      return path;
     });
-    return writeChain;
+  }
+
+  function getAllowedWorkspaces() {
+    return [...state.allowedWorkspaces];
   }
 
   function getAll() {
@@ -88,6 +141,8 @@ export function createFleetStore(runDir) {
   return {
     load,
     getAll,
+    addAllowedWorkspace,
+    getAllowedWorkspaces,
     getThread,
     upsertThread,
     deleteThread,

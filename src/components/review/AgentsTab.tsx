@@ -11,11 +11,10 @@ import {
   activeThreadMeta,
   attentionFor,
   childSessionsForActive,
-  composerText,
   liveSubAgentsForActive,
   resumeWorkItem,
   selectSession,
-  sendPrompt,
+  sendDirectPrompt,
   sessions,
   stopWorkItem,
   superAgentBusy,
@@ -28,17 +27,25 @@ import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
 
 export function AgentsTab() {
-  const advisorDraft = signal("");
+  const advisorDrafts = signal<Record<string, string>>({});
   effect(() => {
     void refreshHerdr();
   });
 
-  const replyAdvisor = async (question: string, answer: string) => {
+  const draftFor = (reqId: string) => advisorDrafts()[reqId] ?? "";
+  const setDraftFor = (reqId: string, value: string) => {
+    advisorDrafts.set({ ...advisorDrafts(), [reqId]: value });
+  };
+
+  const replyAdvisor = async (reqId: string, question: string, answer: string) => {
     const trimmed = answer.trim();
     if (!trimmed) return;
-    advisorDraft.set("");
-    composerText.set(`Regarding "${question}": ${trimmed}`);
-    await sendPrompt();
+    const sent = await sendDirectPrompt(`针对问题“${question}”的回复：${trimmed}`);
+    if (sent) {
+      const next = { ...advisorDrafts() };
+      delete next[reqId];
+      advisorDrafts.set(next);
+    }
   };
   const parentSession = () => {
     const pid = activeSnapshot()?.parentSessionId;
@@ -114,26 +121,26 @@ export function AgentsTab() {
                     <Button
                       variant="secondary"
                       size="xs"
-                      label="Use"
-                      onPress={() => void replyAdvisor(req().question, req().recommendation ?? "")}
+                      label="采用建议"
+                      onPress={() => void replyAdvisor(req().id, req().question, req().recommendation ?? "")}
                     />
                   </View>
                 </If>
                 <View class="flex-row items-center gap-1.5 pt-1">
                   <Input
-                    value={advisorDraft()}
-                    onChange={(e) => advisorDraft.set(e.value)}
-                    onSubmit={() => void replyAdvisor(req().question, advisorDraft())}
-                    placeholder="Reply to sub-agent…"
-                    accessibilityLabel="Reply to sub-agent question"
+                    value={draftFor(req().id)}
+                    onChange={(e) => setDraftFor(req().id, e.value)}
+                    onSubmit={() => void replyAdvisor(req().id, req().question, draftFor(req().id))}
+                    placeholder="回复子代理问题…"
+                    accessibilityLabel="回复子代理问题"
                     class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2 py-1 text-[11.5px] leading-4 text-foreground"
                   />
                   <Button
                     variant="primary"
                     size="xs"
-                    label="Send"
-                    disabled={!advisorDraft().trim()}
-                    onPress={() => void replyAdvisor(req().question, advisorDraft())}
+                    label="发送"
+                    disabled={!draftFor(req().id).trim()}
+                    onPress={() => void replyAdvisor(req().id, req().question, draftFor(req().id))}
                   />
                 </View>
               </View>

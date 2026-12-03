@@ -126,6 +126,12 @@ export function createControlPlaneHandler({
           });
           return true;
         }
+        if (pathname === "/api/fleet/workspaces/allow" && request.method === "POST") {
+          const body = await readJsonBody(request);
+          const path = await fleetStore.addAllowedWorkspace(body.path);
+          sendJson(response, 200, { ok: true, path });
+          return true;
+        }
         if (pathname === "/api/fleet/threads/meta" && request.method === "POST") {
           const body = await readJsonBody(request);
           const { sessionId, ...meta } = body;
@@ -315,7 +321,7 @@ export function createControlPlaneHandler({
       const status = typeof error?.statusCode === "number" ? error.statusCode : 400;
       sendJson(response, status, {
         error: error instanceof Error ? error.message : String(error),
-      });
+      }, status === 429 && error.retryAfter ? { "Retry-After": String(error.retryAfter) } : {});
       return true;
     }
   };

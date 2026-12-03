@@ -299,3 +299,7 @@ export async function gatewayReadFile(input: {
 }): Promise<{ path: string; content: string; binary: boolean; truncated: boolean; sizeBytes: number }> {
   return postJson("/api/git/files/read", input);
 }
+
+export async function fleetAllowWorkspace(path: string): Promise<{ ok: boolean; path?: string }> {
+  return postJson("/api/fleet/workspaces/allow", { path });
+}

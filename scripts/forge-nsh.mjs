@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import dgram from "node:dgram";
 import { createWriteStream } from "node:fs";
-import { chmod, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { networkInterfaces } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
 import { createControlSocket } from "../server/control-socket.mjs";
-import { createFleetStore } from "../server/fleet-store.mjs";
+import { createAllowedRoots, createFleetStore } from "../server/fleet-store.mjs";
 import { createGitService } from "../server/git/service.mjs";
 import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
 import { createPtyManager } from "../server/pty/manager.mjs";
@@ -170,12 +170,26 @@ const MIME = {
   ".txt": "text/plain; charset=utf-8",
 };
 
-function cspFor(authority) {
+function parsePublicOrigin(value) {
+  if (!value) return undefined;
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+      url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("--public-origin must be an HTTP(S) origin without a path, credentials, query or fragment");
+  }
+  return url;
+}
+
+function cspFor(authority, publicOrigin) {
+  const websocketOrigins = new Set([`ws://${authority}`, `wss://${authority}`]);
+  if (publicOrigin) {
+    websocketOrigins.add(`${publicOrigin.protocol === "https:" ? "wss:" : "ws:"}//${publicOrigin.host}`);
+  }
   return [
     "default-src 'self'",
     "script-src 'self' 'wasm-unsafe-eval'",
     "style-src 'self' 'unsafe-inline'",
-    `connect-src 'self' ws://${authority} wss://${authority}`,
+    `connect-src 'self' ${[...websocketOrigins].join(" ")}`,
     "img-src 'self' blob: data:",
     "font-src 'self' data:",
     "worker-src 'self' blob:",
@@ -224,7 +238,7 @@ async function packagedAppDir() {
   return candidates.find((candidate) => candidate.endsWith("Forge NSH")) ?? candidates[0];
 }
 
-async function serveStatic(request, response, pathname, appRoot, authority) {
+async function serveStatic(request, response, pathname, appRoot, csp) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return writeError(response, 405, "Method not allowed", request);
   }
@@ -260,7 +274,7 @@ async function serveStatic(request, response, pathname, appRoot, authority) {
     "Cache-Control": extension === ".html" ? "no-cache" : "public, max-age=31536000, immutable",
     Vary: "Accept-Encoding",
   };
-  if (extension === ".html") headers["Content-Security-Policy"] = cspFor(authority);
+  if (extension === ".html") headers["Content-Security-Policy"] = csp;
 
   const accepted = request.headers["accept-encoding"] ?? "";
   if (accepted.includes("br") || accepted.includes("gzip")) {
@@ -332,6 +346,7 @@ function proxyUpgrade(request, socket, head, target, core) {
   });
   let upgraded = false;
   upstream.on("upgrade", (upstreamResponse, upstreamSocket, upstreamHead) => {
+    if (socket.destroyed) return upstreamSocket.destroy();
     upgraded = true;
     const lines = [`HTTP/1.1 ${upstreamResponse.statusCode ?? 101} ${upstreamResponse.statusMessage ?? "Switching Protocols"}`];
     for (let index = 0; index < upstreamResponse.rawHeaders.length; index += 2) {
@@ -369,13 +384,13 @@ function proxyUpgrade(request, socket, head, target, core) {
   upstream.end();
 }
 
-function validUpgrade(request, authority, origin) {
+function validUpgrade(request, allowedAuthorities, allowedOrigins) {
   const host = rawHeader(request, "host");
   const requestOrigin = rawHeader(request, "origin");
   const key = rawHeader(request, "sec-websocket-key");
   const version = rawHeader(request, "sec-websocket-version");
-  return host.count === 1 && host.value === authority &&
-    requestOrigin.count === 1 && requestOrigin.value === origin &&
+  return host.count === 1 && allowedAuthorities.has(host.value) &&
+    requestOrigin.count === 1 && allowedOrigins.has(requestOrigin.value) &&
     key.count === 1 && key.value && version.count === 1 && version.value &&
     (request.headers.upgrade ?? "").toLowerCase() === "websocket" &&
     connectionTokens(request.headers.connection).has("upgrade");
@@ -474,10 +489,12 @@ async function main() {
   const devMode = args.includes("--dev") || process.env.FORGE_NSH_DEV === "1";
   const host = option("--host") ?? process.env.FORGE_NSH_HOST ?? await primaryLanIpv4();
   const port = Number(option("--port") ?? process.env.FORGE_NSH_PORT ?? "21888");
+  const trustProxyTls = args.includes("--trust-proxy-tls") || process.env.FORGE_NSH_TRUST_PROXY_TLS === "1";
+  const publicOrigin = parsePublicOrigin(option("--public-origin") ?? process.env.FORGE_NSH_PUBLIC_ORIGIN);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Port must be 1024..65535");
   await assertPortAvailable(host, port);
-  const workspace = resolve(option("--workspace") ?? process.env.FORGE_NSH_WORKSPACE ?? root);
-  const runDir = resolve(option("--run-dir") ?? process.env.FORGE_NSH_RUN_DIR ?? join(root, ".forge-nsh"));
+  let workspace = resolve(option("--workspace") ?? process.env.FORGE_NSH_WORKSPACE ?? root);
+  let runDir = resolve(option("--run-dir") ?? process.env.FORGE_NSH_RUN_DIR ?? join(root, ".forge-nsh"));
   const forgeHome = resolve(option("--forge-home") ?? process.env.FORGE_HOME ?? join(runDir, "home"));
   const corePort = await freePort();
   const core = {
@@ -496,8 +513,10 @@ async function main() {
       origin: `http://127.0.0.1:${devPort}`,
     };
   }
-  const authority = `${host}:${port}`;
-  const origin = `http://${authority}`;
+  const { host: authority, origin } = new URL(`http://${host.includes(":") ? `[${host}]` : host}:${port}`);
+  const allowedAuthorities = new Set([authority, ...(publicOrigin ? [publicOrigin.host] : [])]);
+  const allowedOrigins = new Set([origin, ...(publicOrigin ? [publicOrigin.origin] : [])]);
+  const csp = cspFor(authority, publicOrigin);
   const appRoot = devMode ? undefined : await packagedAppDir();
   const serveJs = join(root, "vendor", "forge-core", "dist", "web", "serve.js");
   if (!await stat(serveJs).then((info) => info.isFile(), () => false)) {
@@ -507,11 +526,29 @@ async function main() {
   await mkdir(forgeHome, { recursive: true, mode: 0o700 });
   await chmod(forgeHome, 0o700);
   await mkdir(runDir, { recursive: true, mode: 0o700 });
+  workspace = await realpath(workspace);
+  runDir = await realpath(runDir);
   const fleetStore = createFleetStore(runDir);
   await fleetStore.load();
+  const getAllowedRoots = createAllowedRoots({ runDir, launchWorkspace: workspace, fleetStore });
   const pairingDisabled = args.includes("--no-pairing") || process.env.FORGE_NSH_NO_PAIRING === "1";
-  const authManager = createAuthManager({ runDir, host, enabled: !pairingDisabled });
+  const activeUpgrades = new Map();
+  let refreshPairingInfo;
+  const authManager = createAuthManager({
+    runDir, host, enabled: !pairingDisabled, trustProxyTls, publicOrigin,
+    onPairingRotated: (credentials) => refreshPairingInfo?.(credentials),
+    onTokensRevoked: (tokens) => {
+      for (const { token, close } of activeUpgrades.values()) {
+        if (tokens.has(token)) close(4001, "Session revoked");
+      }
+    },
+  });
   await authManager.load();
+
+  function trackUpgrade(request, socket, close) {
+    activeUpgrades.set(socket, { token: authManager.sessionTokenFromRequest(request), close });
+    socket.once("close", () => activeUpgrades.delete(socket));
+  }
 
   const fleetWsClients = new Set();
   const broadcastFleetEvent = (event) => {
@@ -543,8 +580,8 @@ async function main() {
     logStream.write(`${stamped}\n`);
     console.log(stamped);
   };
-  const gitService = createGitService({ runDir, launchWorkspace: workspace, fleetStore });
-  const ptyManager = createPtyManager({ launchWorkspace: workspace, onFleetEvent: broadcastFleetEvent, log });
+  const gitService = createGitService({ runDir, launchWorkspace: workspace, fleetStore, getAllowedRoots });
+  const ptyManager = createPtyManager({ launchWorkspace: workspace, getAllowedRoots, onFleetEvent: broadcastFleetEvent, log });
   const herdrBridge = createHerdrBridge({ ptyManager });
   const controlSocket = createControlSocket({ runDir, ptyManager, fleetStore, herdrBridge, gitService, log });
   await controlSocket.start();
@@ -613,7 +650,7 @@ async function main() {
   const server = createServer((request, response) => {
     void (async () => {
       const hostHeader = rawHeader(request, "host");
-      if (hostHeader.count !== 1 || hostHeader.value !== authority) {
+      if (hostHeader.count !== 1 || !allowedAuthorities.has(hostHeader.value)) {
         return writeError(response, 403, "Unexpected host", request);
       }
       if (!request.url || request.url.includes("#")) return writeError(response, 400, "Invalid request target", request);
@@ -623,7 +660,7 @@ async function main() {
       } catch {
         return writeError(response, 400, "Invalid request target", request);
       }
-      if (target.origin !== origin) return writeError(response, 403, "Unexpected origin", request);
+      if (!allowedOrigins.has(target.origin)) return writeError(response, 403, "Unexpected origin", request);
       if (target.pathname.startsWith("/api/")) {
         const requestOrigin = rawHeader(request, "origin");
         const readOnlyGet = request.method === "GET" && (
@@ -637,9 +674,8 @@ async function main() {
           target.pathname === "/api/herdr/list" ||
           target.pathname === "/api/herdr/machines"
         );
-        const originAllowed = readOnlyGet
-          ? requestOrigin.count === 0 || (requestOrigin.count === 1 && requestOrigin.value === origin)
-          : requestOrigin.count === 1 && requestOrigin.value === origin;
+        const originAllowed = (readOnlyGet && requestOrigin.count === 0) ||
+          (requestOrigin.count === 1 && allowedOrigins.has(requestOrigin.value));
         if (!originAllowed) return writeError(response, 403, "Same-origin request required", request);
 
         const publicApi =
@@ -657,7 +693,7 @@ async function main() {
       if (devMode && devUpstream) {
         return proxyHttp(request, response, target, devUpstream);
       }
-      await serveStatic(request, response, target.pathname, appRoot, authority);
+      await serveStatic(request, response, target.pathname, appRoot, csp);
     })().catch((error) => {
       if (!response.headersSent) writeError(response, 500, error instanceof Error ? error.message : "Gateway error", request);
       else response.destroy();
@@ -666,21 +702,24 @@ async function main() {
 
   server.on("upgrade", (request, socket, head) => {
     try {
-      if (!validUpgrade(request, authority, origin)) return rejectUpgrade(socket, 403, "Invalid WebSocket upgrade");
+      if (!validUpgrade(request, allowedAuthorities, allowedOrigins)) return rejectUpgrade(socket, 403, "Invalid WebSocket upgrade");
       const target = new URL(request.url ?? "/", origin);
-      if (target.origin !== origin) return rejectUpgrade(socket, 403, "Unexpected origin");
-      if (devMode && devUpstream && target.pathname === "/ws") {
-        return proxyUpgrade(request, socket, head, target, devUpstream);
-      }
+      if (!allowedOrigins.has(target.origin)) return rejectUpgrade(socket, 403, "Unexpected origin");
       if (!authManager.isAuthenticated(request)) {
         return rejectUpgrade(socket, 401, "Device pairing required");
       }
+      if (devMode && devUpstream && target.pathname === "/ws") {
+        trackUpgrade(request, socket, () => socket.destroy());
+        return proxyUpgrade(request, socket, head, target, devUpstream);
+      }
       if (target.pathname === "/api/events") {
+        trackUpgrade(request, socket, () => socket.destroy());
         return proxyUpgrade(request, socket, head, target, core);
       }
       if (target.pathname === "/api/fleet/events") {
         const wsClient = acceptWebSocket(request, socket, head);
         if (!wsClient) return;
+        trackUpgrade(request, socket, wsClient.close);
         fleetWsClients.add(wsClient);
         wsClient.sendJson({
           type: "hello",
@@ -694,6 +733,7 @@ async function main() {
         const paneId = target.searchParams.get("paneId") ?? "";
         const wsClient = acceptWebSocket(request, socket, head);
         if (!wsClient) return;
+        trackUpgrade(request, socket, wsClient.close);
         ptyManager.attachClient(paneId, wsClient);
         return;
       }
@@ -716,7 +756,8 @@ async function main() {
     });
   });
   const pairing = authManager.getPairingCredentials();
-  const pairingUrl = pairing.required ? `${origin}/?pair=${encodeURIComponent(pairing.token)}` : undefined;
+  const buildPairingUrl = (token) => `${publicOrigin?.origin ?? origin}/?pair=${encodeURIComponent(token)}`;
+  const pairingUrl = pairing.required ? buildPairingUrl(pairing.token) : undefined;
   const pidInfo = {
     servicePid: process.pid,
     corePid: coreChild.pid,
@@ -730,7 +771,26 @@ async function main() {
     forgeHome,
     startedAt: new Date().toISOString(),
   };
-  await writeFile(join(runDir, "service.pid"), `${JSON.stringify(pidInfo, null, 2)}\n`, { mode: 0o600 });
+  const pidPath = join(runDir, "service.pid");
+  let pidWrites = Promise.resolve();
+  function savePidInfo() {
+    const snapshot = `${JSON.stringify(pidInfo, null, 2)}\n`;
+    const write = pidWrites.then(async () => {
+      const tmp = `${pidPath}.${randomUUID()}.tmp`;
+      await writeFile(tmp, snapshot, { mode: 0o600, flag: "wx" });
+      await rename(tmp, pidPath);
+    });
+    pidWrites = write.catch((error) => log(`Could not update service.pid: ${error.message}`));
+    return write;
+  }
+  if (pairing.required) {
+    refreshPairingInfo = ({ code, token }) => {
+      pidInfo.pairingCode = code;
+      pidInfo.pairingUrl = buildPairingUrl(token);
+      void savePidInfo().catch(() => {});
+    };
+  }
+  await savePidInfo();
   log(`Forge NSH ready (${pidInfo.mode}): ${origin}`);
   if (pairing.required) {
     log(`LAN pairing enabled — code: ${pairing.code} | one-click URL: ${pairingUrl}`);
@@ -745,7 +805,7 @@ async function main() {
     log("Stopping Forge NSH");
     await controlSocket.close();
     ptyManager.disposeAll();
-    for (const client of fleetWsClients) client.close(1001, "Server stopping");
+    for (const { close } of activeUpgrades.values()) close(1001, "Server stopping");
     fleetWsClients.clear();
     server.closeAllConnections();
     await new Promise((done) => server.close(() => done()));

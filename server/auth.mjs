@@ -1,8 +1,11 @@
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 const COOKIE_NAME = "forge_nsh_session";
+const FAILURE_WINDOW_MS = 60_000;
+const IP_FAILURE_LIMIT = 5;
+const TOTAL_FAILURE_LIMIT = 10;
 
 function safeEqual(a, b) {
   const bufA = Buffer.from(String(a ?? ""), "utf8");
@@ -19,7 +22,12 @@ function parseCookies(headerValue) {
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
     const value = part.slice(idx + 1).trim();
-    if (key) map.set(key, decodeURIComponent(value));
+    if (!key) continue;
+    try {
+      map.set(key, decodeURIComponent(value));
+    } catch {
+      // Ignore malformed values without losing valid cookies in the same header.
+    }
   }
   return map;
 }
@@ -38,14 +46,21 @@ function randomToken() {
 
 /**
  * Pairing-code + HttpOnly session cookie authentication for LAN deployments.
- * Loopback (127.0.0.1) is always exempt per ADR-3.
+ * Loopback is exempt by default per ADR-3, unless exposed through a public origin.
  */
-export function createAuthManager({ runDir, host, enabled }) {
-  const required = Boolean(enabled) && !isLoopbackHost(host);
+export function createAuthManager({
+  runDir, host, enabled, publicOrigin, trustProxyTls = false, pairingTtlMs = 10 * 60_000,
+  onTokensRevoked, onPairingRotated,
+}) {
+  const required = Boolean(enabled) && (Boolean(publicOrigin) || !isLoopbackHost(host));
   const storePath = join(runDir, "auth-sessions.json");
   let sessions = {};
   let activePairingCode = randomCode();
   let activePairingToken = randomToken();
+  let pairingExpiresAt = Date.now() + pairingTtlMs;
+  let writeChain = Promise.resolve();
+  const failuresByIp = new Map();
+  let consecutiveFailures = 0;
 
   async function load() {
     try {
@@ -59,20 +74,36 @@ export function createAuthManager({ runDir, host, enabled }) {
     }
   }
 
-  async function save() {
-    await mkdir(dirname(storePath), { recursive: true });
-    const tmp = `${storePath}.tmp`;
-    await writeFile(tmp, `${JSON.stringify({ version: 1, sessions }, null, 2)}\n`, { mode: 0o600 });
-    await rename(tmp, storePath);
+  function save() {
+    const snapshot = `${JSON.stringify({ version: 1, sessions }, null, 2)}\n`;
+    const write = writeChain.then(async () => {
+      await mkdir(dirname(storePath), { recursive: true });
+      const tmp = `${storePath}.${randomBytes(4).toString("hex")}.tmp`;
+      await writeFile(tmp, snapshot, { mode: 0o600, flag: "wx" });
+      try {
+        await rename(tmp, storePath);
+      } finally {
+        await rm(tmp, { force: true }).catch(() => {});
+      }
+    });
+    writeChain = write.catch(() => {});
+    return write;
   }
 
   function rotatePairing() {
-    activePairingCode = randomCode();
+    let code;
+    do { code = randomCode(); } while (code === activePairingCode);
+    activePairingCode = code;
     activePairingToken = randomToken();
-    return { code: activePairingCode, token: activePairingToken };
+    pairingExpiresAt = Date.now() + pairingTtlMs;
+    consecutiveFailures = 0;
+    const credentials = { code: activePairingCode, token: activePairingToken };
+    onPairingRotated?.(credentials);
+    return credentials;
   }
 
   function getPairingCredentials() {
+    if (Date.now() >= pairingExpiresAt) rotatePairing();
     return {
       required,
       code: activePairingCode,
@@ -81,7 +112,7 @@ export function createAuthManager({ runDir, host, enabled }) {
   }
 
   function sessionTokenFromRequest(request) {
-    const cookies = parseCookies(request.headers.cookie);
+    const cookies = parseCookies(request?.headers?.cookie);
     return cookies.get(COOKIE_NAME);
   }
 
@@ -94,7 +125,7 @@ export function createAuthManager({ runDir, host, enabled }) {
 
   function isSecureRequest(request) {
     const proto = String(request?.headers?.["x-forwarded-proto"] ?? "").split(",")[0]?.trim().toLowerCase();
-    return proto === "https" || request?.socket?.encrypted === true;
+    return request?.socket?.encrypted === true || (trustProxyTls === true && proto === "https");
   }
 
   function buildSetCookie(token, clear = false, request = undefined) {
@@ -105,12 +136,38 @@ export function createAuthManager({ runDir, host, enabled }) {
     return `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${60 * 60 * 24 * 30}${secureAttr}`;
   }
 
+  function rateLimitError(oldestFailure, now) {
+    const err = new Error("Too many pairing attempts. Try again later.");
+    err.statusCode = 429;
+    err.retryAfter = Math.ceil((oldestFailure + FAILURE_WINDOW_MS - now) / 1000);
+    return err;
+  }
+
   async function pair({ code, token, label }, request = undefined) {
+    const now = Date.now();
+    const expired = now >= pairingExpiresAt;
+    if (expired) rotatePairing();
+    const ip = request?.socket?.remoteAddress || "unknown";
+    for (const [address, timestamps] of failuresByIp) {
+      while (timestamps.length && timestamps[0] <= now - FAILURE_WINDOW_MS) timestamps.shift();
+      if (!timestamps.length) failuresByIp.delete(address);
+    }
+    const failures = failuresByIp.get(ip) ?? [];
+    if (failures.length >= IP_FAILURE_LIMIT) throw rateLimitError(failures[0], now);
+
     const cleanedCode = String(code ?? "").replace(/\s+/g, "");
     const cleanedToken = String(token ?? "").trim();
-    const matched = safeEqual(cleanedCode, activePairingCode) || safeEqual(cleanedToken, activePairingToken);
+    const matched = !expired &&
+      (safeEqual(cleanedCode, activePairingCode) || safeEqual(cleanedToken, activePairingToken));
     if (!matched) {
-      const err = new Error("Invalid pairing code or link");
+      failures.push(now);
+      failuresByIp.set(ip, failures);
+      if (++consecutiveFailures >= TOTAL_FAILURE_LIMIT) {
+        rotatePairing();
+        failuresByIp.clear();
+      }
+      if (failures.length >= IP_FAILURE_LIMIT) throw rateLimitError(failures[0], now);
+      const err = new Error(expired ? "Pairing code or link has expired" : "Invalid pairing code or link");
       err.statusCode = 401;
       throw err;
     }
@@ -125,22 +182,27 @@ export function createAuthManager({ runDir, host, enabled }) {
             ? "Linux Browser"
             : "Browser";
     const sessionToken = randomToken();
-    sessions[sessionToken] = {
+    const device = {
       id: randomBytes(4).toString("hex"),
       label: typeof label === "string" && label.trim() && label.trim() !== "Web Browser" ? label.trim().slice(0, 80) : inferredLabel,
       createdAt: new Date().toISOString(),
     };
+    sessions[sessionToken] = device;
+    failuresByIp.delete(ip);
+    // Consume both credentials before the first await so concurrent requests cannot redeem them twice.
+    rotatePairing();
     await save();
     return {
       cookie: buildSetCookie(sessionToken, false, request),
-      device: sessions[sessionToken],
+      device,
     };
   }
 
   async function logout(request) {
     const token = sessionTokenFromRequest(request);
-    if (token && sessions[token]) {
+    if (token && Object.hasOwn(sessions, token)) {
       delete sessions[token];
+      onTokensRevoked?.(new Set([token]));
       await save();
     }
     return { cookie: buildSetCookie("", true, request) };
@@ -149,19 +211,24 @@ export function createAuthManager({ runDir, host, enabled }) {
   async function revokeDevice(deviceId) {
     const targetId = String(deviceId ?? "").trim();
     if (!targetId) throw new Error("Device ID is required");
-    let removed = false;
+    const revoked = new Set();
     for (const [token, info] of Object.entries(sessions)) {
       if (info?.id === targetId) {
         delete sessions[token];
-        removed = true;
+        revoked.add(token);
       }
     }
-    if (removed) await save();
-    return { ok: true, removed };
+    if (revoked.size) {
+      onTokensRevoked?.(revoked);
+      await save();
+    }
+    return { ok: true, removed: revoked.size > 0 };
   }
 
   async function revokeAll() {
+    const revoked = new Set(Object.keys(sessions));
     sessions = {};
+    if (revoked.size) onTokensRevoked?.(revoked);
     rotatePairing();
     await save();
     return { ok: true, pairing: getPairingCredentials() };
@@ -178,11 +245,12 @@ export function createAuthManager({ runDir, host, enabled }) {
           current: token === currentToken,
         }))
       : [];
+    const pairing = authenticated ? getPairingCredentials() : undefined;
     return {
       required,
       authenticated,
       deviceCount: Object.keys(sessions).length,
-      ...(authenticated ? { pairingCode: activePairingCode, pairingToken: activePairingToken, devices } : {}),
+      ...(pairing ? { pairingCode: pairing.code, pairingToken: pairing.token, devices } : {}),
     };
   }
 
@@ -190,6 +258,7 @@ export function createAuthManager({ runDir, host, enabled }) {
     required,
     load,
     isAuthenticated,
+    sessionTokenFromRequest,
     getPairingCredentials,
     rotatePairing,
     pair,

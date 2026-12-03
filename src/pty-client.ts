@@ -125,6 +125,7 @@ export async function ptySpawnPane(input: {
   cwd?: string;
   preset?: string;
   command?: string;
+  argv?: readonly string[];
   title?: string;
   cols?: number;
   rows?: number;

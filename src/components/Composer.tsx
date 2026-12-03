@@ -1,4 +1,4 @@
-import { effect, horizontalSizeClass, Picker, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, type KeyEvent, Picker, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { clampText, errorText, oneLine } from "../format";
 import { gatewaySearchFiles } from "../git-client";
@@ -615,27 +615,25 @@ function getSlashCommands(openHistory: () => void): readonly SlashCommandDef[] {
   ];
 }
 
-function SlashCommandTray(props: { onOpenHistory: () => void }) {
-  const raw = () => composerText();
-  const isSlash = () => /^\/[a-z]*$/i.test(raw().trim());
-  const matches = () => {
-    if (!isSlash()) return [];
-    const q = raw().trim().toLowerCase();
-    return getSlashCommands(props.onOpenHistory).filter((item) => item.cmd.startsWith(q));
-  };
-
+function SlashCommandTray(props: {
+  matches: () => readonly SlashCommandDef[];
+  activeIndex: () => number;
+  onHighlight: (index: number) => void;
+  onPick: (item: SlashCommandDef) => void;
+}) {
   return (
-    <If when={matches().length > 0}>
+    <If when={props.matches().length > 0}>
       <View class="mx-auto mb-1.5 w-full max-w-[780px] gap-0.5 rounded-(--radius-lg) border border-border bg-popover p-1" style={{ boxShadow: elevatedShadow() }}>
-        <Each of={matches()} key={(item) => item.cmd}>
-          {(item) => (
+        <Each of={props.matches()} key={(item) => item.cmd}>
+          {(item, index) => (
             <BaseButton
-              onPress={() => {
-                composerText.set("");
-                void item().run();
-              }}
+              onMouseEnter={() => props.onHighlight(index())}
+              onPress={() => props.onPick(item())}
+              selected={props.activeIndex() === index()}
               accessibilityLabel={`${item().cmd}: ${item().label}`}
-              class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass} ${
+                props.activeIndex() === index() ? "bg-surface-hover" : "bg-transparent"
+              }`}
             >
               <Text class="font-mono text-[12px] font-semibold leading-4 text-primary">{item().cmd}</Text>
               <Text class="min-w-0 flex-1 text-right text-[11.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
@@ -649,59 +647,25 @@ function SlashCommandTray(props: { onOpenHistory: () => void }) {
   );
 }
 
-function FileMentionTray() {
-  const results = signal<readonly string[]>([]);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let seq = 0;
-
-  const mentionQuery = () => {
-    const text = composerText();
-    const match = text.match(/(?:^|\s)@([^\s@]*)$/);
-    return match ? match[1] : undefined;
-  };
-
-  effect(() => {
-    const q = mentionQuery();
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    if (q === undefined) {
-      results.set([]);
-      return;
-    }
-    const root = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || activeThreadMeta()?.workspace || workspace();
-    if (!root) {
-      results.set([]);
-      return;
-    }
-    const req = ++seq;
-    timer = setTimeout(() => {
-      void gatewaySearchFiles({ rootPath: root, query: q, limit: 8 })
-        .then((res) => {
-          if (req === seq) results.set(res.files);
-        })
-        .catch(() => {
-          if (req === seq) results.set([]);
-        });
-    }, 60);
-  });
-
-  const pickFile = (rel: string) => {
-    const updated = composerText().replace(/(^|\s)@[^\s@]*$/, `$1@${rel} `);
-    composerText.set(updated);
-    results.set([]);
-  };
-
+function FileMentionTray(props: {
+  results: () => readonly string[];
+  activeIndex: () => number;
+  onHighlight: (index: number) => void;
+  onPick: (rel: string) => void;
+}) {
   return (
-    <If when={results().length > 0}>
+    <If when={props.results().length > 0}>
       <View class="mx-auto mb-1.5 w-full max-w-[780px] gap-0.5 rounded-(--radius-lg) border border-border bg-popover p-1" style={{ boxShadow: elevatedShadow() }}>
-        <Each of={results()} key={(rel) => rel}>
-          {(rel) => (
+        <Each of={props.results()} key={(rel) => rel}>
+          {(rel, index) => (
             <BaseButton
-              onPress={() => pickFile(rel())}
-              accessibilityLabel={`Cite file ${rel()}`}
-              class={`w-full flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              onMouseEnter={() => props.onHighlight(index())}
+              onPress={() => props.onPick(rel())}
+              selected={props.activeIndex() === index()}
+              accessibilityLabel={`引用文件 ${rel()}`}
+              class={`w-full flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass} ${
+                props.activeIndex() === index() ? "bg-surface-hover" : "bg-transparent"
+              }`}
             >
               <Icon name="file" size="xs" tone="muted" />
               <Text class="min-w-0 flex-1 font-mono text-[11.5px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
@@ -719,6 +683,13 @@ export function Composer() {
   const isRegular = () => horizontalSizeClass() === "regular";
   const draggingFiles = signal(false);
   const historyOpen = signal(false);
+  const mentionResults = signal<readonly string[]>([]);
+  const slashIndex = signal(0);
+  const mentionIndex = signal(0);
+  const dismissedForText = signal<string | undefined>(undefined);
+  let mentionTimer: ReturnType<typeof setTimeout> | undefined;
+  let mentionSeq = 0;
+
   const hasSession = () => activeSessionId() !== undefined;
   const running = () => activeWorking();
   const busySubmit = () => isBusy("send") || isBusy("steer") || isBusy("queue");
@@ -727,13 +698,148 @@ export function Composer() {
     && !busySubmit()
     && connectionState() === "online";
 
+  const isTrayDismissed = () => dismissedForText() === composerText();
+
+  const slashMatches = () => {
+    if (isTrayDismissed()) return [];
+    const raw = composerText().trim();
+    if (!/^\/[a-z]*$/i.test(raw)) return [];
+    const q = raw.toLowerCase();
+    return getSlashCommands(() => historyOpen.set(true)).filter((item) => item.cmd.startsWith(q));
+  };
+
+  const mentionQuery = () => {
+    if (isTrayDismissed()) return undefined;
+    const match = composerText().match(/(?:^|\s)@([^\s@]*)$/);
+    return match ? match[1] : undefined;
+  };
+
+  effect(() => {
+    const q = mentionQuery();
+    if (mentionTimer !== undefined) {
+      clearTimeout(mentionTimer);
+      mentionTimer = undefined;
+    }
+    if (q === undefined) {
+      mentionResults.set([]);
+      mentionIndex.set(0);
+      return;
+    }
+    const root = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || activeThreadMeta()?.workspace || workspace();
+    if (!root) {
+      mentionResults.set([]);
+      return;
+    }
+    const req = ++mentionSeq;
+    mentionTimer = setTimeout(() => {
+      void gatewaySearchFiles({ rootPath: root, query: q, limit: 8 })
+        .then((res) => {
+          if (req === mentionSeq) {
+            mentionResults.set(res.files);
+            mentionIndex.set(0);
+          }
+        })
+        .catch(() => {
+          if (req === mentionSeq) mentionResults.set([]);
+        });
+    }, 60);
+  });
+
+  effect(() => {
+    const count = slashMatches().length;
+    if (count === 0) slashIndex.set(0);
+    else if (slashIndex() >= count) slashIndex.set(0);
+  });
+
+  const activeMentionResults = () => (isTrayDismissed() ? [] : mentionResults());
+  const hasActiveTray = () => activeMentionResults().length > 0 || slashMatches().length > 0;
+
+  const pickSlashCommand = (item: SlashCommandDef) => {
+    composerText.set("");
+    dismissedForText.set(undefined);
+    slashIndex.set(0);
+    void item.run();
+  };
+
+  const pickMentionFile = (rel: string) => {
+    const updated = composerText().replace(/(^|\s)@[^\s@]*$/, `$1@${rel} `);
+    composerText.set(updated);
+    mentionResults.set([]);
+    mentionIndex.set(0);
+    dismissedForText.set(undefined);
+  };
+
+  const handleComposerKeyDown = (event: KeyEvent) => {
+    const mentions = activeMentionResults();
+    if (mentions.length > 0) {
+      if (event.key === "ArrowDown") {
+        mentionIndex.set((mentionIndex() + 1) % mentions.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        mentionIndex.set((mentionIndex() - 1 + mentions.length) % mentions.length);
+        return;
+      }
+      if (event.key === "Tab") {
+        const chosen = mentions[mentionIndex()] ?? mentions[0];
+        if (chosen) pickMentionFile(chosen);
+        return;
+      }
+      if (event.key === "Escape") {
+        dismissedForText.set(composerText());
+        mentionResults.set([]);
+        return;
+      }
+    }
+
+    const slashes = slashMatches();
+    if (slashes.length > 0) {
+      if (event.key === "ArrowDown") {
+        slashIndex.set((slashIndex() + 1) % slashes.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        slashIndex.set((slashIndex() - 1 + slashes.length) % slashes.length);
+        return;
+      }
+      if (event.key === "Tab") {
+        const chosen = slashes[slashIndex()] ?? slashes[0];
+        if (chosen) pickSlashCommand(chosen);
+        return;
+      }
+      if (event.key === "Escape") {
+        dismissedForText.set(composerText());
+        return;
+      }
+    }
+
+    if (event.key === "Escape" && historyOpen()) {
+      historyOpen.set(false);
+    }
+  };
+
   const handleSubmit = () => {
+    const mentions = activeMentionResults();
+    if (mentions.length > 0) {
+      const chosen = mentions[mentionIndex()] ?? mentions[0];
+      if (chosen) {
+        pickMentionFile(chosen);
+        return;
+      }
+    }
+    const slashes = slashMatches();
+    if (slashes.length > 0) {
+      const chosen = slashes[slashIndex()] ?? slashes[0];
+      if (chosen) {
+        pickSlashCommand(chosen);
+        return;
+      }
+    }
     const trimmed = composerText().trim();
     if (/^\/[a-z]+$/i.test(trimmed)) {
       const match = getSlashCommands(() => historyOpen.set(true)).find((item) => item.cmd === trimmed.toLowerCase());
       if (match) {
-        composerText.set("");
-        void match.run();
+        pickSlashCommand(match);
         return;
       }
     }
@@ -822,9 +928,23 @@ export function Composer() {
           </Each>
         </View>
       </If>
-      <SlashCommandTray onOpenHistory={() => historyOpen.set(true)} />
-      <FileMentionTray />
-      <View class="mx-auto w-full max-w-[780px] gap-1.5">
+      <SlashCommandTray
+        matches={slashMatches}
+        activeIndex={slashIndex}
+        onHighlight={(idx) => slashIndex.set(idx)}
+        onPick={pickSlashCommand}
+      />
+      <FileMentionTray
+        results={activeMentionResults}
+        activeIndex={mentionIndex}
+        onHighlight={(idx) => mentionIndex.set(idx)}
+        onPick={pickMentionFile}
+      />
+      <View
+        class="mx-auto w-full max-w-[780px] gap-1.5"
+        captureKeys={hasActiveTray() ? ["up", "down", "tab", "escape"] : historyOpen() ? ["escape"] : "none"}
+        onKeyDown={handleComposerKeyDown}
+      >
         <StatusLine />
         <View
           onFileDragEnter={() => draggingFiles.set(true)}
@@ -933,15 +1053,16 @@ export function Composer() {
                 <Button
                   variant="danger"
                   size={isRegular() ? "xs" : "icon"}
+                  class={isRegular() ? undefined : "size-9 min-h-9"}
                   icon={isRegular() ? "stop" : undefined}
-                  label={isRegular() ? (isBusy("cancel") ? "Cancelling…" : "Cancel") : undefined}
+                  label={isRegular() ? (isBusy("cancel") ? "正在停止…" : "停止") : undefined}
                   busy={isBusy("cancel")}
                   onPress={() => void cancelActive()}
                   disabled={isBusy("cancel")}
-                  accessibilityLabel="Cancel active run"
+                  accessibilityLabel="停止当前执行"
                 >
                   <If when={!isRegular()}>
-                    <Icon name="stop" size="xs" tone="inverse" />
+                    <Icon name="stop" size="sm" tone="danger" />
                   </If>
                 </Button>
               </If>

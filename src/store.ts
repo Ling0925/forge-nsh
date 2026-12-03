@@ -14,6 +14,7 @@ import {
 } from "./fleet";
 import { clampText, errorText, formatNumber, permissionLabel } from "./format";
 import {
+  fleetAllowWorkspace,
   fleetDeleteThreadMeta,
   fleetGetMeta,
   fleetUpsertThreadMeta,
@@ -557,7 +558,7 @@ export function attentionFor(session: SessionSummary): SessionAttention {
 export const activeAttention = computed<SessionAttention | undefined>(() => {
   const id = activeSessionId();
   if (!id) return undefined;
-  const summary = sessions().find((s) => s.id === id);
+  const summary = sortedSessions().find((s) => s.id === id);
   if (!summary) return undefined;
   return attentionFor(summary);
 });
@@ -845,6 +846,7 @@ export function registerWorkspace(path: string): void {
   }
   workspace.set(trimmed);
   persistFleetMeta();
+  void fleetAllowWorkspace(trimmed).catch(() => {});
 }
 
 export function removeWorkspace(path: string): void {
@@ -895,9 +897,20 @@ export function dismissAllBlockedNotices(): void {
 export function settleAllDone(): number {
   const doneEntries = inboxEntries().filter((entry) => entry.attention.state === "done");
   if (doneEntries.length === 0) return 0;
-  for (const entry of doneEntries) {
-    settleSession(entry.session.id);
-  }
+  const nextSettled = { ...settledMap() };
+  const nextSnoozed = { ...snoozedMap() };
+  const nowIso = new Date().toISOString();
+  batch(() => {
+    for (const entry of doneEntries) {
+      const id = entry.session.id;
+      nextSettled[id] = entry.session.updatedAt > nowIso ? entry.session.updatedAt : nowIso;
+      delete nextSnoozed[id];
+      if (runStates()[id]?.error) updateRun(id, { error: undefined });
+    }
+    settledMap.set(nextSettled);
+    snoozedMap.set(nextSnoozed);
+  });
+  persistFleetMeta();
   return doneEntries.length;
 }
 
@@ -1108,6 +1121,12 @@ export async function refreshProjects(): Promise<void> {
   try {
     const list = await client.rpc<readonly Project[]>("listProjects");
     projects.set(list);
+    for (const project of list) {
+      if (project.primaryWorkspace) void fleetAllowWorkspace(project.primaryWorkspace).catch(() => {});
+      for (const extra of project.additionalFolders ?? []) {
+        if (extra) void fleetAllowWorkspace(extra).catch(() => {});
+      }
+    }
   } catch {
     // Older Core hosts may not expose projects RPCs; leave empty cleanly.
   }
@@ -1124,6 +1143,10 @@ export async function saveProject(input: SaveProjectInput): Promise<Project> {
       registeredWorkspaces.set([...registeredWorkspaces(), saved.primaryWorkspace]);
       persistFleetMeta();
     }
+    await Promise.allSettled([
+      fleetAllowWorkspace(saved.primaryWorkspace),
+      ...(saved.additionalFolders ?? []).filter(Boolean).map((extra) => fleetAllowWorkspace(extra)),
+    ]);
     return saved;
   } catch (error) {
     lastError.set(errorText(error));
@@ -1289,6 +1312,9 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
   const created: SessionSnapshot[] = [];
 
   try {
+    if (baseWorkspace) {
+      await fleetAllowWorkspace(baseWorkspace).catch(() => {});
+    }
     for (let idx = 0; idx < targetModels.length; idx += 1) {
       const model = targetModels[idx] || undefined;
       let sessionWorkspace = baseWorkspace;
@@ -1349,15 +1375,18 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
         const savedMeta = await fleetUpsertThreadMeta(fullMeta).catch(() => fullMeta);
         threadMetaMap.set({ ...threadMetaMap(), [ptySessionId]: savedMeta });
 
-        const command = isRemoteHerdr
-          ? `hc run --on ${options.herdrMachine} ${options.herdrCommand?.trim() || "bash"}`
+        const remoteCmdParts = options.herdrCommand?.trim()
+          ? options.herdrCommand.trim().split(/\s+/).filter(Boolean)
+          : ["bash"];
+        const argv = isRemoteHerdr && options.herdrMachine
+          ? ["hc", "run", "--on", options.herdrMachine, ...remoteCmdParts]
           : undefined;
         await spawnThreadPane({
           threadId: ptySessionId,
           workspace: baseWorkspace || sessionWorkspace,
           cwd: sessionWorkspace,
           preset: isRemoteHerdr ? "shell" : (options.ptyPreset ?? "shell"),
-          command,
+          argv,
           title,
           openMode: "terminal",
         });
@@ -1470,7 +1499,7 @@ export async function removeWorktreeForThread(sessionId: string): Promise<boolea
         branch: undefined,
       });
       threadMetaMap.set({ ...threadMetaMap(), [sessionId]: updated });
-      await archiveSession(sessionId, true);
+      await archiveSessionCore(sessionId, true);
     }
     return true;
   } catch (error) {
@@ -1762,8 +1791,7 @@ export async function renameSession(sessionId: string, title: string): Promise<v
   }
 }
 
-export async function archiveSession(sessionId: string, archived: boolean): Promise<void> {
-  if (isBusy("sessionOp")) return;
+async function archiveSessionCore(sessionId: string, archived: boolean): Promise<void> {
   if (isPtyThread(sessionId)) {
     const meta = threadMetaMap()[sessionId];
     if (!meta) return;
@@ -1776,16 +1804,26 @@ export async function archiveSession(sessionId: string, archived: boolean): Prom
     return;
   }
   if (connectionState() !== "online") return;
+  const snapshot = await client.rpc<SessionSnapshot>("archiveSession", { sessionId, archived });
+  putSnapshot(snapshot);
+  updateSummary(sessionId, { archived: snapshot.archived, updatedAt: snapshot.updatedAt });
+  if (archived && activeSessionId() === sessionId && !showArchivedSessions()) {
+    const next = visibleSessions().find((item) => item.id !== sessionId);
+    activeSessionId.set(next?.id);
+  }
+}
+
+export async function archiveSession(sessionId: string, archived: boolean): Promise<void> {
+  if (isBusy("sessionOp")) return;
+  if (isPtyThread(sessionId)) {
+    await archiveSessionCore(sessionId, archived);
+    return;
+  }
+  if (connectionState() !== "online") return;
   setBusy("sessionOp", true);
   lastError.set(undefined);
   try {
-    const snapshot = await client.rpc<SessionSnapshot>("archiveSession", { sessionId, archived });
-    putSnapshot(snapshot);
-    updateSummary(sessionId, { archived: snapshot.archived, updatedAt: snapshot.updatedAt });
-    if (archived && activeSessionId() === sessionId && !showArchivedSessions()) {
-      const next = visibleSessions().find((item) => item.id !== sessionId);
-      activeSessionId.set(next?.id);
-    }
+    await archiveSessionCore(sessionId, archived);
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
@@ -1917,6 +1955,107 @@ export async function backgroundSubmitAndNew(): Promise<void> {
   await sendPrompt();
   if (!lastError()) {
     await createSession(targetWorkspace, targetProjectId);
+  }
+}
+
+export async function sendDirectPrompt(rawPrompt: string): Promise<boolean> {
+  const sessionId = activeSessionId();
+  const prompt = rawPrompt.trim();
+  if (!sessionId || isPtyThread(sessionId) || !prompt || connectionState() !== "online") return false;
+  const run = runFor(sessionId);
+  const currentStatus = run.status ?? snapshots()[sessionId]?.status;
+  const perm = permissionMode();
+  const mode = composerRunMode();
+  const model = composerModelOverride();
+
+  if (isWorkingStatus(currentStatus)) {
+    if (run.runId && !isBusy("steer")) {
+      setBusy("steer", true);
+      lastError.set(undefined);
+      try {
+        await client.rpc<null>("steerRun", { runId: run.runId, prompt });
+        updateRun(sessionId, { activity: "已发送补充指令" });
+        return true;
+      } catch (error) {
+        lastError.set(errorText(error));
+        return false;
+      } finally {
+        setBusy("steer", false);
+      }
+    }
+    if (isBusy("queue")) return false;
+    setBusy("queue", true);
+    lastError.set(undefined);
+    try {
+      await client.rpc<QueuedInput>("enqueueInput", {
+        input: {
+          inputId: requestId(),
+          input: {
+            sessionId,
+            prompt,
+            mode,
+            permission: perm,
+            ...(model ? { model } : {}),
+          },
+        },
+      });
+      await refreshInputQueue(sessionId);
+      return true;
+    } catch (error) {
+      lastError.set(errorText(error));
+      return false;
+    } finally {
+      setBusy("queue", false);
+    }
+  }
+
+  if (isBusy("send")) return false;
+  batch(() => {
+    setBusy("send", true);
+    lastError.set(undefined);
+    scrollToBottomTick.update((n) => n + 1);
+    updateRun(sessionId, {
+      status: "running",
+      error: undefined,
+      activity: "正在启动执行",
+      permission: perm,
+      currentTool: undefined,
+      currentToolTarget: undefined,
+      streamingText: "",
+      streamingReasoning: "",
+      streamingSettling: false,
+      streamingGenerationId: undefined,
+      streamingMessageIndex: undefined,
+      streamingBaselineMessages: snapshots()[sessionId]?.messages.length ?? 0,
+      optimisticUserMessage: {
+        text: prompt,
+        baselineMessages: snapshots()[sessionId]?.messages.length ?? 0,
+      },
+    });
+  });
+  try {
+    const handle = await client.rpc<RunHandle>("startRun", {
+      input: {
+        sessionId,
+        prompt,
+        mode,
+        permission: perm,
+        ...(model ? { model } : {}),
+      },
+    });
+    updateRun(sessionId, {
+      runId: handle.runId,
+      status: "running",
+      activity: "已受理请求",
+    });
+    return true;
+  } catch (error) {
+    const message = errorText(error);
+    updateRun(sessionId, { status: "failed", error: message, activity: undefined, optimisticUserMessage: undefined });
+    lastError.set(message);
+    return false;
+  } finally {
+    setBusy("send", false);
   }
 }
 
@@ -2671,12 +2810,20 @@ function scheduleReconnect(): void {
 export async function boot(): Promise<void> {
   if (bootStarted && connectionState() === "online") return;
   const authed = await checkAuthAndAutoPair();
-  if (!authed && authState().required && !authState().authenticated) {
+  if (!authed) {
+    if (authState().required && !authState().authenticated) {
+      return;
+    }
+    connectionState.set("offline");
+    scheduleReconnect();
     return;
   }
   if (bootStarted) return;
   bootStarted = true;
   await hydrateFleetMeta();
+  for (const dir of registeredWorkspaces()) {
+    if (dir) void fleetAllowWorkspace(dir).catch(() => {});
+  }
   connectionState.set("connecting");
   try {
     const info = await client.connect();
