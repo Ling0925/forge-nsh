@@ -757,6 +757,23 @@ async function responseError(response: Response): Promise<string> {
   return `HTTP ${response.status}`;
 }
 
+export class HttpStatusError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function isAuthFailureError(error: unknown): boolean {
+  if (error instanceof HttpStatusError && error.status === 401) return true;
+  if (error instanceof Error && /\b401\b|pairing required|authentication required/i.test(error.message)) {
+    return true;
+  }
+  return false;
+}
+
 export interface EventStreamCallbacks {
   onOpen?: () => void;
   onEvents?: (events: HostEvent[], cursor: number) => void;
@@ -779,7 +796,7 @@ export class ForgeApiClient {
       headers: { "Content-Type": "application/json" },
       body: "{}",
     });
-    if (!response.ok) throw new Error(await responseError(response));
+    if (!response.ok) throw new HttpStatusError(response.status, await responseError(response));
     const value = await response.json() as ConnectResponse;
     if (!value.clientId || !Number.isSafeInteger(value.cursor)) {
       throw new Error("Forge Core returned an invalid connection response.");
@@ -814,7 +831,7 @@ export class ForgeApiClient {
       },
       body: JSON.stringify({ id, method, ...fields }),
     });
-    if (!response.ok) throw new Error(await responseError(response));
+    if (!response.ok) throw new HttpStatusError(response.status, await responseError(response));
     const envelope = await response.json() as RpcEnvelope<T>;
     if (envelope.id !== id || envelope.method !== method) {
       throw new Error("Forge Core returned a mismatched RPC response.");
@@ -835,7 +852,7 @@ export class ForgeApiClient {
       },
       body: JSON.stringify(path ? { path } : {}),
     });
-    if (!response.ok) throw new Error(await responseError(response));
+    if (!response.ok) throw new HttpStatusError(response.status, await responseError(response));
     return await response.json() as WorkspaceDirectoryPage;
   }
 

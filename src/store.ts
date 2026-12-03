@@ -52,6 +52,7 @@ import {
   type HostState,
   type ImageAttachment,
   type InputQueueSnapshot,
+  isAuthFailureError,
   type ModelAccessResult,
   type OutboxItem,
   type PermissionPreference,
@@ -197,6 +198,114 @@ export const sessions = signal<readonly SessionSummary[]>([]);
 export const snapshots = signal<Record<string, SessionSnapshot>>({});
 export const activeSessionId = signal<string | undefined>();
 export const runStates = signal<Record<string, RunUiState>>({});
+
+// Fine-grained per-session streaming buffers: isolate high-frequency token deltas from global runStates
+// so sidebar/inbox/workspace computeds never recompute on every LLM token.
+function createStringSignal() {
+  return signal("");
+}
+type StringSignal = ReturnType<typeof createStringSignal>;
+
+const streamTextSignals = new Map<string, StringSignal>();
+const streamReasoningSignals = new Map<string, StringSignal>();
+const pendingTextDeltas = new Map<string, { text: string; reset: boolean }>();
+const pendingReasoningDeltas = new Map<string, { text: string; reset: boolean }>();
+let streamFlushTimer: ReturnType<typeof setTimeout> | undefined;
+
+function getStreamTextSignal(sessionId: string): StringSignal {
+  let sig = streamTextSignals.get(sessionId);
+  if (!sig) {
+    sig = createStringSignal();
+    streamTextSignals.set(sessionId, sig);
+  }
+  return sig;
+}
+
+function getStreamReasoningSignal(sessionId: string): StringSignal {
+  let sig = streamReasoningSignals.get(sessionId);
+  if (!sig) {
+    sig = createStringSignal();
+    streamReasoningSignals.set(sessionId, sig);
+  }
+  return sig;
+}
+
+function readStreamText(sessionId: string): string {
+  return getStreamTextSignal(sessionId)();
+}
+
+function readStreamReasoning(sessionId: string): string {
+  return getStreamReasoningSignal(sessionId)();
+}
+
+function peekStreamText(sessionId: string): string {
+  const base = streamTextSignals.get(sessionId)?.() ?? "";
+  const pending = pendingTextDeltas.get(sessionId);
+  if (!pending) return base;
+  return pending.reset ? pending.text : appendLimited(base, pending.text, 131072);
+}
+
+function peekStreamReasoning(sessionId: string): string {
+  const base = streamReasoningSignals.get(sessionId)?.() ?? "";
+  const pending = pendingReasoningDeltas.get(sessionId);
+  if (!pending) return base;
+  return pending.reset ? pending.text : appendLimited(base, pending.text, 32768);
+}
+
+function setStreamBuffersImmediate(sessionId: string, nextText?: string, nextReasoning?: string): void {
+  if (nextText !== undefined) {
+    pendingTextDeltas.delete(sessionId);
+    const sig = streamTextSignals.get(sessionId);
+    if (sig || nextText.length > 0) getStreamTextSignal(sessionId).set(nextText);
+  }
+  if (nextReasoning !== undefined) {
+    pendingReasoningDeltas.delete(sessionId);
+    const sig = streamReasoningSignals.get(sessionId);
+    if (sig || nextReasoning.length > 0) getStreamReasoningSignal(sessionId).set(nextReasoning);
+  }
+}
+
+function flushStreamBuffers(): void {
+  if (streamFlushTimer !== undefined) {
+    clearTimeout(streamFlushTimer);
+    streamFlushTimer = undefined;
+  }
+  if (pendingTextDeltas.size === 0 && pendingReasoningDeltas.size === 0) return;
+  const textEntries = Array.from(pendingTextDeltas.entries());
+  const reasoningEntries = Array.from(pendingReasoningDeltas.entries());
+  pendingTextDeltas.clear();
+  pendingReasoningDeltas.clear();
+  batch(() => {
+    for (const [sid, delta] of textEntries) {
+      const sig = getStreamTextSignal(sid);
+      sig.set(delta.reset ? delta.text : appendLimited(sig(), delta.text, 131072));
+    }
+    for (const [sid, delta] of reasoningEntries) {
+      const sig = getStreamReasoningSignal(sid);
+      sig.set(delta.reset ? delta.text : appendLimited(sig(), delta.text, 32768));
+    }
+  });
+}
+
+function scheduleStreamFlush(): void {
+  if (streamFlushTimer !== undefined) return;
+  streamFlushTimer = setTimeout(flushStreamBuffers, 24);
+}
+
+function queueStreamDelta(kind: "text" | "reasoning", sessionId: string, chunk: string, reset: boolean): void {
+  const map = kind === "text" ? pendingTextDeltas : pendingReasoningDeltas;
+  const maxLen = kind === "text" ? 131072 : 32768;
+  const prev = map.get(sessionId);
+  if (!prev || reset) {
+    map.set(sessionId, { text: chunk.slice(0, maxLen), reset });
+  } else {
+    map.set(sessionId, { text: appendLimited(prev.text, chunk, maxLen), reset: prev.reset });
+  }
+  scheduleStreamFlush();
+}
+
+const MAX_CACHED_SNAPSHOTS = 24;
+const snapshotLruOrder: string[] = [];
 export const inputQueues = signal<Record<string, InputQueueSnapshot>>({});
 export const subAgentStates = signal<Record<string, SubAgentLiveState>>({});
 export const settledMap = signal<Record<string, string>>({});
@@ -512,6 +621,17 @@ export function runFor(sessionId: string | undefined): RunUiState {
   return (sessionId ? runStates()[sessionId] : undefined) ?? EMPTY_RUN;
 }
 
+const childrenByParentId = computed<ReadonlyMap<string, readonly SessionSummary[]>>(() => {
+  const map = new Map<string, SessionSummary[]>();
+  for (const session of sessions()) {
+    if (!session.parentSessionId) continue;
+    const list = map.get(session.parentSessionId);
+    if (list) list.push(session);
+    else map.set(session.parentSessionId, [session]);
+  }
+  return map;
+});
+
 export function attentionFor(session: SessionSummary): SessionAttention {
   const run = runStates()[session.id];
   let result = computeSessionAttention({
@@ -525,9 +645,9 @@ export function attentionFor(session: SessionSummary): SessionAttention {
     snoozedUntil: snoozedMap()[session.id],
   });
 
-  // Roll up live child sub-agent urgency (awaiting approval or running) onto the parent thread.
+  // Roll up live child sub-agent urgency (awaiting approval or running) onto the parent thread in O(1).
   if (!session.parentSessionId) {
-    const children = sessions().filter((child) => child.parentSessionId === session.id);
+    const children = childrenByParentId().get(session.id) ?? [];
     for (const child of children) {
       const childRun = runStates()[child.id];
       const childStatus = childRun?.status ?? child.status;
@@ -987,7 +1107,22 @@ function updateSummary(sessionId: string, patch: Partial<SessionSummary>): void 
 }
 
 function putSnapshot(snapshot: SessionSnapshot): void {
-  snapshots.set({ ...snapshots(), [snapshot.id]: snapshot });
+  const prev = snapshots();
+  const next: Record<string, SessionSnapshot> = { ...prev, [snapshot.id]: snapshot };
+  const idx = snapshotLruOrder.indexOf(snapshot.id);
+  if (idx >= 0) snapshotLruOrder.splice(idx, 1);
+  snapshotLruOrder.push(snapshot.id);
+  const pinned = activeSessionId();
+  while (snapshotLruOrder.length > MAX_CACHED_SNAPSHOTS) {
+    const oldest = snapshotLruOrder.shift();
+    if (!oldest) break;
+    if (oldest === pinned || oldest === snapshot.id) {
+      snapshotLruOrder.push(oldest);
+      break;
+    }
+    delete next[oldest];
+  }
+  snapshots.set(next);
 }
 
 function sortSessions(list: readonly SessionSummary[]): readonly SessionSummary[] {
@@ -1057,7 +1192,10 @@ export async function refreshSession(sessionId: string): Promise<void> {
       }
     }
 
-    if (currentRun.streamingText || currentRun.streamingReasoning) {
+    const liveText = peekStreamText(sessionId);
+    const liveReasoning = peekStreamReasoning(sessionId);
+    let clearStreamBuffers = false;
+    if (liveText || liveReasoning || currentRun.streamingText || currentRun.streamingReasoning) {
       const hasCommittedGen = Boolean(
         currentRun.streamingGenerationId &&
         snapshot.messages.some(
@@ -1068,6 +1206,7 @@ export async function refreshSession(sessionId: string): Promise<void> {
       const snapshotAdvanced = baseline >= 0 && snapshot.messages.length > baseline;
       const runEnded = !isWorkingStatus(snapshot.status) && !isWorkingStatus(currentRun.status);
       if (hasCommittedGen || (currentRun.streamingSettling && (snapshotAdvanced || runEnded)) || runEnded) {
+        clearStreamBuffers = true;
         runPatch.streamingText = "";
         runPatch.streamingReasoning = "";
         runPatch.streamingSettling = false;
@@ -1079,6 +1218,9 @@ export async function refreshSession(sessionId: string): Promise<void> {
 
     batch(() => {
       putSnapshot(snapshot);
+      if (clearStreamBuffers) {
+        setStreamBuffersImmediate(sessionId, "", "");
+      }
       updateSummary(sessionId, {
         title: snapshot.title,
         status: snapshot.status,
@@ -1100,6 +1242,8 @@ export async function syncHostState(): Promise<void> {
   if (connectionState() !== "online") return;
   try {
     const state = await client.rpc<HostState>("getHostState");
+    const liveRunIds = new Set(state.runs.map((r) => r.sessionId));
+    const staleRunningIds: string[] = [];
     batch(() => {
       for (const run of state.runs) {
         updateRun(run.sessionId, {
@@ -1110,7 +1254,31 @@ export async function syncHostState(): Promise<void> {
         });
         updateSummary(run.sessionId, { status: run.status });
       }
+      // Reconcile sessions that finished while disconnected so UI never stays stuck in "running".
+      const summaryById = new Map(sessions().map((s) => [s.id, s]));
+      for (const [sid, run] of Object.entries(runStates())) {
+        if (liveRunIds.has(sid)) continue;
+        if (isWorkingStatus(run.status) || run.pendingApproval) {
+          const summaryStatus = summaryById.get(sid)?.status;
+          const nextStatus = summaryStatus && !isWorkingStatus(summaryStatus) ? summaryStatus : "idle";
+          updateRun(sid, {
+            runId: undefined,
+            status: nextStatus,
+            pendingApproval: undefined,
+            currentTool: undefined,
+            currentToolTarget: undefined,
+            toolPreviewStats: undefined,
+            activity: undefined,
+            streamingSettling: false,
+          });
+          setStreamBuffersImmediate(sid, "", "");
+          staleRunningIds.push(sid);
+        }
+      }
     });
+    for (const sid of staleRunningIds) {
+      if (sid === activeSessionId()) void refreshSession(sid);
+    }
   } catch {
     // Optional host sync; reconnect still recovers via snapshots.
   }
@@ -1897,6 +2065,7 @@ export async function sendPrompt(): Promise<void> {
     setBusy("send", true);
     lastError.set(undefined);
     scrollToBottomTick.update((n) => n + 1);
+    setStreamBuffersImmediate(sessionId, "", "");
     updateRun(sessionId, {
       status: "running",
       error: undefined,
@@ -2014,6 +2183,7 @@ export async function sendDirectPrompt(rawPrompt: string): Promise<boolean> {
     setBusy("send", true);
     lastError.set(undefined);
     scrollToBottomTick.update((n) => n + 1);
+    setStreamBuffersImmediate(sessionId, "", "");
     updateRun(sessionId, {
       status: "running",
       error: undefined,
@@ -2472,25 +2642,23 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   if (event.type === "generation_started") {
     const current = runFor(sessionId);
     const keepSettlingUntilDelta = Boolean(
-      current.streamingSettling && (current.streamingText || current.streamingReasoning),
+      current.streamingSettling && (peekStreamText(sessionId) || peekStreamReasoning(sessionId)),
     );
+    if (!keepSettlingUntilDelta) {
+      setStreamBuffersImmediate(sessionId, "", "");
+    }
     updateRun(sessionId, {
       streamingGenerationId: event.generationId,
       streamingMessageIndex: event.messageIndex,
       streamingBaselineMessages: snapshots()[sessionId]?.messages.length ?? current.streamingBaselineMessages ?? 0,
-      ...(keepSettlingUntilDelta
-        ? {}
-        : {
-            streamingText: "",
-            streamingReasoning: "",
-            streamingSettling: false,
-          }),
+      ...(keepSettlingUntilDelta ? {} : { streamingSettling: false }),
       lastEventAt: event.timestamp,
     });
     return;
   }
 
   if (event.type === "retry_reset") {
+    setStreamBuffersImmediate(sessionId, "", "");
     updateRun(sessionId, {
       streamingText: "",
       streamingReasoning: "",
@@ -2504,9 +2672,9 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   }
 
   if (event.type === "generation_finished") {
-    // Keep streamed text/reasoning visible until refreshSession atomically commits the persisted snapshot.
-    const current = runFor(sessionId);
-    const hasStreamed = Boolean(current.streamingText.trim() || current.streamingReasoning.trim());
+    flushStreamBuffers();
+    const hasStreamed = Boolean(peekStreamText(sessionId).trim() || peekStreamReasoning(sessionId).trim());
+    if (!hasStreamed) setStreamBuffersImmediate(sessionId, "", "");
     updateRun(sessionId, {
       ...(hasStreamed ? { streamingSettling: true } : { streamingText: "", streamingReasoning: "", streamingSettling: false }),
       currentTool: undefined,
@@ -2521,24 +2689,33 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   if (event.type === "text_delta" && event.text) {
     const current = runFor(sessionId);
     const isFreshStream = current.streamingSettling === true;
-    updateRun(sessionId, {
-      status: current.status === "awaiting_approval" ? current.status : "running",
-      streamingText: isFreshStream ? event.text : appendLimited(current.streamingText, event.text, 131072),
-      ...(isFreshStream ? { streamingReasoning: "", streamingSettling: false } : {}),
-      activity: undefined,
-      lastEventAt: event.timestamp,
-    });
+    queueStreamDelta("text", sessionId, event.text, isFreshStream);
+    if (isFreshStream) {
+      setStreamBuffersImmediate(sessionId, undefined, "");
+    }
+    // Avoid cloning global runStates on every token; only patch when run metadata actually transitions.
+    if (isFreshStream || (current.status !== "running" && current.status !== "awaiting_approval") || current.activity !== undefined) {
+      updateRun(sessionId, {
+        status: current.status === "awaiting_approval" ? current.status : "running",
+        ...(isFreshStream ? { streamingSettling: false } : {}),
+        activity: undefined,
+        lastEventAt: event.timestamp,
+      });
+    }
     return;
   }
 
   if (event.type === "reasoning_delta" && event.text) {
     const current = runFor(sessionId);
     const isFreshStream = current.streamingSettling === true;
-    updateRun(sessionId, {
-      streamingReasoning: isFreshStream ? event.text : appendLimited(current.streamingReasoning, event.text, 32768),
-      ...(isFreshStream ? { streamingText: "", streamingSettling: false } : {}),
-      lastEventAt: event.timestamp,
-    });
+    queueStreamDelta("reasoning", sessionId, event.text, isFreshStream);
+    if (isFreshStream) {
+      setStreamBuffersImmediate(sessionId, "", undefined);
+      updateRun(sessionId, {
+        streamingSettling: false,
+        lastEventAt: event.timestamp,
+      });
+    }
     return;
   }
 
@@ -2622,8 +2799,8 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
 
   if (event.type === "tool_started") {
     const info = event.call ? extractToolActivity(event.call) : undefined;
-    const current = runFor(sessionId);
-    const hasStreamed = Boolean(current.streamingText.trim() || current.streamingReasoning.trim());
+    flushStreamBuffers();
+    const hasStreamed = Boolean(peekStreamText(sessionId).trim() || peekStreamReasoning(sessionId).trim());
     updateRun(sessionId, {
       ...(hasStreamed ? { streamingSettling: true } : {}),
       currentTool: info?.name ?? event.call?.function.name ?? "tool",
@@ -2729,8 +2906,9 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   }
 
   if (event.type === "run_finished" && event.status && event.status !== "superseded") {
-    const current = runFor(sessionId);
-    const hasStreamed = Boolean(current.streamingText.trim() || current.streamingReasoning.trim());
+    flushStreamBuffers();
+    const hasStreamed = Boolean(peekStreamText(sessionId).trim() || peekStreamReasoning(sessionId).trim());
+    if (!hasStreamed) setStreamBuffersImmediate(sessionId, "", "");
     updateRun(sessionId, {
       status: event.status,
       ...(hasStreamed
@@ -2753,12 +2931,23 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
 }
 
 let reconnectTimer: number | undefined;
+let reconnectAttempt = 0;
 let bootStarted = false;
+
+function nextReconnectDelayMs(): number {
+  const base = Math.min(15000, 1000 * Math.pow(2, Math.min(reconnectAttempt, 4)));
+  const jitter = base * (0.85 + Math.random() * 0.3);
+  reconnectAttempt += 1;
+  return Math.round(jitter);
+}
 
 function openEventStream(cursor: number): void {
   socketState.set("connecting");
   client.openEvents(cursor, {
-    onOpen: () => socketState.set("live"),
+    onOpen: () => {
+      reconnectAttempt = 0;
+      socketState.set("live");
+    },
     onEvents: (events, nextCursor) => {
       const pending: PendingRefresh = { sessionIds: new Set(), includeList: false };
       batch(() => {
@@ -2767,8 +2956,14 @@ function openEventStream(cursor: number): void {
       });
       flushPendingRefresh(pending);
     },
-    onClose: () => {
+    onClose: (code) => {
       socketState.set("offline");
+      if (code === 4001) {
+        reconnectAttempt = 0;
+        connectionState.set("offline");
+        void checkAuthAndAutoPair();
+        return;
+      }
       scheduleReconnect();
     },
     onError: () => socketState.set("offline"),
@@ -2778,7 +2973,21 @@ function openEventStream(cursor: number): void {
 async function reconnect(): Promise<void> {
   connectionState.set("connecting");
   try {
+    // Prefer cursor-based event resume before falling back to a full reconnect + snapshot reload.
+    const currentCursor = lastCursor();
+    if (client.connectedClientId) {
+      const resumable = await client.connectionResumable(currentCursor).catch(() => false);
+      if (resumable) {
+        reconnectAttempt = 0;
+        connectionState.set("online");
+        openEventStream(currentCursor);
+        void syncHostState();
+        return;
+      }
+    }
+
     const info = await client.connect();
+    reconnectAttempt = 0;
     batch(() => {
       connectInfo.set(info);
       if (!workspace()) workspace.set(info.workspace);
@@ -2786,14 +2995,17 @@ async function reconnect(): Promise<void> {
       lastCursor.set(info.cursor);
     });
     openEventStream(info.cursor);
-    await refreshThreadMeta();
-    await refreshProjects();
-    await refreshSessions();
+    await Promise.all([refreshThreadMeta(), refreshProjects(), refreshSessions()]);
     await syncHostState();
     await refreshCoreConfig();
     void refreshSuperAgent();
   } catch (error) {
     connectionState.set("offline");
+    if (isAuthFailureError(error)) {
+      reconnectAttempt = 0;
+      void checkAuthAndAutoPair();
+      return;
+    }
     lastError.set(errorText(error));
     scheduleReconnect();
   }
@@ -2801,10 +3013,11 @@ async function reconnect(): Promise<void> {
 
 function scheduleReconnect(): void {
   if (reconnectTimer !== undefined) return;
+  const delay = nextReconnectDelayMs();
   reconnectTimer = setTimeout(() => {
     reconnectTimer = undefined;
     void reconnect();
-  }, 1800);
+  }, delay);
 }
 
 export async function boot(): Promise<void> {
@@ -2854,18 +3067,31 @@ export const activeSnapshotLoading = computed(() => {
   return snapshots()[id] === undefined;
 });
 
+let lastHistorySnap: SessionSnapshot | undefined;
+let lastHistoryExtra: readonly { timestamp: string; notice: DispatcherNoticePayload }[] | undefined;
+let lastHistoryItems: readonly TranscriptItem[] = [];
+
 export const historyItems = computed<readonly TranscriptItem[]>(() => {
   const snapshot = activeSnapshot();
   if (!snapshot) return [];
-  const extra = liveDispatcherNotices()[snapshot.id] ?? [];
-  return buildTranscriptItems(snapshot, extra);
+  const extra = liveDispatcherNotices()[snapshot.id];
+  if (snapshot === lastHistorySnap && extra === lastHistoryExtra) {
+    return lastHistoryItems;
+  }
+  const built = buildTranscriptItems(snapshot, extra ?? []);
+  lastHistorySnap = snapshot;
+  lastHistoryExtra = extra;
+  lastHistoryItems = built;
+  return built;
 });
 
 export const liveReasoningItem = computed<ReasoningTranscriptItem | undefined>(() => {
-  const run = activeRun();
-  const trimmed = run.streamingReasoning.trim();
+  const sessionId = activeSessionId();
+  if (!sessionId) return undefined;
+  const rawReasoning = readStreamReasoning(sessionId);
+  const trimmed = rawReasoning.trim();
   if (!trimmed) return undefined;
-  const sessionId = activeSessionId() ?? "live";
+  const run = activeRun();
   const genId = run.streamingGenerationId;
   const id = genId
     ? `${sessionId}:reasoning-gen:${genId}`
@@ -2892,10 +3118,12 @@ export const liveReasoningItem = computed<ReasoningTranscriptItem | undefined>((
 });
 
 export const liveAssistantItem = computed<AssistantTranscriptItem | undefined>(() => {
-  const run = activeRun();
-  const trimmed = run.streamingText.trim();
+  const sessionId = activeSessionId();
+  if (!sessionId) return undefined;
+  const rawText = readStreamText(sessionId);
+  const trimmed = rawText.trim();
   if (!trimmed) return undefined;
-  const sessionId = activeSessionId() ?? "live";
+  const run = activeRun();
   const genId = run.streamingGenerationId;
   const id = genId
     ? `${sessionId}:assistant-gen:${genId}`
@@ -2912,7 +3140,7 @@ export const liveAssistantItem = computed<AssistantTranscriptItem | undefined>((
   return {
     id,
     kind: "assistant",
-    text: run.streamingText,
+    text: rawText,
     model: run.model ?? activeSnapshot()?.model,
     live: run.streamingSettling !== true,
     settling: run.streamingSettling === true,

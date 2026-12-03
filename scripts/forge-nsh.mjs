@@ -551,26 +551,31 @@ async function main() {
   }
 
   const fleetWsClients = new Set();
-  const broadcastFleetEvent = (event) => {
+  const pendingGitPulses = new Map();
+  const sendFleetEvent = (event) => {
     const payload = JSON.stringify({ ...event, timestamp: new Date().toISOString() });
     for (const client of fleetWsClients) {
       if (client.isOpen()) client.sendText(payload);
       else fleetWsClients.delete(client);
     }
-    if (
-      event?.type === "pane_updated" &&
-      event.pane &&
-      (event.pane.state === "done" || event.pane.state === "blocked" || event.pane.exited)
-    ) {
-      const pulse = JSON.stringify({
-        type: "git_pulse",
-        threadId: event.pane.threadId,
-        workspace: event.pane.cwd || event.pane.workspace,
-        timestamp: new Date().toISOString(),
-      });
-      for (const client of fleetWsClients) {
-        if (client.isOpen()) client.sendText(pulse);
-      }
+  };
+  const broadcastFleetEvent = (event) => {
+    sendFleetEvent(event);
+    const pane = event.pane;
+    if (event.type !== "pane_updated" || !pane || (pane.state !== "done" && pane.state !== "blocked" && !pane.exited)) return;
+    const pulse = { type: "git_pulse", threadId: pane.threadId, workspace: pane.cwd || pane.workspace };
+    const key = pulse.threadId || pulse.workspace;
+    const pending = pendingGitPulses.get(key);
+    if (pending) {
+      pending.pulse = pulse;
+    } else {
+      const entry = { pulse, timer: undefined };
+      entry.timer = setTimeout(() => {
+        pendingGitPulses.delete(key);
+        sendFleetEvent(entry.pulse);
+      }, 800);
+      entry.timer.unref?.();
+      pendingGitPulses.set(key, entry);
     }
   };
 
@@ -582,7 +587,7 @@ async function main() {
   };
   const gitService = createGitService({ runDir, launchWorkspace: workspace, fleetStore, getAllowedRoots });
   const ptyManager = createPtyManager({ launchWorkspace: workspace, getAllowedRoots, onFleetEvent: broadcastFleetEvent, log });
-  const herdrBridge = createHerdrBridge({ ptyManager });
+  const [herdrBridge] = await Promise.all([createHerdrBridge({ ptyManager }), ptyManager.ready]);
   const controlSocket = createControlSocket({ runDir, ptyManager, fleetStore, herdrBridge, gitService, log });
   await controlSocket.start();
   process.env.FORGE_NSH_CONTROL_SOCKET = controlSocket.socketPath;
@@ -721,12 +726,12 @@ async function main() {
         if (!wsClient) return;
         trackUpgrade(request, socket, wsClient.close);
         fleetWsClients.add(wsClient);
+        wsClient.on("close", () => fleetWsClients.delete(wsClient));
         wsClient.sendJson({
           type: "hello",
           panes: ptyManager.listPanes(),
           presets: ptyManager.getPresets(),
         });
-        wsClient.on("close", () => fleetWsClients.delete(wsClient));
         return;
       }
       if (target.pathname === "/api/pty/ws") {
@@ -804,7 +809,9 @@ async function main() {
     closing = true;
     log("Stopping Forge NSH");
     await controlSocket.close();
-    ptyManager.disposeAll();
+    await ptyManager.disposeAll();
+    for (const { timer } of pendingGitPulses.values()) clearTimeout(timer);
+    pendingGitPulses.clear();
     for (const { close } of activeUpgrades.values()) close(1001, "Server stopping");
     fleetWsClients.clear();
     server.closeAllConnections();

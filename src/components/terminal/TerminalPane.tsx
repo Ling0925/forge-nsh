@@ -5,6 +5,7 @@ import { openPtyWebSocket, type PtyPaneSummary, ptyReadTail } from "../../pty-cl
 import {
   activePaneId,
   adjustTerminalFontSize,
+  checkAuthAndAutoPair,
   closePane,
   ptyBusy,
   ptyPanes,
@@ -107,6 +108,7 @@ export function TerminalPane(props: {
     const id = props.paneId;
     let disposed = false;
     let reconnectTimer: number | undefined;
+    let reconnectAttempt = 0;
 
     const connect = () => {
       if (disposed) return;
@@ -115,6 +117,7 @@ export function TerminalPane(props: {
 
       ws.onopen = () => {
         if (disposed || socket !== ws) return;
+        reconnectAttempt = 0;
         connected.set(true);
         ws.send(JSON.stringify({ type: "resize", cols: lastCols, rows: lastRows }));
       };
@@ -139,11 +142,18 @@ export function TerminalPane(props: {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (socket === ws) socket = undefined;
         connected.set(false);
+        if (event.code === 4001) {
+          void checkAuthAndAutoPair();
+          return;
+        }
         if (!disposed && ptyPanes().some((p) => p.id === id)) {
-          reconnectTimer = setTimeout(connect, 1600);
+          const base = Math.min(15000, 1000 * Math.pow(2, Math.min(reconnectAttempt, 4)));
+          const delay = Math.round(base * (0.85 + Math.random() * 0.3));
+          reconnectAttempt += 1;
+          reconnectTimer = setTimeout(connect, delay);
         }
       };
     };

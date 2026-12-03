@@ -1,14 +1,9 @@
-import { execFile, spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { findBinary } from "./find-binary.mjs";
 import { assertSafeArgv } from "./manager.mjs";
 
 const execFileAsync = promisify(execFile);
-
-function findBinary(name) {
-  const res = spawnSync("which", [name], { encoding: "utf8" });
-  if (res.status !== 0) return undefined;
-  return res.stdout.trim().split("\n")[0]?.trim() || undefined;
-}
 
 async function runHc(hcBin, args, timeoutMs = 15000) {
   try {
@@ -74,8 +69,8 @@ function normalizeMachines(raw) {
  * Automatically detects `hc` on the host, exposing local + SSH remote machines
  * and allowing interactive attachment via PTY (`hc attach <id>`).
  */
-export function createHerdrBridge({ ptyManager }) {
-  const hcBin = findBinary("hc");
+export async function createHerdrBridge({ ptyManager }) {
+  const hcBin = await findBinary("hc");
 
   async function status() {
     if (!hcBin) {
@@ -142,6 +137,7 @@ export function createHerdrBridge({ ptyManager }) {
       workspace,
       cwd,
       argv: [hcBin, "attach", id],
+      hasInitialCommand: false,
       title: `hc:${id}`,
     });
   }

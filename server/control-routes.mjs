@@ -222,7 +222,7 @@ export function createControlPlaneHandler({
           return true;
         }
         if (pathname === "/api/pty/panes/restart") {
-          const pane = ptyManager.restartPane(body.paneId);
+          const pane = await ptyManager.restartPane(body.paneId);
           if (!pane) return sendJson(response, 404, { error: "Pane not found" }), true;
           sendJson(response, 200, { pane });
           return true;

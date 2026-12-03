@@ -81,7 +81,7 @@ export function createControlSocket({ runDir, ptyManager, fleetStore, herdrBridg
       case "panes.wait":
         return await waitForPane(params);
       case "panes.restart": {
-        const pane = ptyManager.restartPane(params.paneId);
+        const pane = await ptyManager.restartPane(params.paneId);
         if (!pane) throw new Error(`Pane not found: ${params.paneId}`);
         return { pane };
       }

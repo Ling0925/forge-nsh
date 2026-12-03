@@ -235,7 +235,7 @@ export function ChangesTab() {
             class="size-6 min-h-6 shrink-0"
             busy={gitLoading() || checkpointsLoading()}
             onPress={() => {
-              void refreshGitForActive();
+              void refreshGitForActive({ forceNetwork: true });
               void refreshCheckpoints();
             }}
             accessibilityLabel="Refresh diff"

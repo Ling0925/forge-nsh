@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { StringDecoder } from "node:string_decoder";
 import { createAllowedRoots, isInside } from "../fleet-store.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -10,6 +11,8 @@ const execFileAsync = promisify(execFile);
 const MAX_DIFF_BYTES = 1024 * 1024 * 2;
 const MAX_UNTRACKED_FILE_BYTES = 64 * 1024;
 const MAX_UNTRACKED_FILES = 30;
+const FILE_SEARCH_TTL_MS = 5000;
+const MAX_FILE_SEARCH_ROOTS = 32;
 
 function slugify(value) {
   const cleaned = String(value ?? "")
@@ -49,12 +52,13 @@ async function runExec(binary, args, cwd, timeoutMs = 30000) {
       stdout: typeof err.stdout === "string" ? err.stdout : "",
       stderr: typeof err.stderr === "string" ? err.stderr : (err.message ?? String(error)),
       exitCode: typeof err.code === "number" ? err.code : 1,
+      outputLimit: err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
     };
   }
 }
 
 async function runGit(args, cwd, timeoutMs = 20000) {
-  return runExec("git", args, cwd, timeoutMs);
+  return runExec("git", ["-c", "core.quotepath=false", ...args], cwd, timeoutMs);
 }
 
 function forbidden(message) {
@@ -85,7 +89,7 @@ async function requireConfiguredRemote(remote, repoRoot) {
 }
 
 function resolveFileCandidate(rootDir, inputPath) {
-  const raw = typeof inputPath === "string" ? inputPath.trim() : "";
+  const raw = typeof inputPath === "string" ? inputPath : "";
   if (!raw || raw.includes("\0")) throw new Error("File path is required");
   const candidate = resolve(rootDir, raw);
   if (candidate === rootDir || !isInside(candidate, rootDir)) {
@@ -138,24 +142,84 @@ function parseBranchHeader(line) {
   };
 }
 
+function unquoteGitPath(path) {
+  if (!path.startsWith('"') || !path.endsWith('"')) return path;
+  const escaped = { a: "\x07", b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r", '"': '"', "\\": "\\" };
+  const parts = path.slice(1, -1).match(/\\(?:[0-7]{3}|.)|[^\\]+/g) ?? [];
+  return Buffer.concat(parts.map((part) => {
+    if (part[0] !== "\\") return Buffer.from(part);
+    return part.length === 4 ? Buffer.from([parseInt(part.slice(1), 8)]) : Buffer.from(escaped[part[1]] ?? part[1]);
+  })).toString("utf8");
+}
+
 function splitPatchByFile(combinedPatch) {
   const byPath = new Map();
-  if (!combinedPatch.trim()) return byPath;
   const sections = combinedPatch.split(/(?=^diff --git )/m).filter((part) => part.trim().length > 0);
   for (const section of sections) {
-    const header = section.split("\n", 1)[0] ?? "";
-    const match = header.match(/^diff --git a\/(.+?) b\/(.+)$/);
-    if (!match) continue;
-    const filePath = match[2];
+    const lines = section.split("\n");
+    let oldPath;
+    let newPath;
     let added = 0;
     let removed = 0;
-    const lines = section.split("\n");
-    for (const line of lines) {
-      if (line.startsWith("+++") || line.startsWith("---")) continue;
-      if (line.startsWith("+")) added += 1;
-      else if (line.startsWith("-")) removed += 1;
+    let inHunk = false;
+    let kind = "modified";
+    for (const line of lines.slice(1)) {
+      if (line.startsWith("@@")) inHunk = true;
+      if (inHunk) {
+        if (line.startsWith("+")) added += 1;
+        else if (line.startsWith("-")) removed += 1;
+      } else if (line.startsWith("+++ b/") || line.startsWith('+++ "b/')) {
+        newPath = unquoteGitPath(line.slice(4).replace(/\t$/, "")).slice(2);
+      } else if (line.startsWith("--- a/") || line.startsWith('--- "a/')) {
+        oldPath = unquoteGitPath(line.slice(4).replace(/\t$/, "")).slice(2);
+      } else if (line.startsWith("rename to ") || line.startsWith("copy to ")) {
+        newPath = unquoteGitPath(line.slice(line.indexOf(" to ") + 4));
+      } else if (line.startsWith("new file mode ")) {
+        kind = "created";
+      } else if (line.startsWith("deleted file mode ")) {
+        kind = "deleted";
+      }
     }
-    byPath.set(filePath, { patch: section, added, removed });
+
+    // Binary or mode-only changes may have no +++/--- lines. A rename has its
+    // own path metadata; otherwise find the header split with identical paths.
+    let filePath = newPath ?? oldPath;
+    if (!filePath) {
+      const header = lines[0].slice("diff --git ".length);
+      for (const candidate of header.matchAll(/ (?="?b\/)/g)) {
+        const from = unquoteGitPath(header.slice(0, candidate.index));
+        const to = unquoteGitPath(header.slice(candidate.index + 1));
+        if (from.slice(2) === to.slice(2)) {
+          filePath = to.slice(2);
+          break;
+        }
+      }
+    }
+    if (filePath) byPath.set(filePath, { patch: section, added, removed, kind });
+  }
+  return byPath;
+}
+
+function parseNumstat(output) {
+  const entries = output.split("\0");
+  const files = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const match = entries[i].match(/^(\d+|-)\t(\d+|-)\t([\s\S]*)$/);
+    if (!match) continue;
+    // With -z, rename/copy writes: counts TAB NUL oldPath NUL newPath NUL.
+    const path = match[3] || entries[i += 2];
+    if (path) files.push({ path, added: Number(match[1]) || 0, removed: Number(match[2]) || 0 });
+  }
+  return files;
+}
+
+function parseNameStatus(output) {
+  const entries = output.split("\0");
+  const byPath = new Map();
+  for (let i = 0; i + 1 < entries.length; i += 1) {
+    const code = entries[i][0];
+    const path = entries[i += code === "R" || code === "C" ? 2 : 1];
+    if (path) byPath.set(path, code);
   }
   return byPath;
 }
@@ -202,6 +266,31 @@ export function createGitService({
 }) {
   const worktreesRoot = join(runDir, "worktrees");
   const scratchRoot = join(runDir, "scratch");
+  const fileSearchCache = new Map();
+  const summaryQueue = [];
+  let summaryProcesses = 0;
+
+  async function runSummaryGit(...args) {
+    if (summaryProcesses >= 4) {
+      // A finishing process hands its slot directly to the oldest waiter.
+      await new Promise((done) => summaryQueue.push(done));
+    } else {
+      summaryProcesses += 1;
+    }
+    try {
+      return await runGit(...args);
+    } finally {
+      const next = summaryQueue.shift();
+      if (next) next();
+      else summaryProcesses -= 1;
+    }
+  }
+
+  function invalidateFileSearch(path) {
+    for (const root of fileSearchCache.keys()) {
+      if (isInside(path, root) || isInside(root, path)) fileSearchCache.delete(root);
+    }
+  }
 
   async function resolveSafeDirectory(inputPath) {
     const raw = typeof inputPath === "string" && inputPath.trim() ? inputPath.trim() : launchWorkspace;
@@ -222,8 +311,8 @@ export function createGitService({
     }
   }
 
-  async function detectRepoRoot(dirPath, { fileSearch = false } = {}) {
-    const res = await runGit(["rev-parse", "--show-toplevel"], dirPath);
+  async function detectRepoRoot(dirPath, { fileSearch = false, git = runGit } = {}) {
+    const res = await git(["rev-parse", "--show-toplevel"], dirPath);
     if (!res.ok) return undefined;
     const root = await realpath(res.stdout.replace(/\r?\n$/, ""));
     // Git can discover and operate on a parent checkout even when its cwd is allowed.
@@ -363,9 +452,9 @@ export function createGitService({
     return { path: dir };
   }
 
-  async function status(inputPath) {
+  async function status(inputPath, git = runGit) {
     const dir = await resolveSafeDirectory(inputPath);
-    const repoRoot = await detectRepoRoot(dir);
+    const repoRoot = await detectRepoRoot(dir, { git });
     if (!repoRoot) {
       return {
         path: dir,
@@ -382,22 +471,23 @@ export function createGitService({
     }
 
     const [statusRes, headRes] = await Promise.all([
-      runGit(["status", "--porcelain=v1", "-b"], dir),
-      runGit(["rev-parse", "HEAD"], dir),
+      git(["status", "--porcelain=v1", "-b", "-z"], dir),
+      git(["rev-parse", "HEAD"], dir),
     ]);
     if (!statusRes.ok) throw new Error(statusRes.stderr.trim() || "git status failed");
 
-    const lines = statusRes.stdout.split("\n").filter((line) => line.length > 0);
+    const lines = statusRes.stdout.split("\0");
     const header = lines[0]?.startsWith("##") ? parseBranchHeader(lines[0]) : { branch: "HEAD", upstream: undefined, ahead: 0, behind: 0 };
     const staged = [];
     const unstaged = [];
     const untracked = [];
 
-    for (const line of lines.slice(lines[0]?.startsWith("##") ? 1 : 0)) {
+    for (let i = lines[0]?.startsWith("##") ? 1 : 0; i < lines.length; i += 1) {
+      const line = lines[i];
       const x = line[0] ?? " ";
       const y = line[1] ?? " ";
-      const rawPath = line.slice(3).trim();
-      const filePath = rawPath.includes(" -> ") ? rawPath.split(" -> ").pop().trim() : rawPath;
+      const filePath = line.slice(3);
+      if (x === "R" || x === "C" || y === "R" || y === "C") i += 1; // Skip the source path.
       if (!filePath) continue;
       if (x === "?" && y === "?") {
         untracked.push(filePath);
@@ -435,47 +525,39 @@ export function createGitService({
     }
 
     const statusInfo = await status(dir);
-    let diffArgs;
-    if (mode === "staged") {
-      diffArgs = ["diff", "--cached", "--no-color", "--unified=3"];
-    } else if (mode === "branch" && baseRef !== undefined) {
-      diffArgs = ["diff", "--no-color", "--unified=3", baseRef];
+    const revisionArgs = mode === "staged"
+      ? ["--cached"]
+      : mode === "branch" && baseRef !== undefined
+        ? [baseRef]
+        : statusInfo.head ? ["HEAD"] : [];
+    const patchResult = await runGit([
+      "diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", ...revisionArgs, "--",
+    ], repoRoot);
+    const truncated = Boolean(patchResult.outputLimit);
+    let files;
+    if (truncated) {
+      const [numstat, nameStatus] = await Promise.all([
+        runGit(["diff", "--numstat", "-z", ...revisionArgs, "--"], repoRoot),
+        runGit(["diff", "--name-status", "-z", ...revisionArgs, "--"], repoRoot),
+      ]);
+      if (!numstat.ok || !nameStatus.ok) {
+        throw new Error(numstat.stderr.trim() || nameStatus.stderr.trim() || "Git diff file list exceeds the output limit");
+      }
+      const kinds = parseNameStatus(nameStatus.stdout);
+      files = parseNumstat(numstat.stdout).map((file) => ({
+        ...file,
+        kind: kinds.get(file.path) === "A" ? "created" : kinds.get(file.path) === "D" ? "deleted" : "modified",
+        truncated: true,
+        patch: "差异超过 2 MiB，已省略补丁内容。",
+      }));
     } else {
-      // Compare working tree + index against HEAD when HEAD exists, else working tree diff.
-      diffArgs = statusInfo.head
-        ? ["diff", "HEAD", "--no-color", "--unified=3"]
-        : ["diff", "--no-color", "--unified=3"];
-    }
-
-    const diffRes = await runGit([...diffArgs, "--"], repoRoot);
-    const patchMap = splitPatchByFile(diffRes.ok ? diffRes.stdout : "");
-
-    const files = [];
-    const seen = new Set();
-
-    const kindFromCode = (code) => {
-      if (code === "A" || code === "?") return "created";
-      if (code === "D") return "deleted";
-      return "modified";
-    };
-
-    for (const [filePath, info] of patchMap.entries()) {
-      seen.add(filePath);
-      const st = statusInfo.staged.find((s) => s.path === filePath)?.status
-        ?? statusInfo.unstaged.find((s) => s.path === filePath)?.status
-        ?? "M";
-      files.push({
-        path: filePath,
-        kind: kindFromCode(st),
-        added: info.added,
-        removed: info.removed,
-        patch: info.patch,
-      });
+      if (!patchResult.ok) throw new Error(patchResult.stderr.trim() || "git diff failed");
+      files = Array.from(splitPatchByFile(patchResult.stdout), ([path, info]) => ({ path, ...info }));
     }
 
     if (mode !== "staged") {
       for (const untrackedPath of statusInfo.untracked.slice(0, MAX_UNTRACKED_FILES)) {
-        if (seen.has(untrackedPath)) continue;
+        if (files.some((file) => file.path === untrackedPath)) continue;
         const synth = await syntheticPatchForUntracked(repoRoot, untrackedPath);
         if (!synth) continue;
         files.push({
@@ -498,6 +580,7 @@ export function createGitService({
     return {
       isGitRepo: true,
       branch: statusInfo.branch,
+      ...(truncated ? { truncated } : {}),
       files,
       totalAdded,
       totalRemoved,
@@ -520,6 +603,7 @@ export function createGitService({
 
     const res = await runGit(["checkout", branch, "--"], dir);
     if (!res.ok) throw new Error(res.stderr.trim() || `git checkout failed (${res.exitCode})`);
+    invalidateFileSearch(repoRoot);
     return await status(dir);
   }
 
@@ -539,6 +623,7 @@ export function createGitService({
     }
 
     const commitRes = await runGit(["commit", "-m", trimmed], repoRoot);
+    invalidateFileSearch(repoRoot);
     if (!commitRes.ok) {
       throw new Error((commitRes.stderr || commitRes.stdout).trim() || "git commit failed");
     }
@@ -602,7 +687,7 @@ export function createGitService({
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
-    if (typeof filePath !== "string" || isAbsolute(filePath.trim())) {
+    if (typeof filePath !== "string" || isAbsolute(filePath)) {
       throw new Error("Invalid relative file path");
     }
     const candidate = resolveFileCandidate(repoRoot, filePath);
@@ -611,6 +696,7 @@ export function createGitService({
     const statusInfo = await status(repoRoot);
     const target = await resolveFileParent(candidate, repoRoot);
     assertOutsideGitMetadata(target, repoRoot);
+    invalidateFileSearch(repoRoot);
     if (statusInfo.untracked.includes(rel) || statusInfo.untracked.includes(`${rel}/`)) {
       const info = await lstat(target).catch((error) => {
         if (error.code !== "ENOENT") throw error;
@@ -625,6 +711,7 @@ export function createGitService({
         throw new Error((checkoutRes.stderr || checkoutRes.stdout).trim() || "git checkout failed");
       }
     }
+    invalidateFileSearch(repoRoot);
     return await status(repoRoot);
   }
 
@@ -670,16 +757,28 @@ export function createGitService({
     const info = await stat(realTarget);
     if (!info.isFile()) throw new Error("Not a regular file");
     const maxBytes = 256 * 1024;
-    const buf = await readFile(realTarget);
-    const slice = buf.length > maxBytes ? buf.subarray(0, maxBytes) : buf;
-    const binary = slice.includes(0);
-    return {
-      path: relative(rootDir, realTarget) || realTarget,
-      content: binary ? "" : slice.toString("utf8"),
-      binary,
-      truncated: buf.length > maxBytes,
-      sizeBytes: info.size,
-    };
+    const file = await open(realTarget, "r");
+    try {
+      const buf = Buffer.allocUnsafe(maxBytes + 1);
+      let size = 0;
+      while (size < buf.length) {
+        const { bytesRead } = await file.read(buf, size, buf.length - size, size);
+        if (!bytesRead) break;
+        size += bytesRead;
+      }
+      const slice = buf.subarray(0, Math.min(size, maxBytes));
+      const binary = slice.includes(0);
+      const truncated = size > maxBytes;
+      return {
+        path: relative(rootDir, realTarget) || realTarget,
+        content: binary ? "" : truncated ? new StringDecoder("utf8").write(slice) : slice.toString("utf8"),
+        binary,
+        truncated,
+        sizeBytes: info.size,
+      };
+    } finally {
+      await file.close();
+    }
   }
 
   async function log({ path: inputPath, limit = 15 }) {
@@ -715,15 +814,14 @@ export function createGitService({
     return { hash: cleanHash, patch: res.stdout };
   }
 
-  async function searchFiles({ rootPath, query = "", limit = 60 }) {
-    const rootDir = await resolveSafeDirectory(rootPath);
+  async function loadSearchFiles(rootDir) {
     const repoRoot = await detectRepoRoot(rootDir, { fileSearch: true });
     let allFiles = [];
 
     if (repoRoot) {
-      const res = await runGit(["ls-files", "--cached", "--others", "--exclude-standard"], rootDir, 10000);
+      const res = await runGit(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], rootDir, 10000);
       if (res.ok) {
-        allFiles = res.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+        allFiles = res.stdout.split("\0").filter(Boolean);
       }
     }
     if (allFiles.length === 0) {
@@ -745,6 +843,30 @@ export function createGitService({
       await walk(rootDir);
     }
 
+    return allFiles;
+  }
+
+  async function searchFiles({ rootPath, query = "", limit = 60 }) {
+    const rootDir = await resolveSafeDirectory(rootPath);
+    const now = Date.now();
+    let cached = fileSearchCache.get(rootDir);
+    if (!cached || cached.expiresAt <= now) {
+      fileSearchCache.delete(rootDir);
+      if (fileSearchCache.size >= MAX_FILE_SEARCH_ROOTS) {
+        fileSearchCache.delete(fileSearchCache.keys().next().value);
+      }
+      const entry = { expiresAt: Infinity, files: undefined };
+      entry.files = loadSearchFiles(rootDir).then((files) => {
+        entry.expiresAt = Date.now() + FILE_SEARCH_TTL_MS;
+        return files;
+      }, (error) => {
+        if (fileSearchCache.get(rootDir) === entry) fileSearchCache.delete(rootDir);
+        throw error;
+      });
+      fileSearchCache.set(rootDir, entry);
+      cached = entry;
+    }
+    const allFiles = await cached.files;
     const q = String(query ?? "").trim().toLowerCase();
     const maxItems = Math.max(1, Math.min(200, Number(limit) || 60));
     if (!q) {
@@ -805,6 +927,8 @@ export function createGitService({
     await writeFile(tmp, text, { encoding: "utf8", flag: "wx" });
     try {
       await rename(tmp, target);
+      invalidateFileSearch(target);
+      if (target !== candidate) invalidateFileSearch(candidate);
     } finally {
       await rm(tmp, { force: true }).catch(() => {});
     }
@@ -880,6 +1004,7 @@ export function createGitService({
     }
     const res = await runGit(["checkout", "-b", branch, ...(baseRef === undefined ? [] : [baseRef]), "--"], dir);
     if (!res.ok) throw new Error((res.stderr || res.stdout).trim() || "git checkout -b failed");
+    invalidateFileSearch(repoRoot);
     return await status(dir);
   }
 
@@ -893,6 +1018,7 @@ export function createGitService({
     if (targetRemote !== undefined) await requireConfiguredRemote(targetRemote, repoRoot);
     const res = await runGit(["pull", "--ff-only", "--", ...[targetRemote, branch].filter((value) => value !== undefined)], repoRoot, 60000);
     if (!res.ok) throw new Error((res.stderr || res.stdout).trim() || "git pull failed");
+    invalidateFileSearch(repoRoot);
     return {
       output: (res.stdout || res.stderr).trim() || "Already up to date.",
       status: await status(repoRoot),
@@ -968,19 +1094,15 @@ export function createGitService({
     const summaries = {};
     await Promise.all(unique.map(async (p) => {
       try {
-        const st = await status(p);
+        const st = await status(p, runSummaryGit);
         if (!st.isGitRepo) return;
         let added = 0;
         let removed = 0;
-        const numstat = await runGit(["diff", "--numstat", "HEAD"], st.repoRoot, 6000);
+        const numstat = await runSummaryGit(["diff", "--numstat", "-z", "HEAD"], st.repoRoot, 6000);
         if (numstat.ok) {
-          for (const line of numstat.stdout.split("\n")) {
-            const parts = line.split("\t");
-            if (parts.length < 3) continue;
-            const a = Number(parts[0]);
-            const r = Number(parts[1]);
-            if (Number.isFinite(a)) added += a;
-            if (Number.isFinite(r)) removed += r;
+          for (const file of parseNumstat(numstat.stdout)) {
+            added += file.added;
+            removed += file.removed;
           }
         }
         summaries[p] = {

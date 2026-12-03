@@ -1,15 +1,20 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { createAllowedRoots, isInside } from "../fleet-store.mjs";
+import { findBinary } from "./find-binary.mjs";
 import { createPaneDetector } from "./detector.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BRIDGE_SCRIPT = join(__dirname, "pty_bridge.py");
 const RING_BUFFER_MAX_BYTES = 256 * 1024;
+const MAX_PANES = 32;
+const EXITED_PANE_TTL_MS = 30 * 60 * 1000;
+const BRIDGE_STOP_TIMEOUT_MS = 2000; // Give Python's PTY process-group cleanup 1.5 s first.
+const BRIDGE_INPUT_HIGH_WATER = 8 * 1024 * 1024;
 
 export function assertSafeArgv(argv) {
   if (!Array.isArray(argv) || argv.length === 0 ||
@@ -18,15 +23,8 @@ export function assertSafeArgv(argv) {
   }
 }
 
-function which(binary) {
-  const res = spawnSync("which", [binary], { encoding: "utf8" });
-  if (res.status !== 0) return undefined;
-  const line = res.stdout.trim().split("\n")[0]?.trim();
-  return line || undefined;
-}
-
-export function detectPtyPresets() {
-  const defaultShell = process.env.SHELL || which("zsh") || which("bash") || "/bin/bash";
+export async function detectPtyPresets() {
+  const defaultShell = process.env.SHELL || await findBinary("zsh") || await findBinary("bash") || "/bin/bash";
   const presets = [
     {
       id: "shell",
@@ -45,8 +43,9 @@ export function detectPtyPresets() {
     { id: "forge", label: "Forge CLI", bin: "forge", argv: ["forge"] },
   ];
 
-  for (const item of candidates) {
-    const resolved = which(item.bin);
+  const binaries = await Promise.all(candidates.map(({ bin }) => findBinary(bin)));
+  for (const [index, item] of candidates.entries()) {
+    const resolved = binaries[index];
     if (resolved) {
       presets.push({
         id: item.id,
@@ -71,8 +70,11 @@ export function createPtyManager({
   launchWorkspace, runDir, fleetStore, onFleetEvent, log,
   getAllowedRoots = createAllowedRoots({ launchWorkspace, runDir, fleetStore }),
 }) {
-  const presets = detectPtyPresets();
+  let presets;
+  const ready = detectPtyPresets().then((result) => { presets = result; });
   const panes = new Map();
+  const bridges = new Set();
+  let disposed = false;
 
   function summarizePane(pane) {
     return {
@@ -120,6 +122,7 @@ export function createPtyManager({
   const sweepTimer = setInterval(() => {
     for (const pane of panes.values()) {
       if (!pane.exited) reevaluatePane(pane);
+      else if (pane.clients.size === 0 && Date.now() - pane.exitedAt >= EXITED_PANE_TTL_MS) killPane(pane.id);
     }
   }, 600);
   sweepTimer.unref?.();
@@ -144,12 +147,30 @@ export function createPtyManager({
   }
 
   function appendRingBuffer(pane, buf) {
-    pane.chunks.push(buf);
-    pane.ringBytes += buf.length;
-    while (pane.ringBytes > RING_BUFFER_MAX_BYTES && pane.chunks.length > 1) {
-      const dropped = pane.chunks.shift();
-      pane.ringBytes -= dropped.length;
+    const capacity = RING_BUFFER_MAX_BYTES;
+    pane.ring ??= Buffer.allocUnsafe(capacity);
+    const kept = buf.subarray(Math.max(0, buf.length - capacity));
+    const first = Math.min(kept.length, capacity - pane.ringEnd);
+    kept.copy(pane.ring, pane.ringEnd, 0, first);
+    kept.copy(pane.ring, 0, first);
+    pane.ringEnd = (pane.ringEnd + kept.length) % capacity;
+    pane.ringBytes = Math.min(capacity, pane.ringBytes + kept.length);
+  }
+
+  function readRingBuffer(pane) {
+    if (!pane.ringBytes) return "";
+    const capacity = RING_BUFFER_MAX_BYTES;
+    let length = pane.ringBytes;
+    let start = (pane.ringEnd + capacity - length) % capacity;
+    // A full ring may start in the middle of a multibyte code point.
+    while (length > 0 && (pane.ring[start] & 0xc0) === 0x80) {
+      start = (start + 1) % capacity;
+      length -= 1;
     }
+    const end = start + length;
+    if (end <= capacity) return pane.ring.toString("utf8", start, end);
+    const decoder = new StringDecoder("utf8");
+    return decoder.write(pane.ring.subarray(start)) + decoder.end(pane.ring.subarray(0, end - capacity));
   }
 
   async function spawnPane({
@@ -160,10 +181,18 @@ export function createPtyManager({
     command,
     argv: requestedArgv,
     title,
+    hasInitialCommand,
     cols = 120,
     rows = 34,
   } = {}) {
     const safeCwd = await resolveSafeCwd(cwd || workspace);
+    await ready;
+    if (disposed) throw Object.assign(new Error("PTY manager is stopping"), { statusCode: 503 });
+    // Removed panes with live bridges still occupy a slot until the processes stop.
+    const stopping = Array.from(bridges).filter(({ pane }) => !panes.has(pane.id)).length;
+    if (panes.size + stopping >= MAX_PANES) {
+      throw Object.assign(new Error(`PTY pane limit reached (${MAX_PANES}); close an existing pane`), { statusCode: 429 });
+    }
     const matchedPreset = presets.find((p) => p.id === preset) ?? presets[0];
 
     let argv;
@@ -189,7 +218,8 @@ export function createPtyManager({
 
     const id = randomUUID();
     const now = new Date().toISOString();
-    const detector = createPaneDetector({ isAgentPreset: isAgent });
+    const initialCommand = hasInitialCommand === true || (hasInitialCommand === undefined && selectedPreset === "custom");
+    const detector = createPaneDetector({ isAgentPreset: isAgent, hasInitialCommand: initialCommand });
     const pane = {
       id,
       threadId: typeof threadId === "string" && threadId.trim() ? threadId.trim() : undefined,
@@ -200,48 +230,87 @@ export function createPtyManager({
       commandLabel,
       argv,
       isAgent,
-      cols: Math.max(20, Math.min(400, Number(cols) || 120)),
-      rows: Math.max(8, Math.min(160, Number(rows) || 34)),
+      hasInitialCommand: initialCommand,
+      cols: Math.max(20, Math.min(400, Math.round(Number(cols) || 120))),
+      rows: Math.max(8, Math.min(160, Math.round(Number(rows) || 34))),
       createdAt: now,
       updatedAt: now,
       exited: false,
       exitCode: null,
-      attention: { state: isAgent ? "working" : "idle", reason: isAgent ? "Starting" : "Shell", fgComm: "" },
+      attention: detector.evaluate(),
       detector,
-      chunks: [],
+      ring: null,
+      ringEnd: 0,
       ringBytes: 0,
       clients: new Set(),
       clientSizes: new Map(),
-      child: null,
+      bridge: null,
+      restarting: false,
+      sizeOwner: null,
     };
 
     panes.set(id, pane);
-    attachBridgeProcess(pane);
-
+    try {
+      await attachBridgeProcess(pane);
+    } catch (error) {
+      panes.delete(id);
+      throw error;
+    }
     const summary = summarizePane(pane);
     onFleetEvent?.({ type: "pane_created", pane: summary });
     return summary;
   }
 
-  function attachBridgeProcess(pane) {
-    const bridgeConfig = JSON.stringify({
-      argv: pane.argv,
-      cwd: pane.cwd,
-      cols: pane.cols,
-      rows: pane.rows,
-    });
+  function finishPane(pane, code, error) {
+    if (pane.exited) return;
+    pane.exited = true;
+    pane.exitedAt = Date.now();
+    pane.exitCode = code;
+    pane.detector.onExit({ code });
+    pane.attention = error
+      ? { state: "blocked", reason: error.message, fgComm: "" }
+      : pane.detector.evaluate();
+    pane.updatedAt = new Date().toISOString();
+    const summary = summarizePane(pane);
+    for (const client of pane.clients) client.sendJson({ type: "exit", code, pane: summary });
+    onFleetEvent?.({ type: "pane_updated", pane: summary });
+  }
 
+  function attachBridgeProcess(pane) {
+    const bridgeConfig = JSON.stringify({ argv: pane.argv, cwd: pane.cwd, cols: pane.cols, rows: pane.rows });
     const child = spawn("python3", ["-u", BRIDGE_SCRIPT, bridgeConfig], {
       cwd: pane.cwd,
       env: process.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
-    pane.child = child;
+    const bridge = { child, pane, pid: null, foreground: null, stopping: false };
+    pane.bridge = bridge;
+    bridges.add(bridge);
+    const current = () => panes.get(pane.id) === pane && pane.bridge === bridge && !bridge.stopping;
+    bridge.closed = new Promise((done) => child.once("close", (code) => {
+      clearTimeout(bridge.timer);
+      bridges.delete(bridge);
+      if (current()) {
+        publishOutput(decoder.end());
+        if (bridge.started) finishPane(pane, code);
+      }
+      done();
+    }));
+
+    const decoder = new StringDecoder("utf8");
+    function publishOutput(text) {
+      if (!text) return;
+      // Replay and live output both consist of complete decoded UTF-8 characters.
+      appendRingBuffer(pane, Buffer.from(text, "utf8"));
+      pane.detector.onOutput(text);
+      for (const client of pane.clients) client.sendJson({ type: "data", data: text });
+      reevaluatePane(pane);
+    }
 
     let lineBuf = "";
+    child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
-      if (pane.child !== child) return;
-      lineBuf += chunk.toString("utf8");
+      lineBuf += chunk;
       const lines = lineBuf.split("\n");
       lineBuf = lines.pop() ?? "";
       for (const line of lines) {
@@ -252,102 +321,130 @@ export function createPtyManager({
         } catch {
           continue;
         }
+        if (msg.t === "ready") bridge.pid = msg.pid;
+        if (msg.t === "fg") bridge.foreground = msg.pgrp;
+        if (msg.t === "x") bridge.pid = bridge.foreground = null;
+        if (!current()) continue;
         if (msg.t === "o" && typeof msg.d === "string") {
-          const rawBuf = Buffer.from(msg.d, "base64");
-          const utf8 = rawBuf.toString("utf8");
-          appendRingBuffer(pane, rawBuf);
-          pane.detector.onOutput(utf8);
-          for (const client of pane.clients) {
-            client.sendJson({ type: "data", data: utf8 });
-          }
-          reevaluatePane(pane);
+          publishOutput(decoder.write(Buffer.from(msg.d, "base64")));
         } else if (msg.t === "fg") {
           pane.detector.onForeground({ comm: msg.comm, shell: msg.shell });
           reevaluatePane(pane);
         } else if (msg.t === "x") {
-          pane.exited = true;
-          pane.exitCode = typeof msg.code === "number" ? msg.code : null;
-          pane.detector.onExit({ code: pane.exitCode });
-          pane.attention = pane.detector.evaluate();
-          pane.updatedAt = new Date().toISOString();
-          for (const client of pane.clients) {
-            client.sendJson({ type: "exit", code: pane.exitCode, pane: summarizePane(pane) });
-          }
-          onFleetEvent?.({ type: "pane_updated", pane: summarizePane(pane) });
+          publishOutput(decoder.end());
+          finishPane(pane, typeof msg.code === "number" ? msg.code : null);
         }
       }
     });
 
+    child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
-      const text = chunk.toString("utf8").trim();
+      const text = chunk.trim();
       if (text) log?.(`pty[${pane.id.slice(0, 8)}] stderr: ${text}`);
     });
-
-    child.on("exit", (code) => {
-      if (pane.child !== child) return;
-      if (!pane.exited) {
-        pane.exited = true;
-        pane.exitCode = code;
-        pane.detector.onExit({ code });
-        pane.attention = pane.detector.evaluate();
-        pane.updatedAt = new Date().toISOString();
-        onFleetEvent?.({ type: "pane_updated", pane: summarizePane(pane) });
+    child.stdin.on("error", (error) => {
+      if (current() && error.code !== "EPIPE" && error.code !== "ERR_STREAM_DESTROYED") {
+        log?.(`pty[${pane.id.slice(0, 8)}] input: ${error.message}`);
       }
+    });
+
+    return new Promise((resolve, reject) => {
+      child.once("spawn", () => {
+        bridge.started = true;
+        resolve();
+      });
+      child.on("error", (error) => {
+        const detail = error.code === "ENOENT" ? "python3 was not found on PATH" : error.message;
+        const failure = Object.assign(new Error(`PTY bridge could not start: ${detail}`), { statusCode: 503 });
+        log?.(failure.message);
+        if (!bridge.started) reject(failure);
+      });
     });
   }
 
-  function restartPane(paneId) {
+  function stopBridge(bridge) {
+    if (!bridge || !bridges.has(bridge)) return Promise.resolve();
+    if (!bridge.stopping) {
+      bridge.stopping = true;
+      bridge.child.kill("SIGTERM");
+      bridge.timer = setTimeout(() => {
+        // If the bridge itself is stuck, also kill the PTY groups it reported.
+        for (const group of new Set([bridge.pid, bridge.foreground])) {
+          if (!Number.isInteger(group) || group <= 1) continue;
+          try { process.kill(-group, "SIGKILL"); } catch (error) {
+            if (error.code !== "ESRCH") log?.(`PTY group cleanup: ${error.message}`);
+          }
+        }
+        bridge.child.kill("SIGKILL");
+      }, BRIDGE_STOP_TIMEOUT_MS);
+    }
+    return bridge.closed;
+  }
+
+  async function restartPane(paneId) {
     const pane = panes.get(paneId);
     if (!pane) return undefined;
-    // Restart also launches a process; the original path may have moved or lost authorization.
-    const cwd = realpathSync(pane.cwd);
-    assertAllowedCwd(cwd);
-    if (!statSync(cwd).isDirectory()) throw new Error(`Not a directory: ${cwd}`);
-    pane.cwd = cwd;
-    try {
-      if (pane.child && pane.child.exitCode === null) {
-        if (pane.child.stdin?.writable) {
-          pane.child.stdin.write(`${JSON.stringify({ t: "k" })}\n`);
-        }
-        pane.child.kill("SIGTERM");
-      }
-    } catch {}
-    pane.exited = false;
-    pane.exitCode = null;
-    pane.detector = createPaneDetector({ isAgentPreset: pane.isAgent });
-    pane.attention = { state: pane.isAgent ? "working" : "idle", reason: pane.isAgent ? "Restarting" : "Shell", fgComm: "" };
-    pane.updatedAt = new Date().toISOString();
-    const banner = "\r\n\x1b[90m─── Restarted ───\x1b[0m\r\n";
-    appendRingBuffer(pane, Buffer.from(banner, "utf8"));
-    for (const client of pane.clients) {
-      client.sendJson({ type: "data", data: banner });
+    if (pane.restarting) {
+      throw Object.assign(new Error("Pane is already restarting"), { statusCode: 409 });
     }
-    attachBridgeProcess(pane);
-    broadcastPaneState(pane);
-    return summarizePane(pane);
+    pane.restarting = true;
+    try {
+      // Keep the original process if its cwd is no longer authorized. Revalidate
+      // before spawn because the workspace may change while the old process stops.
+      await resolveSafeCwd(pane.cwd);
+      if (!panes.has(paneId)) return undefined;
+      await stopBridge(pane.bridge);
+      if (disposed || !panes.has(paneId)) return undefined;
+      pane.exited = false;
+      pane.exitCode = null;
+      pane.detector = createPaneDetector({ isAgentPreset: pane.isAgent, hasInitialCommand: pane.hasInitialCommand });
+      pane.attention = pane.detector.evaluate();
+      pane.updatedAt = new Date().toISOString();
+      try {
+        pane.cwd = await resolveSafeCwd(pane.cwd);
+        if (disposed || !panes.has(paneId)) return undefined;
+        await attachBridgeProcess(pane);
+      } catch (error) {
+        if (panes.has(paneId)) finishPane(pane, null, error);
+        throw error;
+      }
+      const banner = "\r\n\x1b[90m─── Restarted ───\x1b[0m\r\n";
+      appendRingBuffer(pane, Buffer.from(banner, "utf8"));
+      for (const client of pane.clients) client.sendJson({ type: "data", data: banner });
+      broadcastPaneState(pane);
+      return summarizePane(pane);
+    } finally {
+      pane.restarting = false;
+    }
   }
 
   function writeInput(paneId, data) {
     const pane = panes.get(paneId);
-    if (!pane || pane.exited || !pane.child?.stdin?.writable) return false;
+    const stdin = pane?.bridge?.child.stdin;
+    if (!pane || pane.exited || pane.bridge?.stopping || !stdin?.writable) return false;
     const text = String(data ?? "");
     if (!text) return true;
+    const bytes = Buffer.byteLength(text);
+    if (4 * Math.ceil(bytes / 3) + 32 + stdin.writableLength > BRIDGE_INPUT_HIGH_WATER) {
+      throw Object.assign(new Error("PTY input queue is full; retry after the command reads input"), { statusCode: 429 });
+    }
     pane.detector.onInput();
     const encoded = Buffer.from(text, "utf8").toString("base64");
-    pane.child.stdin.write(`${JSON.stringify({ t: "i", d: encoded })}\n`);
+    stdin.write(`${JSON.stringify({ t: "i", d: encoded })}\n`);
     reevaluatePane(pane);
     return true;
   }
 
   function resizePane(paneId, cols, rows) {
     const pane = panes.get(paneId);
-    if (!pane || pane.exited || !pane.child?.stdin?.writable) return false;
+    const stdin = pane?.bridge?.child.stdin;
+    if (!pane || pane.exited || pane.bridge?.stopping || !stdin?.writable) return false;
     const c = Math.max(20, Math.min(400, Math.round(Number(cols) || pane.cols)));
     const r = Math.max(8, Math.min(160, Math.round(Number(rows) || pane.rows)));
     if (c === pane.cols && r === pane.rows) return true;
     pane.cols = c;
     pane.rows = r;
-    pane.child.stdin.write(`${JSON.stringify({ t: "r", c, r })}\n`);
+    stdin.write(`${JSON.stringify({ t: "r", c, r })}\n`);
     return true;
   }
 
@@ -372,20 +469,29 @@ export function createPtyManager({
     const pane = panes.get(paneId);
     if (!pane) return false;
     panes.delete(paneId);
-    try {
-      if (pane.child && pane.child.exitCode === null) {
-        if (pane.child.stdin?.writable) {
-          pane.child.stdin.write(`${JSON.stringify({ t: "k" })}\n`);
-        }
-        pane.child.kill("SIGTERM");
-      }
-    } catch {}
+    void stopBridge(pane.bridge);
     for (const client of pane.clients) {
       client.close(1000, "Pane closed");
     }
     pane.clients.clear();
     onFleetEvent?.({ type: "pane_removed", paneId });
     return true;
+  }
+
+  function applyClientSize(pane) {
+    let best;
+    let bestPriority = -1;
+    let bestArea = 0;
+    for (const [client, size] of pane.clientSizes) {
+      const priority = size.rows < 16 ? 0 : client === pane.sizeOwner ? 2 : 1;
+      const area = size.cols * size.rows;
+      if (priority > bestPriority || (priority === bestPriority && area > bestArea)) {
+        best = size;
+        bestPriority = priority;
+        bestArea = area;
+      }
+    }
+    if (best) resizePane(pane.id, best.cols, best.rows);
   }
 
   function attachClient(paneId, wsClient) {
@@ -396,13 +502,12 @@ export function createPtyManager({
       return;
     }
     pane.clients.add(wsClient);
-    const snapshotText = Buffer.concat(pane.chunks).toString("utf8");
-    wsClient.sendJson({
-      type: "snapshot",
-      data: snapshotText,
-      pane: summarizePane(pane),
+    wsClient.on("close", () => {
+      pane.clients.delete(wsClient);
+      pane.clientSizes.delete(wsClient);
+      if (pane.sizeOwner === wsClient) pane.sizeOwner = null;
+      applyClientSize(pane);
     });
-
     wsClient.on("message", (raw) => {
       if (typeof raw !== "string") return;
       let msg;
@@ -411,37 +516,30 @@ export function createPtyManager({
       } catch {
         return;
       }
-      if (msg.type === "input" && typeof msg.data === "string") {
-        writeInput(paneId, msg.data);
-      } else if (msg.type === "resize") {
+      if (msg?.type === "input" && typeof msg.data === "string") {
+        try {
+          if (!writeInput(paneId, msg.data)) return;
+          if (msg.data && pane.clientSizes.get(wsClient)?.rows >= 16) {
+            pane.sizeOwner = wsClient;
+            applyClientSize(pane);
+          }
+        } catch (error) {
+          wsClient.sendJson({ type: "error", error: error.message });
+        }
+      } else if (msg?.type === "resize") {
         const c = Math.max(20, Math.min(400, Math.round(Number(msg.cols) || pane.cols)));
         const r = Math.max(8, Math.min(160, Math.round(Number(msg.rows) || pane.rows)));
         pane.clientSizes.set(wsClient, { cols: c, rows: r });
-        if (msg.force === true || pane.clientSizes.size <= 1) {
-          resizePane(paneId, c, r);
-        } else {
-          // Multi-client protection: prefer the widest connected client so mobile inspection never crushes desktop PTY.
-          let best = { cols: c, rows: r };
-          for (const size of pane.clientSizes.values()) {
-            if (size.cols > best.cols) best = size;
-          }
-          resizePane(paneId, best.cols, best.rows);
-        }
-      } else if (msg.type === "settle") {
+        if (msg.force === true && r >= 16) pane.sizeOwner = wsClient;
+        applyClientSize(pane);
+      } else if (msg?.type === "settle") {
         settlePane(paneId);
       }
     });
-
-    wsClient.on("close", () => {
-      pane.clients.delete(wsClient);
-      pane.clientSizes.delete(wsClient);
-      if (pane.clientSizes.size > 0) {
-        let best;
-        for (const size of pane.clientSizes.values()) {
-          if (!best || size.cols > best.cols) best = size;
-        }
-        if (best) resizePane(paneId, best.cols, best.rows);
-      }
+    wsClient.sendJson({
+      type: "snapshot",
+      data: readRingBuffer(pane),
+      pane: summarizePane(pane),
     });
   }
 
@@ -449,14 +547,17 @@ export function createPtyManager({
     return Array.from(panes.values()).map(summarizePane);
   }
 
-  function disposeAll() {
+  async function disposeAll() {
+    disposed = true;
     clearInterval(sweepTimer);
     for (const id of Array.from(panes.keys())) {
       killPane(id);
     }
+    await Promise.all(Array.from(bridges, stopBridge));
   }
 
   return {
+    ready,
     getPresets: () => presets,
     listPanes,
     spawnPane,

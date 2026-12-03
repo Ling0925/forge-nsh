@@ -175,13 +175,29 @@ export async function refreshPtyState(): Promise<void> {
   }
 }
 
+let fleetReconnectAttempt = 0;
+
+function nextBackoffMs(attempt: number, baseMs = 1200, maxMs = 15000): number {
+  const raw = Math.min(maxMs, baseMs * Math.pow(2, Math.min(attempt, 5)));
+  const jitter = raw * (0.85 + Math.random() * 0.3);
+  return Math.round(jitter);
+}
+
 export function connectFleetEvents(): void {
   if (fleetSocket && (fleetSocket.readyState === WebSocket.OPEN || fleetSocket.readyState === WebSocket.CONNECTING)) {
     return;
   }
+  if (fleetReconnectTimer !== undefined) {
+    clearTimeout(fleetReconnectTimer);
+    fleetReconnectTimer = undefined;
+  }
   try {
     const socket = openFleetEventsWebSocket();
     fleetSocket = socket;
+    socket.onopen = () => {
+      if (fleetSocket !== socket) return;
+      fleetReconnectAttempt = 0;
+    };
     socket.onmessage = (event) => {
       if (fleetSocket !== socket || typeof event.data !== "string") return;
       try {
@@ -208,14 +224,21 @@ export function connectFleetEvents(): void {
         // Ignore malformed event frames.
       }
     };
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       if (fleetSocket !== socket) return;
       fleetSocket = undefined;
+      if (event.code === 4001) {
+        fleetReconnectAttempt = 0;
+        void checkAuthAndAutoPair();
+        return;
+      }
       if (fleetReconnectTimer !== undefined) return;
+      const delay = nextBackoffMs(fleetReconnectAttempt, 1200, 15000);
+      fleetReconnectAttempt += 1;
       fleetReconnectTimer = setTimeout(() => {
         fleetReconnectTimer = undefined;
         connectFleetEvents();
-      }, 2200);
+      }, delay);
     };
   } catch {
     // Reconnect on next boot/manual retry.

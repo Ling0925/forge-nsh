@@ -100,14 +100,27 @@ function activeCheckoutPath(): string | undefined {
   return activeSnapshot()?.workspace || meta?.worktreePath || meta?.workspace;
 }
 
-export async function refreshGitForActive(): Promise<void> {
+let gitRefreshSeq = 0;
+let summaryBatchSeq = 0;
+let filesListSeq = 0;
+let filePreviewSeq = 0;
+let checkpointDiffSeq = 0;
+
+const prStatusCache = new Map<string, { value: PullRequestStatus; fetchedAt: number }>();
+const scriptsCache = new Map<string, { value: readonly ProjectScript[]; fetchedAt: number }>();
+const PR_CACHE_TTL_MS = 45_000;
+const SCRIPTS_CACHE_TTL_MS = 60_000;
+
+export async function refreshGitForActive(options?: { forceNetwork?: boolean }): Promise<void> {
   const path = activeCheckoutPath();
   const sessionId = activeSessionId();
+  const seq = ++gitRefreshSeq;
   if (!path || !sessionId || (!isPtyThread(sessionId) && connectionState() !== "online")) {
     batch(() => {
       gitStatusData.set(undefined);
       gitRepoData.set(undefined);
       gitDiffData.set(undefined);
+      gitLoading.set(false);
     });
     return;
   }
@@ -115,16 +128,36 @@ export async function refreshGitForActive(): Promise<void> {
   try {
     const mode = changesSourceMode() === "branch" ? "branch" : "working";
     const baseRef = activeThreadMeta()?.baseRevision || activeSnapshot()?.agentWorktree?.baseRevision;
-    const [statusInfo, repoInfo, diffInfo, logInfo, prInfo, stashInfo, scriptsInfo] = await Promise.all([
+    const now = Date.now();
+    const cachedPr = !options?.forceNetwork ? prStatusCache.get(path) : undefined;
+    const cachedScripts = !options?.forceNetwork ? scriptsCache.get(path) : undefined;
+    const prPromise = cachedPr && now - cachedPr.fetchedAt < PR_CACHE_TTL_MS
+      ? Promise.resolve(cachedPr.value)
+      : gitPrStatus(path)
+          .then((res) => {
+            prStatusCache.set(path, { value: res, fetchedAt: Date.now() });
+            return res;
+          })
+          .catch(() => ({ hasPr: false }) as PullRequestStatus);
+    const scriptsPromise = cachedScripts && now - cachedScripts.fetchedAt < SCRIPTS_CACHE_TTL_MS
+      ? Promise.resolve(cachedScripts.value)
+      : gitDiscoverScripts(path)
+          .then((res) => {
+            scriptsCache.set(path, { value: res.scripts, fetchedAt: Date.now() });
+            return res.scripts;
+          })
+          .catch(() => [] as readonly ProjectScript[]);
+
+    const [statusInfo, repoInfo, diffInfo, logInfo, prInfo, stashInfo, scriptsList] = await Promise.all([
       gitStatus(path),
       gitRepoInfo(path),
       gitDiff({ path, mode, ...(mode === "branch" && baseRef ? { baseRef } : {}) }),
       gitLog(path, 15).catch(() => ({ isGitRepo: false, commits: [] as readonly GitCommitEntry[] })),
-      gitPrStatus(path).catch(() => ({ hasPr: false }) as PullRequestStatus),
+      prPromise,
       gitStash({ path, action: "list" }).catch(() => ({ ok: true, entries: [] as readonly string[] })),
-      gitDiscoverScripts(path).catch(() => ({ path, runner: "npm", scripts: [] as readonly ProjectScript[] })),
+      scriptsPromise,
     ]);
-    if (activeSessionId() !== sessionId) return;
+    if (seq !== gitRefreshSeq || activeSessionId() !== sessionId) return;
     batch(() => {
       gitStatusData.set(statusInfo);
       gitRepoData.set(repoInfo);
@@ -132,14 +165,14 @@ export async function refreshGitForActive(): Promise<void> {
       gitCommitsData.set(logInfo.commits);
       prStatusData.set(prInfo);
       stashEntries.set(stashInfo.entries ?? []);
-      projectScriptsData.set(scriptsInfo.scripts);
+      projectScriptsData.set(scriptsList);
       const validPaths = new Set(diffInfo.files.map((f) => f.path));
       selectedStagePaths.set(selectedStagePaths().filter((p) => validPaths.has(p)));
     });
   } catch {
     // Non-Git directories or transient errors leave Git UI hidden cleanly.
   } finally {
-    gitLoading.set(false);
+    if (seq === gitRefreshSeq) gitLoading.set(false);
   }
 }
 
@@ -299,8 +332,10 @@ export async function commitAndPushActiveGit(message: string): Promise<boolean> 
 
 export async function refreshGitSummaryBatch(paths: readonly string[]): Promise<void> {
   if (!paths.length) return;
+  const seq = ++summaryBatchSeq;
   try {
     const summaries = await gitSummaryBatch(paths);
+    if (seq !== summaryBatchSeq) return;
     gitThreadSummaries.set({ ...gitThreadSummaries(), ...summaries });
   } catch {
     // Best-effort sidebar badges.
@@ -380,7 +415,7 @@ export async function pushActiveGit(): Promise<boolean> {
   try {
     const result = await gitPush({ path });
     gitActionMessage.set(`Pushed ${result.branch} → ${result.remote}`);
-    await refreshGitForActive();
+    await refreshGitForActive({ forceNetwork: true });
     return true;
   } catch (error) {
     gitActionError.set(errorText(error));
@@ -406,6 +441,7 @@ export async function createActiveGitPr(input: { title: string; body?: string; b
     });
     lastCreatedPrUrl.set(result.url);
     gitActionMessage.set(`PR created: ${result.url}`);
+    void refreshGitForActive({ forceNetwork: true });
     return result.url;
   } catch (error) {
     gitActionError.set(errorText(error));
@@ -482,22 +518,26 @@ export async function refreshCheckpoints(sessionId?: string): Promise<void> {
 
 export async function selectCheckpoint(checkpointId: string | undefined): Promise<void> {
   const id = activeSessionId();
+  const seq = ++checkpointDiffSeq;
   selectedCheckpointId.set(checkpointId);
   if (!checkpointId || !id || connectionState() !== "online") {
     checkpointDiffText.set("");
+    checkpointBusy.set(false);
     return;
   }
   checkpointBusy.set(true);
   try {
     const diff = await client.rpc<string>("getCheckpointDiff", { sessionId: id, checkpointId });
-    if (selectedCheckpointId() === checkpointId) {
+    if (seq === checkpointDiffSeq && selectedCheckpointId() === checkpointId) {
       checkpointDiffText.set(diff);
     }
   } catch (error) {
-    checkpointDiffText.set("");
-    lastError.set(errorText(error));
+    if (seq === checkpointDiffSeq) {
+      checkpointDiffText.set("");
+      lastError.set(errorText(error));
+    }
   } finally {
-    checkpointBusy.set(false);
+    if (seq === checkpointDiffSeq) checkpointBusy.set(false);
   }
 }
 
@@ -524,6 +564,7 @@ export async function loadWorkspaceDirectory(dirPath?: string, asRoot = false): 
   const fallbackRoot = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || activeThreadMeta()?.workspace;
   const useGateway = isPtyThread(id) || connectionState() !== "online";
   if (useGateway && !fallbackRoot) return;
+  const seq = ++filesListSeq;
   filesLoading.set(true);
   try {
     const listing: WorkspaceDirectoryListingDto = useGateway
@@ -532,7 +573,7 @@ export async function loadWorkspaceDirectory(dirPath?: string, asRoot = false): 
           sessionId: id,
           ...(dirPath ? { path: dirPath } : {}),
         });
-    if (activeSessionId() !== id) return;
+    if (seq !== filesListSeq || activeSessionId() !== id) return;
     batch(() => {
       if (!dirPath || asRoot) {
         fileRootPath.set(listing.path);
@@ -548,9 +589,9 @@ export async function loadWorkspaceDirectory(dirPath?: string, asRoot = false): 
       });
     });
   } catch (error) {
-    lastError.set(errorText(error));
+    if (seq === filesListSeq) lastError.set(errorText(error));
   } finally {
-    filesLoading.set(false);
+    if (seq === filesListSeq) filesLoading.set(false);
   }
 }
 
@@ -561,6 +602,7 @@ export async function openWorkspaceFile(path: string): Promise<void> {
   const normalizedPath = normalizeWorkspaceFilePath(path, fallbackRoot);
   const useGateway = isPtyThread(id) || connectionState() !== "online";
   if (useGateway && !fallbackRoot) return;
+  const seq = ++filePreviewSeq;
   selectedFilePath.set(normalizedPath);
   filesLoading.set(true);
   try {
@@ -570,14 +612,14 @@ export async function openWorkspaceFile(path: string): Promise<void> {
           sessionId: id,
           path: normalizedPath,
         });
-    if (selectedFilePath() === normalizedPath) {
+    if (seq === filePreviewSeq && selectedFilePath() === normalizedPath) {
       const displayPath = normalizeWorkspaceFilePath(preview.path || normalizedPath, fallbackRoot);
       filePreview.set({ ...preview, path: displayPath });
     }
   } catch (error) {
-    lastError.set(errorText(error));
+    if (seq === filePreviewSeq) lastError.set(errorText(error));
   } finally {
-    filesLoading.set(false);
+    if (seq === filePreviewSeq) filesLoading.set(false);
   }
 }
 

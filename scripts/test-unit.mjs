@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { EventEmitter, once } from "node:events";
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { describe, it } from "node:test";
+import { acceptWebSocket } from "../server/ws.mjs";
 import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
 import { createAllowedRoots, createFleetStore } from "../server/fleet-store.mjs";
@@ -34,6 +36,107 @@ async function callControl(handler, path, body, remoteAddress) {
   assert.equal(await handler(request, response, path), true);
   return response;
 }
+
+class TestSocket extends EventEmitter {
+  writable = true;
+  writableLength = 0;
+  destroyed = false;
+  writes = [];
+
+  write(data) { this.writes.push(data); }
+  end(done) { done?.(); }
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.emit("close");
+  }
+}
+
+function websocketFixture(t) {
+  const socket = new TestSocket();
+  const ws = acceptWebSocket({ headers: { "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } }, socket);
+  t.after(() => ws.close());
+  return { ws, socket };
+}
+
+function clientFrame(opcode, data, { fin = true, mask = true } = {}) {
+  const payload = Buffer.from(data);
+  const extended = payload.length < 126 ? 0 : payload.length < 65536 ? 2 : 8;
+  const frame = Buffer.alloc(2 + extended + (mask ? 4 : 0) + payload.length);
+  frame[0] = (fin ? 0x80 : 0) | opcode;
+  frame[1] = (mask ? 0x80 : 0) | (extended === 8 ? 127 : extended === 2 ? 126 : payload.length);
+  if (extended === 2) frame.writeUInt16BE(payload.length, 2);
+  if (extended === 8) frame.writeBigUInt64BE(BigInt(payload.length), 2);
+  const key = Buffer.from([0x12, 0x34, 0x56, 0x78]);
+  if (mask) key.copy(frame, 2 + extended);
+  for (let i = 0; i < payload.length; i += 1) {
+    frame[frame.length - payload.length + i] = payload[i] ^ (mask ? key[i % 4] : 0);
+  }
+  return frame;
+}
+
+describe("Gateway WebSocket", () => {
+  it("resets heartbeat misses on Pong and cleans up after two unanswered rounds", (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { ws, socket } = websocketFixture(t);
+    let closed = 0;
+    ws.on("close", () => { closed += 1; });
+    t.mock.timers.tick(25000);
+    assert.equal(socket.writes.at(-1)[0], 0x89);
+    t.mock.timers.tick(25000);
+    socket.emit("data", clientFrame(0xa, ""));
+    for (let i = 0; i < 2; i += 1) t.mock.timers.tick(25000);
+    assert.equal(ws.isOpen(), true);
+    t.mock.timers.tick(25000);
+    assert.equal(socket.destroyed, true);
+    assert.equal(closed, 1);
+  });
+
+  it("assembles fragmented UTF-8 across transport chunks and interleaved Ping", (t) => {
+    const { ws, socket } = websocketFixture(t);
+    const messages = [];
+    ws.on("message", (msg) => messages.push(msg));
+    const bytes = Buffer.from("你好🙂");
+    const first = clientFrame(1, bytes.subarray(0, 2), { fin: false });
+    socket.emit("data", first.subarray(0, 3));
+    socket.emit("data", Buffer.concat([first.subarray(3), clientFrame(9, "ping"), clientFrame(0, bytes.subarray(2))]));
+    assert.deepEqual(messages, ["你好🙂"]);
+    assert.deepEqual(socket.writes.at(-1), Buffer.from("\x8a\x04ping", "latin1"));
+  });
+
+  it("rejects an entire fragmented message over 2 MiB with 1009", (t) => {
+    const { socket } = websocketFixture(t);
+    const fragment = Buffer.alloc(1024 * 1024);
+    socket.emit("data", clientFrame(2, fragment, { fin: false }));
+    socket.emit("data", clientFrame(0, fragment, { fin: false }));
+    assert.equal(socket.destroyed, false);
+    socket.emit("data", clientFrame(0, "a"));
+    assert.equal(socket.writes.at(-1).readUInt16BE(2), 1009);
+    assert.equal(socket.destroyed, true);
+  });
+
+  for (const [label, frame] of [
+    ["unmasked text", clientFrame(1, "hello", { mask: false })],
+    ["fragmented Ping", clientFrame(9, "", { fin: false })],
+    ["oversized Pong", clientFrame(0xa, Buffer.alloc(126))],
+    ["unexpected continuation", clientFrame(0, "x")],
+  ]) {
+    it(`rejects ${label} with 1002`, (t) => {
+      const { socket } = websocketFixture(t);
+      socket.emit("data", frame);
+      assert.equal(socket.writes.at(-1).readUInt16BE(2), 1002);
+      assert.equal(socket.destroyed, true);
+    });
+  }
+
+  it("drops slow consumers instead of buffering writes past 4 MiB", (t) => {
+    const { ws, socket } = websocketFixture(t);
+    socket.writableLength = 4 * 1024 * 1024;
+    assert.equal(ws.sendText("output"), false);
+    assert.equal(socket.writes.length, 1); // Only the upgrade response.
+    assert.equal(socket.destroyed, true);
+  });
+});
 
 describe("PTY 4-state detector", () => {
   it("transitions shell from idle -> working -> done -> idle on settle", () => {
@@ -72,6 +175,7 @@ describe("PTY 4-state detector", () => {
   it("classifies idle CLI agent prompt after silence as done, then idle on settle", () => {
     const det = createPaneDetector({ isAgentPreset: true });
     det.onForeground({ comm: "claude", shell: false });
+    det.onInput();
     det.onOutput("Finished refactoring.\n❯ ");
     const res = det.evaluate(Date.now() + 2200);
     assert.equal(res.state, "done");
@@ -98,6 +202,51 @@ describe("PTY 4-state detector", () => {
     assert.equal(res.reason, "Exit 2");
     det.settle();
     assert.equal(det.evaluate(Date.now() + 200).state, "idle");
+  });
+
+  it("ignores ordinary rejection/permission logs and approvals outside the last five nonblank lines", () => {
+    const det = createPaneDetector({ isAgentPreset: false });
+    det.onOutput("Continue? [y/N]\nlog 1\nlog 2\nPromise rejected\npermission denied\nrejectUpgrade\n");
+    assert.equal(det.evaluate(Date.now() + 800).state, "idle");
+    det.onOutput("Password: \n\n\n\n\n\n");
+    assert.equal(det.evaluate(Date.now() + 800).reason, "Password");
+  });
+
+  it("clears obsolete approval text on split CSI clear, scrollback clear, and carriage-return overwrite", () => {
+    const det = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    det.onOutput("Continue? [y/N]");
+    assert.equal(det.evaluate(Date.now() + 800).state, "blocked");
+    det.onOutput("\x1b[");
+    det.onOutput("2JWelcome\r");
+    det.onOutput("\nAllow always");
+    assert.equal(det.evaluate(Date.now() + 800).state, "blocked");
+    det.onOutput("\r");
+    det.onOutput("\x1b[32mReady\x1b[0m");
+    assert.equal(det.getScreenTail(), "Welcome\nReady");
+    assert.notEqual(det.evaluate(Date.now() + 800).state, "blocked");
+    det.onOutput("\x1b[3J❯ ");
+    assert.equal(det.getScreenTail(), "❯ ");
+  });
+
+  it("detects a silent nonzero exit even in the same millisecond as input", (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 100 });
+    const det = createPaneDetector({ isAgentPreset: true });
+    det.onInput();
+    det.onExit({ code: 127 });
+    assert.equal(det.evaluate().reason, "Exit 127");
+    det.settle();
+    assert.equal(det.evaluate().state, "idle");
+  });
+
+  it("keeps a freshly launched interactive agent out of the inbox until it receives work", () => {
+    const idle = createPaneDetector({ isAgentPreset: true });
+    assert.equal(idle.evaluate().state, "idle");
+    idle.onForeground({ comm: "codex", shell: false });
+    idle.onOutput("Welcome to Codex\r\n❯ ");
+    assert.equal(idle.evaluate(Date.now() + 2400).state, "idle");
+    const initialCommand = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    initialCommand.onOutput("Task finished\n❯ ");
+    assert.equal(initialCommand.evaluate(Date.now() + 2400).state, "done");
   });
 });
 
@@ -392,7 +541,7 @@ describe("Git/file and PTY workspace boundary", () => {
     await symlink(outside, join(runDir, "scratch"));
     await symlink(outside, join(runDir, "worktrees"));
     await assert.rejects(gitService.repoInfo(registered), { statusCode: 403 });
-    assert.throws(() => pty.restartPane(pane.id), { statusCode: 403 });
+    await assert.rejects(pty.restartPane(pane.id), { statusCode: 403 });
     await assert.rejects(gitService.createScratch(), { statusCode: 403 });
     await assert.rejects(gitService.removeWorktree({ worktreePath: join(runDir, "worktrees") }), { statusCode: 403 });
     assert.deepEqual(await readdir(outside), []);
@@ -530,7 +679,7 @@ describe("Git and PTY argument handling", () => {
     const originalPath = process.env.PATH;
     process.env.PATH = `${bin}:${originalPath ?? ""}`;
     t.after(() => { if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath; });
-    const bridge = createHerdrBridge({ ptyManager: { spawnPane: (options) => options } });
+    const bridge = await createHerdrBridge({ ptyManager: { spawnPane: (options) => options } });
     const attach = await bridge.attachTerminal({ target: "machine/t7" });
     assert.deepEqual(attach.argv, [fakeHc, "attach", "machine/t7"]);
     assert.equal(attach.command, undefined);
@@ -538,5 +687,211 @@ describe("Git and PTY argument handling", () => {
     await assert.rejects(bridge.runTerminal({ argv: null }), /argv must be/);
     assert.deepEqual(await bridge.runTerminal({ machine: "remote", argv: ["echo", "$HOME ; two words"] }),
       ["run", "--bg", "--json", "--on", "remote", "--", "echo", "$HOME ; two words"]);
+  });
+});
+
+describe("Git large output and literal paths", () => {
+  it("uses literal Chinese, quoted, and renamed paths in status, patch, and search", async (t) => {
+    const { launchWorkspace: path, gitService: service } = await workspaceFixture(t, { repo: true });
+    const quoted = '目录 "报告"\t终稿.txt';
+    const renamed = "重命名 -> 新版本.txt";
+    await writeFile(join(path, quoted), "original\n");
+    git(path, "add", "--", quoted);
+    const head = git(path, "rev-parse", "HEAD");
+    const updated = git(path, "commit-tree", git(path, "write-tree"), "-p", head, "-m", "quoted file");
+    git(path, "update-ref", "refs/heads/main", updated);
+    await writeFile(join(path, quoted), "+++ a line\n");
+    git(path, "mv", "--", "tracked.txt", renamed);
+    const status = await service.status(path);
+    assert.deepEqual(status.staged, [{ path: renamed, status: "R" }]);
+    assert.deepEqual(status.unstaged, [{ path: quoted, status: "M" }]);
+    const diff = await service.diff({ path });
+    assert.deepEqual(diff.files.map((file) => file.path).sort(), [quoted, renamed].sort());
+    assert.equal(diff.files.find((file) => file.path === quoted).added, 1);
+    assert.deepEqual((await service.searchFiles({ rootPath: path, query: "报告" })).files, [quoted]);
+  });
+
+  it("retains real paths and numstat when a staged patch exceeds 2 MiB", async (t) => {
+    const { launchWorkspace: path, gitService: service } = await workspaceFixture(t, { repo: true });
+    const filePath = "大补丁\t中文.txt";
+    const rename = "改名.txt";
+    const lines = 12000;
+    await writeFile(join(path, filePath), `${"x".repeat(200)}\n`.repeat(lines));
+    git(path, "add", "--", filePath);
+    git(path, "mv", "--", "tracked.txt", rename);
+    const result = await service.diff({ path, mode: "staged" });
+    assert.equal(result.truncated, true);
+    assert.deepEqual(new Map(result.files.map(({ path, kind, added, removed, truncated }) => [path, { kind, added, removed, truncated }])), new Map([
+      [filePath, { kind: "created", added: lines, removed: 0, truncated: true }],
+      [rename, { kind: "modified", added: 0, removed: 0, truncated: true }],
+    ]));
+    assert.equal(result.totalAdded, lines);
+    assert.equal(result.totalRemoved, 0);
+    assert.ok(result.files.every((file) => file.patch.includes("2 MiB")));
+  });
+
+  it("limits a sparse 512 MiB file preview to 256 KiB and keeps UTF-8 intact", async (t) => {
+    const { launchWorkspace: rootPath, gitService: service } = await workspaceFixture(t);
+    const filePath = "预览.txt";
+    const max = 256 * 1024;
+    const file = await open(join(rootPath, filePath), "w");
+    const prefix = "a".repeat(max - 1);
+    try {
+      await file.writeFile(prefix + "🙂");
+      await file.truncate(512 * 1024 * 1024);
+    } finally {
+      await file.close();
+    }
+    const preview = await service.readFilePreview({ rootPath, filePath });
+    assert.equal(preview.sizeBytes, 512 * 1024 * 1024);
+    assert.equal(preview.truncated, true);
+    assert.equal(preview.binary, false);
+    assert.equal(preview.content, prefix);
+    await writeFile(join(rootPath, filePath), prefix + "b");
+    assert.equal((await service.readFilePreview({ rootPath, filePath })).truncated, false);
+  });
+
+  it("reuses search results for five seconds and invalidates ancestor/subdirectory entries on writes and discard", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+    const { launchWorkspace: rootPath, gitService: service } = await workspaceFixture(t, { repo: true });
+    const child = join(rootPath, "nested");
+    await mkdir(child);
+    await writeFile(join(child, "existing.txt"), "");
+    const search = (path) => service.searchFiles({ rootPath: path });
+    assert.deepEqual((await search(child)).files, ["existing.txt"]);
+    await search(rootPath);
+    await writeFile(join(child, "external.txt"), "");
+    assert.deepEqual((await search(child)).files, ["existing.txt"]);
+    t.mock.timers.tick(5001);
+    assert.ok((await search(child)).files.includes("external.txt"));
+    await search(rootPath);
+    await service.writeFileContent({ rootPath, filePath: "nested/new.txt", content: "" });
+    assert.ok((await search(child)).files.includes("new.txt"));
+    assert.ok((await search(rootPath)).files.includes("nested/new.txt"));
+    await service.discardFile({ path: rootPath, filePath: "nested/" });
+    assert.ok(!(await search(rootPath)).files.includes("nested/new.txt"));
+  });
+});
+
+class TestPtyClient extends EventEmitter {
+  messages = [];
+  sendJson(msg) {
+    this.messages.push(msg);
+    this.emit(msg.type, msg);
+  }
+  close() { this.emit("close"); }
+  send(msg) { this.emit("message", JSON.stringify(msg)); }
+}
+
+describe("PTY bridge lifecycle and terminal bytes", () => {
+  it("reports missing python3 without crashing or retaining a dead pane", async (t) => {
+    const { launchWorkspace } = await workspaceFixture(t);
+    const path = process.env.PATH;
+    process.env.PATH = launchWorkspace;
+    t.after(() => { process.env.PATH = path; });
+    const pty = createPtyManager({ launchWorkspace });
+    t.after(() => pty.disposeAll());
+    await assert.rejects(pty.spawnPane({ argv: ["/bin/true"] }), { message: /python3 was not found/, statusCode: 503 });
+    assert.deepEqual(pty.listPanes(), []);
+  });
+
+  it("replays complete UTF-8 and drains a large paste through short nonblocking writes", { timeout: 6000 }, async (t) => {
+    const { launchWorkspace } = await workspaceFixture(t);
+    const pty = createPtyManager({ launchWorkspace });
+    t.after(() => pty.disposeAll());
+    const data = "中🙂".repeat(40000);
+    const program = [
+      "import os, time, tty, sys",
+      "tty.setraw(0)",
+      "raw = '终🙂'.encode()",
+      "os.write(1, raw[:2])",
+      "time.sleep(0.08)",
+      "os.write(1, raw[2:] + b'\\nREADY\\n')",
+      "time.sleep(0.10)",
+      "size = int(sys.argv[1])",
+      "chunks = []",
+      "while size:",
+      "    part = os.read(0, min(4096, size))",
+      "    chunks.append(part)",
+      "    size -= len(part)",
+      "assert b''.join(chunks).decode() == '中🙂' * 40000",
+      "os.write(1, ('🙂' * 70000 + '尾').encode())",
+    ].join("\n");
+    const pane = await pty.spawnPane({ argv: ["python3", "-c", program, String(Buffer.byteLength(data))] });
+    const client = new TestPtyClient();
+    pty.attachClient(pane.id, client);
+    let seen = "";
+    const ready = new Promise((resolve) => {
+      client.on("data", ({ data }) => {
+        if (seen.includes("READY")) return;
+        seen += data;
+        if (seen.includes("READY")) resolve();
+      });
+    });
+    await ready;
+    assert.equal(client.messages[0].data + seen, "终🙂\nREADY\n");
+    const exit = once(client, "exit");
+    assert.equal(pty.writeInput(pane.id, data), true);
+    assert.equal((await exit)[0].code, 0);
+    const replay = new TestPtyClient();
+    pty.attachClient(pane.id, replay);
+    assert.equal(replay.messages[0].data, "🙂".repeat(65535) + "尾");
+  });
+
+  it("reaps a TERM-resistant process before starting its replacement", { timeout: 5000 }, async (t) => {
+    const { launchWorkspace } = await workspaceFixture(t);
+    const pty = createPtyManager({ launchWorkspace });
+    t.after(() => pty.disposeAll());
+    const program = "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(os.getpid(), flush=True); time.sleep(60)";
+    const pane = await pty.spawnPane({ argv: ["python3", "-c", program] });
+    const client = new TestPtyClient();
+    const data = once(client, "data");
+    pty.attachClient(pane.id, client);
+    const oldPid = Number((await data)[0].data.trim());
+    assert.ok(oldPid > 1);
+    const restart = await pty.restartPane(pane.id);
+    assert.equal(restart.exited, false);
+    assert.throws(() => process.kill(oldPid, 0), { code: "ESRCH" });
+  });
+
+  it("uses two-dimensional client sizes and renegotiates on close", async (t) => {
+    const { launchWorkspace } = await workspaceFixture(t);
+    const pty = createPtyManager({ launchWorkspace });
+    t.after(() => pty.disposeAll());
+    const pane = await pty.spawnPane({ argv: ["/bin/sleep", "60"] });
+    const desktop = new TestPtyClient();
+    const compact = new TestPtyClient();
+    pty.attachClient(pane.id, desktop);
+    pty.attachClient(pane.id, compact);
+    desktop.send({ type: "resize", cols: 120, rows: 40 });
+    compact.send({ type: "resize", cols: 200, rows: 8, force: true });
+    assert.deepEqual(pty.listPanes().map(({ cols, rows }) => [cols, rows]), [[120, 40]]);
+    desktop.close();
+    assert.deepEqual(pty.listPanes().map(({ cols, rows }) => [cols, rows]), [[200, 8]]);
+  });
+
+  it("bounds retained panes and collects only expired exits without clients", { timeout: 6000 }, async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 10000 });
+    const { launchWorkspace } = await workspaceFixture(t);
+    const events = new EventEmitter();
+    const removed = [];
+    const pty = createPtyManager({
+      launchWorkspace, onFleetEvent: (event) => {
+        if (event.pane?.exited) events.emit("exit");
+        if (event.type === "pane_removed") removed.push(event.paneId);
+      },
+    });
+    t.after(() => pty.disposeAll());
+    const panes = await Promise.all(Array.from({ length: 32 }, () => pty.spawnPane({ argv: ["/bin/true"] })));
+    await assert.rejects(pty.spawnPane({ argv: ["/bin/true"] }), { statusCode: 429 });
+    while (pty.listPanes().some(({ exited }) => !exited)) await once(events, "exit");
+    const client = new TestPtyClient();
+    pty.attachClient(panes[0].id, client);
+    t.mock.timers.tick(30 * 60 * 1000);
+    assert.deepEqual(pty.listPanes().map(({ id }) => id), [panes[0].id]);
+    assert.equal(removed.length, 31);
+    client.close();
+    t.mock.timers.tick(600);
+    assert.deepEqual(pty.listPanes(), []);
   });
 });

@@ -176,21 +176,41 @@ function Workbench() {
     }
   };
 
-  // Auto-refresh active Git diff & sidebar thread diff badges whenever a PTY finishes work or sessions update.
+  // Debounced Git refresh on PTY completion pulses and workspace path set changes (avoids event-level storms).
+  let gitPulseTimer: ReturnType<typeof setTimeout> | undefined;
   effect(() => {
     const tick = gitPulseTick();
-    if (tick > 0) void refreshGitForActive();
+    if (tick <= 0) return;
+    if (gitPulseTimer !== undefined) clearTimeout(gitPulseTimer);
+    gitPulseTimer = setTimeout(() => {
+      gitPulseTimer = undefined;
+      void refreshGitForActive();
+    }, 500);
   });
 
+  let summaryBatchTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastSummaryKey = "";
+  let lastSummaryPulse = 0;
   effect(() => {
-    gitPulseTick();
+    const pulse = gitPulseTick();
     const list = visibleSessions();
     if (list.length === 0) return;
-    const paths = list
-      .filter((s) => threadMetaFor(s.id)?.isolation !== "scratch")
-      .map((s) => threadMetaFor(s.id)?.worktreePath || s.workspace)
-      .filter((p): p is string => Boolean(p));
-    if (paths.length > 0) void refreshGitSummaryBatch(paths);
+    const uniquePaths = Array.from(new Set(
+      list
+        .filter((s) => threadMetaFor(s.id)?.isolation !== "scratch")
+        .map((s) => threadMetaFor(s.id)?.worktreePath || s.workspace)
+        .filter((p): p is string => Boolean(p)),
+    )).sort();
+    if (uniquePaths.length === 0) return;
+    const key = uniquePaths.join("\n");
+    if (key === lastSummaryKey && pulse === lastSummaryPulse) return;
+    lastSummaryKey = key;
+    lastSummaryPulse = pulse;
+    if (summaryBatchTimer !== undefined) clearTimeout(summaryBatchTimer);
+    summaryBatchTimer = setTimeout(() => {
+      summaryBatchTimer = undefined;
+      void refreshGitSummaryBatch(uniquePaths);
+    }, 2200);
   });
 
   keymap.bind({

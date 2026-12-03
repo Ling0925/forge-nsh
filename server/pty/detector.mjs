@@ -1,126 +1,139 @@
 /**
  * Herdr-inspired Agent-Native 4-State Detector for PTY Panes.
- * Combines foreground process inspection, output activity silence windows,
- * OSC notification signals, and screen-tail prompt heuristics.
+ * Combines foreground process inspection, output activity, OSC notifications,
+ * and prompts near the visible end of the screen.
  */
 
-// Strip ANSI CSI/OSC escape sequences to inspect human-visible screen tail.
-const ANSI_CSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
-const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const ANSI_SINGLE_RE = /\x1b[@-Z\\-_]/g;
-
-const OSC_NOTIFY_RE = /\x1b\](?:9|777);([^\x07\x1b]*)(?:\x07|\x1b\\)/;
+// Keep incomplete CSI/OSC tokens across PTY reads, including a split ST terminator.
+const SCREEN_TOKEN_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|(\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?)?$)|\x1b[^\r\n]|\r|\n|[^\x1b\r\n]+/g;
+const OSC_NOTIFY_RE = /^\x1b\](?:9|777);([^\x07\x1b]+)(?:\x07|\x1b\\)$/;
 
 const BLOCKED_PATTERNS = [
-  { re: /\b(?:allow|approve|permit|confirm|proceed)\b.*\?|\[\s*[yY]\s*\/\s*[nN]\s*\]|\(\s*[yY]\s*\/\s*[nN]\s*\)/i, reason: "Approve" },
-  { re: /\b(?:do you want to|would you like to|run this command|make this edit|press enter to continue|waiting for (?:input|approval|permission))\b/i, reason: "Approve" },
-  { re: /\b(?:allow once|allow always|allow for this session|yes,\s*allow|deny|reject|accept edits?|esc to cancel)\b/i, reason: "Approve" },
+  { re: /\b(?:allow|approve|permit|confirm|proceed)\b.*\?|\[\s*y\s*\/\s*n\s*\]|\(\s*y\s*\/\s*n\s*\)/i, reason: "Approve" },
+  { re: /\b(?:do you want to|would you like to)\b.*\?|\b(?:press enter to continue|waiting for (?:input|approval|permission))\b/i, reason: "Approve" },
+  { re: /\b(?:allow once|allow always|allow for this session|yes,\s*allow|accept edits?|esc to cancel)\b/i, reason: "Approve" },
   { re: /(?:^|\n)\s*[❯›>]?\s*1\.\s*(?:yes|allow|approve|confirm)\b/i, reason: "Approve" },
-  { re: /(?:password|passphrase)\s*:/i, reason: "Password" },
+  { re: /(?:^|\s)(?:password|passphrase)\s*:\s*$/im, reason: "Password" },
 ];
 
 const SPINNER_RE = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/;
 const AGENT_IDLE_PROMPT_RE = /(?:^|\n)\s*(?:>|❯|›|»|claude>|codex>|opencode>|forge>)\s*(?:\?\s*for shortcuts.*)?$/i;
 
-function stripAnsi(text) {
-  return text
-    .replace(ANSI_OSC_RE, "")
-    .replace(ANSI_CSI_RE, "")
-    .replace(ANSI_SINGLE_RE, "")
-    .replace(/\r/g, "");
-}
-
-export function createPaneDetector({ isAgentPreset }) {
+export function createPaneDetector({ isAgentPreset, hasInitialCommand = false }) {
   let screenTail = "";
+  let carriageReturn = false;
+  let partialEscape = "";
   let fgComm = "";
   let fgIsShell = !isAgentPreset;
-  let hadWork = false;
-  let settledAt = 0;
+  let hadWork = hasInitialCommand;
   let lastOutputAt = 0;
   let lastInputAt = 0;
-  let exited = false;
+  let unsettledOutput = false;
+  let settledAt = 0;
+  let exitedAt = null;
+  let exitAcknowledged = false;
   let exitCode = null;
   let oscNotice = "";
 
+  function eraseLine() {
+    screenTail = screenTail.slice(0, screenTail.lastIndexOf("\n") + 1);
+    carriageReturn = false;
+  }
+
   function onOutput(rawText) {
+    if (!rawText) return;
     lastOutputAt = Date.now();
-    const oscMatch = rawText.match(OSC_NOTIFY_RE);
-    if (oscMatch?.[1]) {
-      oscNotice = oscMatch[1].trim().slice(0, 48);
+    unsettledOutput = true;
+    const text = partialEscape + rawText;
+    partialEscape = "";
+    for (const [token, incomplete] of text.matchAll(SCREEN_TOKEN_RE)) {
+      if (incomplete) {
+        // A control string should never retain an unbounded amount of output.
+        partialEscape = incomplete.length <= 4096 ? incomplete : "";
+      } else if (token === "\x1b[2J" || token === "\x1b[3J") {
+        screenTail = "";
+        carriageReturn = false;
+        oscNotice = "";
+      } else if (token === "\x1b[2K" || (carriageReturn && /^\x1b\[0?K$/.test(token))) {
+        eraseLine();
+      } else if (token.startsWith("\x1b")) {
+        const notice = token.match(OSC_NOTIFY_RE)?.[1];
+        if (notice) oscNotice = notice.trim().slice(0, 48);
+      } else if (token === "\r") {
+        carriageReturn = true;
+      } else {
+        if (carriageReturn && token !== "\n") eraseLine();
+        carriageReturn = false;
+        screenTail = (screenTail + token).slice(-4096);
+      }
     }
-    const clean = stripAnsi(rawText);
-    if (clean) {
-      screenTail = (screenTail + clean).slice(-4096);
-    }
-    if (!fgIsShell || isAgentPreset) {
-      hadWork = true;
-    }
+    if (!isAgentPreset && !fgIsShell) hadWork = true;
   }
 
   function onInput() {
     lastInputAt = Date.now();
-    oscNotice = "";
-    settledAt = Date.now();
+    if (isAgentPreset) hadWork = true;
+    settle();
   }
 
   function onForeground({ comm, shell }) {
     const prevWasActive = !fgIsShell;
     fgComm = comm || "";
     fgIsShell = Boolean(shell);
-    if (!fgIsShell) {
-      hadWork = true;
-    } else if (prevWasActive && hadWork) {
-      // Returned to shell after running a command.
+    if (!isAgentPreset && !fgIsShell) hadWork = true;
+    if (fgIsShell && prevWasActive && hadWork) {
+      // Returned to shell after running a foreground command, possibly without output.
       lastOutputAt = Date.now();
+      unsettledOutput = true;
     }
   }
 
   function onExit({ code }) {
-    exited = true;
+    exitedAt = Date.now();
     exitCode = code;
+    // Preserve event order when the last input and exit share the same millisecond.
+    exitAcknowledged = false;
   }
 
   function settle() {
     settledAt = Date.now();
+    if (exitedAt !== null) exitAcknowledged = true;
+    unsettledOutput = false;
     oscNotice = "";
   }
 
   function evaluate(now = Date.now()) {
-    if (exited) {
-      if (exitCode !== null && exitCode !== 0 && settledAt < lastOutputAt) {
+    if (exitedAt !== null) {
+      if (exitCode !== null && exitCode !== 0 && !exitAcknowledged && settledAt <= exitedAt) {
         return { state: "blocked", reason: `Exit ${exitCode}`, fgComm };
       }
-      if (hadWork && settledAt < lastOutputAt) {
+      if (hadWork && unsettledOutput) {
         return { state: "done", reason: "Exited", fgComm };
       }
       return { state: "idle", reason: "Exited", fgComm };
     }
 
     const silenceMs = lastOutputAt > 0 ? now - lastOutputAt : Infinity;
-    const recentTail = screenTail.split("\n").slice(-14).join("\n");
-
-    // 1. Explicit OSC notification or interactive approval/confirmation prompt after short output pause.
-    if (oscNotice && settledAt < lastOutputAt) {
-      return { state: "blocked", reason: oscNotice || "Attention", fgComm };
+    if (oscNotice && unsettledOutput) {
+      return { state: "blocked", reason: oscNotice, fgComm };
     }
-    if (silenceMs >= 650 && settledAt < lastOutputAt) {
+    if (silenceMs >= 650 && unsettledOutput) {
+      const recentTail = screenTail.split("\n").filter((line) => line.trim()).slice(-5).join("\n");
       for (const rule of BLOCKED_PATTERNS) {
-        if (rule.re.test(recentTail)) {
-          return { state: "blocked", reason: rule.reason, fgComm };
-        }
+        if (rule.re.test(recentTail)) return { state: "blocked", reason: rule.reason, fgComm };
       }
     }
 
-    // 2. Actively emitting output or running a foreground non-shell command.
     if (!fgIsShell) {
-      const lastLines = recentTail.split("\n").slice(-4).join("\n");
+      const lastLines = screenTail.split("\n").slice(-4).join("\n");
       const hasActiveSpinner = SPINNER_RE.test(lastLines) && silenceMs < 4000;
-      // If an agent CLI has paused at its idle prompt for >1.8s after producing output, classify as done (ready for review).
-      if (!hasActiveSpinner && isAgentPreset && hadWork && silenceMs >= 1800 && AGENT_IDLE_PROMPT_RE.test(recentTail)) {
-        if (settledAt >= lastOutputAt) {
-          return { state: "idle", reason: fgComm || "Ready", fgComm };
-        }
-        return { state: "done", reason: "Ready", fgComm };
+      if (isAgentPreset && !hadWork && !hasActiveSpinner) {
+        return { state: "idle", reason: fgComm || "Ready", fgComm };
+      }
+      if (!hasActiveSpinner && isAgentPreset && silenceMs >= 1800 && AGENT_IDLE_PROMPT_RE.test(screenTail)) {
+        return unsettledOutput
+          ? { state: "done", reason: "Ready", fgComm }
+          : { state: "idle", reason: fgComm || "Ready", fgComm };
       }
       if (silenceMs < 3000 || !isAgentPreset) {
         return { state: "working", reason: fgComm ? `Running · ${fgComm}` : "Working", fgComm };
@@ -128,11 +141,9 @@ export function createPaneDetector({ isAgentPreset }) {
       return { state: "working", reason: fgComm || "Running", fgComm };
     }
 
-    // 3. Shell returned to idle prompt after prior work.
-    if (hadWork && settledAt < lastOutputAt && now - lastInputAt > 1200) {
+    if (hadWork && unsettledOutput && now - lastInputAt > 1200) {
       return { state: "done", reason: "Ready", fgComm };
     }
-
     return { state: "idle", reason: fgComm || "Shell", fgComm };
   }
 
