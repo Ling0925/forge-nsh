@@ -1,4 +1,4 @@
-import { horizontalSizeClass, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import type { PermissionPreference, ReasoningEffort, ThemePreference } from "../../protocol";
 import {
   generalDirty,
@@ -12,17 +12,27 @@ import {
   updateGeneralDraft,
 } from "../../settings";
 import { settingsWritable } from "../../store";
-import { intentRevealClass, textClasses } from "../../theme";
-import { Button } from "../../ui/button";
-import { Icon } from "../../ui/icon";
-import { OptionSelect } from "../../ui/select";
-import { Surface } from "../../ui/surface";
-import { Field, SaveStatusLine, SettingsGroup, SettingsInput, ValidationList } from "./SettingsControls";
+import { textClasses } from "../../theme";
+import {
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+  Icon,
+  type IconName,
+  OptionSelect,
+  SegmentedControl,
+  Surface,
+} from "../../ui";
+import { Field, SaveStatusLine, SettingsInput, ValidationList } from "./SettingsControls";
 
-const themeOptions: readonly { value: ThemePreference; title: string }[] = [
-  { value: "system", title: "System" },
-  { value: "light", title: "Light" },
-  { value: "dark", title: "Dark" },
+const themeOptions: readonly { value: ThemePreference; label: string }[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
 ];
 
 const reasoningOptions: readonly { value: ReasoningEffort; title: string }[] = [
@@ -37,77 +47,53 @@ const reasoningOptions: readonly { value: ReasoningEffort; title: string }[] = [
 ];
 
 const timeoutPresets = [
-  { value: "15000", title: "15s" },
-  { value: "30000", title: "30s" },
-  { value: "60000", title: "1m" },
-  { value: "120000", title: "2m" },
-  { value: "300000", title: "5m" },
-  { value: "600000", title: "10m" },
+  { value: "15000", label: "15s" },
+  { value: "30000", label: "30s" },
+  { value: "60000", label: "1m" },
+  { value: "120000", label: "2m" },
+  { value: "300000", label: "5m" },
+  { value: "600000", label: "10m" },
 ] as const;
 
 const permissionOptions: readonly {
   value: PermissionPreference;
   title: string;
+  subtitle: string;
+  icon: IconName;
 }[] = [
-  { value: "readonly", title: "Read only" },
-  { value: "workspace", title: "Workspace" },
-  { value: "unrestricted", title: "Unrestricted" },
+  { value: "readonly", title: "Read only", subtitle: "Inspect code safely", icon: "file" },
+  { value: "workspace", title: "Ask", subtitle: "Prompt before commands", icon: "shield" },
+  { value: "unrestricted", title: "Auto", subtitle: "Full autonomous execution", icon: "bolt" },
 ];
-
-function SegmentedChoice(props: {
-  value: string;
-  options: readonly { value: string; title: string }[];
-  onChange: (value: string) => void;
-  disabled?: boolean;
-  accessibilityLabel: string;
-}) {
-  return (
-    <View
-      class="w-fit flex-row flex-wrap gap-1 rounded-(--radius-lg) bg-surface-soft p-1"
-      role="group"
-      accessibilityLabel={props.accessibilityLabel}
-    >
-      {props.options.map((option) => {
-        const active = () => props.value === option.value;
-        return (
-          <Button
-            variant={active() ? "secondary" : "ghost"}
-            size="sm"
-            class={`min-w-[64px] ${active() ? "bg-surface-raised font-semibold" : ""}`}
-            label={option.title}
-            selected={active()}
-            disabled={props.disabled}
-            onPress={() => props.onChange(option.value)}
-            accessibilityLabel={`${props.accessibilityLabel}: ${option.title}`}
-          />
-        );
-      })}
-    </View>
-  );
-}
 
 function PermissionCards(props: { disabled?: boolean }) {
   return (
-    <View class="flex-row flex-wrap gap-3" role="radiogroup" accessibilityLabel="Default permission">
+    <View class="flex-row flex-wrap gap-2" role="radiogroup" accessibilityLabel="Default permission">
       {permissionOptions.map((option) => {
         const active = () => generalDraft().defaultPermission === option.value;
         return (
           <Button
             variant="outline"
-            size="md"
+            size="sm"
             selected={active()}
             disabled={props.disabled}
             onPress={() => updateGeneralDraft({ defaultPermission: option.value })}
-            class={`min-w-[160px] flex-1 items-center justify-between px-4 py-3 ${
-              active() ? "border-primary bg-primary-soft" : "border-border bg-surface-soft"
+            class={`min-w-[140px] flex-1 items-start justify-between rounded-(--radius-lg) px-3 py-2.5 text-left ${
+              active() ? "border-primary bg-primary-soft/60" : "border-border bg-background hover:bg-surface-hover"
             }`}
             accessibilityLabel={`${option.title} permission`}
           >
-            <Text class={`text-[14px] leading-5 ${active() ? "font-semibold text-foreground" : "font-medium text-foreground"}`}>
-              {option.title}
-            </Text>
+            <View class="min-w-0 flex-1 gap-1">
+              <View class="flex-row items-center gap-1.5">
+                <Icon name={option.icon} size="xs" tone={active() ? "accent" : "muted"} />
+                <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-foreground" : "font-medium text-foreground"}`}>
+                  {option.title}
+                </Text>
+              </View>
+              <Text class="text-[10.5px] leading-3.5 text-muted-foreground">{option.subtitle}</Text>
+            </View>
             <If when={active()}>
-              <Icon name="check" tone="accent" />
+              <Icon name="check" size="xs" tone="accent" />
             </If>
           </Button>
         );
@@ -118,145 +104,160 @@ function PermissionCards(props: { disabled?: boolean }) {
 
 export function GeneralSettings() {
   const disabled = () => !generalLoaded() || !settingsWritable() || generalStatus().state === "saving";
-  const isRegular = () => horizontalSizeClass() === "regular";
   return (
-    <View class="gap-12">
+    <View class="gap-5">
       <ValidationList errors={generalValidation()} />
 
-      <SettingsGroup title="Appearance">
-        <Field label="Theme">
-          <SegmentedChoice
-            accessibilityLabel="Theme"
-            value={generalDraft().theme}
-            options={themeOptions}
-            disabled={disabled()}
-            onChange={(value) => updateGeneralDraft({ theme: value as ThemePreference })}
-          />
-        </Field>
-      </SettingsGroup>
-
-      <SettingsGroup title="Default permission">
-        <PermissionCards disabled={disabled()} />
-        <If when={generalDraft().defaultPermission === "unrestricted"}>
-          <Surface variant="danger" class="flex-row items-center gap-3 p-4">
-            <Icon name="alert" tone="danger" />
-            <Text class="flex-1 text-[14px] leading-5 text-danger-foreground">
-              Commands execute without per-command approval.
-            </Text>
-          </Surface>
-        </If>
-      </SettingsGroup>
-
-      <SettingsGroup title="Generation">
-        <Field label="Reasoning effort">
-          <View style={{ width: 280, maxWidth: "100%" }}>
-            <OptionSelect
-              accessibilityLabel="Reasoning effort"
-              items={reasoningOptions}
-              value={generalDraft().reasoningEffort}
+      <Card soft>
+        <CardHeader>
+          <CardTitle>Appearance & Execution</CardTitle>
+          <CardDescription>Configure visual theme and default command approval behavior.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Field label="Theme">
+            <SegmentedControl
+              accessibilityLabel="Theme"
+              value={generalDraft().theme}
+              options={themeOptions}
               disabled={disabled()}
-              onChange={(value) => updateGeneralDraft({ reasoningEffort: (value ?? "default") as ReasoningEffort })}
+              onChange={(value) => updateGeneralDraft({ theme: value as ThemePreference })}
             />
-          </View>
-        </Field>
+          </Field>
 
-        <Field
-          label="Idle request timeout"
-          error={generalFieldErrors().requestTimeoutMs}
-        >
-          <View class="gap-3">
-            <SegmentedChoice
-              accessibilityLabel="Request timeout presets"
-              value={generalDraft().requestTimeoutMs}
-              options={timeoutPresets}
-              disabled={disabled()}
-              onChange={(value) => updateGeneralDraft({ requestTimeoutMs: value })}
-            />
-            <View class="flex-row items-center gap-3">
-              <View style={{ width: 180 }}>
-                <SettingsInput
-                  value={generalDraft().requestTimeoutMs}
-                  readonly={disabled()}
-                  invalid={generalFieldErrors().requestTimeoutMs !== undefined}
-                  keyboardType="numeric"
-                  autoCorrect={false}
-                  autoCapitalize="none"
-                  accessibilityLabel="Request timeout in milliseconds"
-                  onChange={(event) => updateGeneralDraft({ requestTimeoutMs: event.value })}
-                />
+          <Field label="Default execution mode">
+            <View class="gap-2">
+              <PermissionCards disabled={disabled()} />
+              <If when={generalDraft().defaultPermission === "unrestricted"}>
+                <Surface variant="danger" class="flex-row items-center gap-2 p-2.5">
+                  <Icon name="alert" size="xs" tone="danger" />
+                  <Text class="flex-1 text-[11.5px] leading-4 text-danger-foreground">
+                    Commands execute automatically without per-command approval.
+                  </Text>
+                </Surface>
+              </If>
+            </View>
+          </Field>
+        </CardContent>
+      </Card>
+
+      <Card soft>
+        <CardHeader>
+          <CardTitle>Generation & Context</CardTitle>
+          <CardDescription>Tune model reasoning depth, idle request timeout, and context compression budgets.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Field label="Reasoning effort">
+            <View style={{ width: 220, maxWidth: "100%" }}>
+              <OptionSelect
+                accessibilityLabel="Reasoning effort"
+                items={reasoningOptions}
+                value={generalDraft().reasoningEffort}
+                disabled={disabled()}
+                onChange={(value) => updateGeneralDraft({ reasoningEffort: (value ?? "default") as ReasoningEffort })}
+              />
+            </View>
+          </Field>
+
+          <Field
+            label="Idle request timeout"
+            error={generalFieldErrors().requestTimeoutMs}
+          >
+            <View class="gap-2">
+              <SegmentedControl
+                accessibilityLabel="Request timeout presets"
+                value={generalDraft().requestTimeoutMs}
+                options={timeoutPresets}
+                disabled={disabled()}
+                onChange={(value) => updateGeneralDraft({ requestTimeoutMs: value })}
+              />
+              <View class="flex-row items-center gap-2">
+                <View style={{ width: 140 }}>
+                  <SettingsInput
+                    value={generalDraft().requestTimeoutMs}
+                    readonly={disabled()}
+                    invalid={generalFieldErrors().requestTimeoutMs !== undefined}
+                    keyboardType="numeric"
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    accessibilityLabel="Request timeout in milliseconds"
+                    onChange={(event) => updateGeneralDraft({ requestTimeoutMs: event.value })}
+                  />
+                </View>
+                <Text class={textClasses.secondary}>ms</Text>
               </View>
-              <Text class={textClasses.secondary}>ms</Text>
             </View>
-          </View>
-        </Field>
-      </SettingsGroup>
+          </Field>
 
-      <SettingsGroup title="Context">
-        <Field
-          label="Token compression budget"
-          error={generalFieldErrors().contextBudgetTokens}
-        >
-          <View class="flex-row items-center gap-3">
-            <View style={{ width: 220 }}>
-              <SettingsInput
-                value={generalDraft().contextBudgetTokens}
-                readonly={disabled()}
-                invalid={generalFieldErrors().contextBudgetTokens !== undefined}
-                keyboardType="numeric"
-                autoCorrect={false}
-                autoCapitalize="none"
-                placeholder="Automatic"
-                accessibilityLabel="Token compression budget"
-                onChange={(event) => updateGeneralDraft({ contextBudgetTokens: event.value })}
-              />
+          <View class="flex-row flex-wrap gap-3">
+            <View class="min-w-[200px] flex-1">
+              <Field
+                label="Token compression budget"
+                error={generalFieldErrors().contextBudgetTokens}
+              >
+                <View class="flex-row items-center gap-2">
+                  <View class="min-w-0 flex-1">
+                    <SettingsInput
+                      value={generalDraft().contextBudgetTokens}
+                      readonly={disabled()}
+                      invalid={generalFieldErrors().contextBudgetTokens !== undefined}
+                      keyboardType="numeric"
+                      autoCorrect={false}
+                      autoCapitalize="none"
+                      placeholder="Automatic"
+                      accessibilityLabel="Token compression budget"
+                      onChange={(event) => updateGeneralDraft({ contextBudgetTokens: event.value })}
+                    />
+                  </View>
+                  <Text class={textClasses.secondary}>tokens</Text>
+                </View>
+              </Field>
             </View>
-            <Text class={textClasses.secondary}>tokens</Text>
-          </View>
-        </Field>
-        <Field
-          label="Character fallback"
-          error={generalFieldErrors().contextBudgetChars}
-        >
-          <View class="flex-row items-center gap-3">
-            <View style={{ width: 220 }}>
-              <SettingsInput
-                value={generalDraft().contextBudgetChars}
-                readonly={disabled()}
-                invalid={generalFieldErrors().contextBudgetChars !== undefined}
-                keyboardType="numeric"
-                autoCorrect={false}
-                autoCapitalize="none"
-                accessibilityLabel="Legacy character budget"
-                onChange={(event) => updateGeneralDraft({ contextBudgetChars: event.value })}
-              />
+            <View class="min-w-[200px] flex-1">
+              <Field
+                label="Character fallback"
+                error={generalFieldErrors().contextBudgetChars}
+              >
+                <View class="flex-row items-center gap-2">
+                  <View class="min-w-0 flex-1">
+                    <SettingsInput
+                      value={generalDraft().contextBudgetChars}
+                      readonly={disabled()}
+                      invalid={generalFieldErrors().contextBudgetChars !== undefined}
+                      keyboardType="numeric"
+                      autoCorrect={false}
+                      autoCapitalize="none"
+                      accessibilityLabel="Legacy character budget"
+                      onChange={(event) => updateGeneralDraft({ contextBudgetChars: event.value })}
+                    />
+                  </View>
+                  <Text class={textClasses.secondary}>chars</Text>
+                </View>
+              </Field>
             </View>
-            <Text class={textClasses.secondary}>chars</Text>
           </View>
-        </Field>
-      </SettingsGroup>
-
-      <View class="group flex-row flex-wrap items-center justify-between gap-4 pt-4">
-        <SaveStatusLine status={generalStatus()} idleText={generalDirty() ? "Unsaved changes" : ""} />
-        <View class="flex-row flex-wrap items-center justify-end gap-3">
-          <View class={isRegular() && !generalDirty() ? intentRevealClass : ""}>
+        </CardContent>
+        <CardFooter>
+          <View class="flex-row flex-wrap items-center gap-2">
             <Button
               variant="outline"
-              size="sm"
+              size="xs"
               label="Reset"
               disabled={!generalDirty() || disabled()}
               onPress={resetGeneralDraft}
             />
+            <SaveStatusLine status={generalStatus()} idleText={generalDirty() ? "Unsaved changes" : ""} />
           </View>
           <Button
             variant="primary"
-            size="md"
-            label={generalStatus().state === "saving" ? "Saving…" : "Save"}
+            size="sm"
+            icon="check"
+            label={generalStatus().state === "saving" ? "Saving…" : "Save changes"}
             busy={generalStatus().state === "saving"}
             disabled={!generalDirty() || disabled()}
             onPress={() => void saveGeneralSettings()}
           />
-        </View>
-      </View>
+        </CardFooter>
+      </Card>
     </View>
   );
 }

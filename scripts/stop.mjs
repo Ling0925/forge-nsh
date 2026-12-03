@@ -35,7 +35,11 @@ const stopped = await waitExit(info.servicePid, 5000);
 if (!stopped && info.servicePid) {
   try { process.kill(info.servicePid, "SIGKILL"); } catch {}
 }
+terminate(info.devPid);
 terminate(info.corePid);
-await waitExit(info.corePid, 1500);
+await Promise.all([
+  waitExit(info.devPid, 1500),
+  waitExit(info.corePid, 1500),
+]);
 rmSync(pidFile, { force: true });
 console.log("Forge NSH stopped.");

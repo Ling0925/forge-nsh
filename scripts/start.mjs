@@ -34,7 +34,7 @@ const child = spawn(process.execPath, [join(root, "scripts", "forge-nsh.mjs"), .
 });
 child.unref();
 
-const deadline = Date.now() + 10000;
+const deadline = Date.now() + 20000;
 while (Date.now() < deadline) {
   if (child.exitCode !== null) {
     console.error(`Forge NSH exited during startup with code ${child.exitCode}; see ${logFile}`);
@@ -43,7 +43,12 @@ while (Date.now() < deadline) {
   if (existsSync(pidFile)) {
     const info = readPid();
     if (info?.servicePid === child.pid) {
-      console.log(`Forge NSH started: ${info.url} (pid ${child.pid}, core pid ${info.corePid})`);
+      const extra = info.devPid ? `, dev pid ${info.devPid}` : "";
+      console.log(`Forge NSH started (${info.mode ?? "static"}): ${info.url} (pid ${child.pid}, core pid ${info.corePid}${extra})`);
+      if (info.pairingUrl) {
+        console.log(`Pairing code: ${info.pairingCode}`);
+        console.log(`Pairing URL:  ${info.pairingUrl}`);
+      }
       console.log(`Log: ${logFile}`);
       process.exit(0);
     }

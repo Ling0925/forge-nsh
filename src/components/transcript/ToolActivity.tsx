@@ -1,8 +1,12 @@
 import { horizontalSizeClass, signal, Text, View } from "nsh";
 import { Button as BaseButton, Collapsible } from "nsh/base";
 import { compactPath } from "../../format";
-import { focusRingClass, intentRevealClass, motionClasses, textClasses } from "../../theme";
+import type { DiffHunk } from "../../protocol";
+import { selectedDiffPath } from "../../review-store";
+import { activeRun, openReview } from "../../store";
+import { focusRingClass, intentRevealClass, motionClasses } from "../../theme";
 import {
+  describeTool,
   formatDuration,
   type ToolChangeItem,
   type ToolExecutionItem,
@@ -10,7 +14,6 @@ import {
 } from "../../transcript";
 import { Badge } from "../../ui/badge";
 import { Icon } from "../../ui/icon";
-import { Surface } from "../../ui/surface";
 import { CopyButton } from "./MessageRows";
 
 function diffSummary(changes: readonly ToolChangeItem[] | undefined): { added: number; removed: number } | undefined {
@@ -31,82 +34,283 @@ function diffSummary(changes: readonly ToolChangeItem[] | undefined): { added: n
   return hasCounts ? { added, removed } : undefined;
 }
 
-function ToolCard(props: { call: ToolExecutionItem }) {
+function groupSummary(calls: readonly ToolExecutionItem[]) {
+  let added = 0;
+  let removed = 0;
+  let hasDiff = false;
+  let totalMs = 0;
+  let hasDuration = false;
+  let errors = 0;
+  let pending = 0;
+  const files = new Set<string>();
+
+  for (const call of calls) {
+    if (call.status === "error") errors += 1;
+    else if (call.status === "pending") pending += 1;
+    if (call.durationMs !== undefined && Number.isFinite(call.durationMs)) {
+      totalMs += call.durationMs;
+      hasDuration = true;
+    }
+    for (const change of call.changes ?? []) {
+      files.add(change.path);
+      if (change.added !== undefined) {
+        added += change.added;
+        hasDiff = true;
+      }
+      if (change.removed !== undefined) {
+        removed += change.removed;
+        hasDiff = true;
+      }
+    }
+  }
+
+  return {
+    errors,
+    pending,
+    fileCount: files.size,
+    added,
+    removed,
+    hasDiff,
+    duration: hasDuration ? formatDuration(totalMs) : undefined,
+  };
+}
+
+function statusDotClass(status: ToolExecutionItem["status"]): string {
+  if (status === "error") return "bg-danger";
+  if (status === "pending") return "bg-primary animate-pulse motion-reduce:animate-none";
+  return "bg-success";
+}
+
+function DiffHunkView(props: { hunk: DiffHunk }) {
+  return (
+    <View class="gap-0">
+      <View class="bg-surface-soft px-2 py-0.5">
+        <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">
+          {`@@ -${props.hunk.oldStart},${props.hunk.oldLines} +${props.hunk.newStart},${props.hunk.newLines} @@`}
+        </Text>
+      </View>
+      {props.hunk.lines.map((line) => {
+        const isInsert = line.op === "insert";
+        const isDelete = line.op === "delete";
+        const prefix = isInsert ? "+ " : isDelete ? "- " : "  ";
+        const rowClass = isInsert
+          ? "bg-success-soft text-success-foreground"
+          : isDelete
+            ? "bg-danger-soft text-danger-foreground"
+            : "text-muted-foreground";
+        return (
+          <View class={`px-2 py-0 ${isInsert ? "bg-success-soft" : isDelete ? "bg-danger-soft" : ""}`}>
+            <Text class={`font-mono text-[11px] leading-4 selection:bg-selection ${rowClass}`}>
+              {prefix + line.text.replace(/\r?\n$/, "")}
+            </Text>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function FileChangeEvidence(props: { change: ToolChangeItem }) {
+  const hunks = () => props.change.patch?.hunks ?? [];
+  const omitted = () => props.change.patch?.omittedLines ?? 0;
+  return (
+    <View class="gap-1">
+      <BaseButton
+        onPress={() => {
+          selectedDiffPath.set(props.change.path);
+          openReview("changes");
+        }}
+        accessibilityLabel={`Open diff for ${props.change.path}`}
+        class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius-sm) px-1 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+      >
+        <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+          <Badge
+            tone={props.change.kind === "deleted" ? "danger" : props.change.kind === "created" ? "success" : "neutral"}
+            label={props.change.kind}
+          />
+          <Text
+            class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-foreground"
+            style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+          >
+            {compactPath(props.change.path, 56)}
+          </Text>
+        </View>
+        <If when={props.change.added !== undefined || props.change.removed !== undefined}>
+          <View class="flex-row items-center gap-1.5">
+            <If when={props.change.added !== undefined}>
+              <Text class="font-mono text-[11px] leading-4 text-success-foreground">+{props.change.added}</Text>
+            </If>
+            <If when={props.change.removed !== undefined}>
+              <Text class="font-mono text-[11px] leading-4 text-danger-foreground">-{props.change.removed}</Text>
+            </If>
+          </View>
+        </If>
+      </BaseButton>
+
+      <If when={hunks().length > 0}>
+        <View class="overflow-hidden rounded-(--radius-sm) bg-code">
+          {hunks().map((hunk) => <DiffHunkView hunk={hunk} />)}
+          <If when={omitted() > 0}>
+            <View class="bg-surface-soft px-2 py-0.5">
+              <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">
+                … {omitted()} lines omitted
+              </Text>
+            </View>
+          </If>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean }) {
+  const result = () => props.call.commandResult;
+  const statusLine = () => {
+    const res = result();
+    if (!res) return "";
+    const parts: string[] = [];
+    if (res.exitCode !== null) parts.push(`exit ${res.exitCode}`);
+    else if (res.signal) parts.push(`signal ${res.signal}`);
+    if (res.timedOut) parts.push("timed out");
+    if (res.spawnFailed) parts.push("spawn failed");
+    if (res.previewTruncated) parts.push("truncated");
+    return parts.join(" · ");
+  };
+  return (
+    <View class="gap-1.5">
+      <If when={props.call.command !== undefined && props.call.command.length > 0}>
+        <View class="group gap-0.5 rounded-(--radius-sm) bg-code px-2 py-1">
+          <View class="flex-row items-center justify-between gap-2">
+            <View selectable class="min-w-0 flex-1">
+              <Text class="font-mono text-[11px] leading-4 text-foreground selection:bg-selection">
+                $ {props.call.command}
+              </Text>
+            </View>
+            <View class={`min-h-6 ${props.isRegular ? intentRevealClass : ""}`}>
+              <CopyButton text={props.call.command ?? ""} accessibilityLabel="Copy command" />
+            </View>
+          </View>
+          <If when={props.call.cwd !== undefined && props.call.cwd.length > 0}>
+            <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">
+              cwd: {compactPath(props.call.cwd ?? "", 60)}
+            </Text>
+          </If>
+        </View>
+      </If>
+
+      <If when={result() !== undefined && result()!.stdout.length > 0}>
+        <View class="group gap-1">
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-[11px] font-medium leading-4 text-muted-foreground">stdout</Text>
+            <View class={`min-h-6 ${props.isRegular ? intentRevealClass : ""}`}>
+              <CopyButton text={result()!.stdout} accessibilityLabel="Copy stdout" />
+            </View>
+          </View>
+          <View selectable class="rounded-(--radius-sm) bg-code px-2 py-1.5">
+            <Text class="font-mono text-[11px] leading-4 text-code-foreground selection:bg-selection">
+              {result()!.stdout}
+            </Text>
+          </View>
+        </View>
+      </If>
+
+      <If when={result() !== undefined && result()!.stderr.length > 0}>
+        <View class="group gap-1">
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-[11px] font-medium leading-4 text-danger-foreground">stderr</Text>
+            <View class={`min-h-6 ${props.isRegular ? intentRevealClass : ""}`}>
+              <CopyButton text={result()!.stderr} accessibilityLabel="Copy stderr" />
+            </View>
+          </View>
+          <View selectable class="rounded-(--radius-sm) border border-danger-border bg-danger-soft px-2 py-1.5">
+            <Text class="font-mono text-[11px] leading-4 text-danger-foreground selection:bg-selection">
+              {result()!.stderr}
+            </Text>
+          </View>
+        </View>
+      </If>
+
+      <If when={statusLine().length > 0}>
+        <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">{statusLine()}</Text>
+      </If>
+    </View>
+  );
+}
+
+function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
   const expanded = signal(false);
   const isError = () => props.call.status === "error";
-  const isPending = () => props.call.status === "pending";
   const isRegular = () => horizontalSizeClass() === "regular";
+  const hasCommandEvidence = () =>
+    (props.call.command !== undefined && props.call.command.length > 0) ||
+    props.call.commandResult !== undefined;
+  const hasChanges = () => (props.call.changes?.length ?? 0) > 0;
   const hasDetails = () =>
+    hasCommandEvidence() ||
+    hasChanges() ||
     props.call.argumentsPretty !== undefined ||
-    props.call.output !== undefined ||
-    (props.call.changes?.length ?? 0) > 0;
+    props.call.output !== undefined;
   const duration = () => formatDuration(props.call.durationMs);
   const totals = () => diffSummary(props.call.changes);
+  const exitCode = () => props.call.commandResult?.exitCode;
+  const showGenericInput = () =>
+    props.call.argumentsPretty !== undefined && !hasCommandEvidence();
+  const showGenericOutput = () =>
+    props.call.output !== undefined && props.call.commandResult === undefined;
 
   return (
-    <Surface variant={isError() ? "danger" : "soft"} class="overflow-hidden">
+    <View>
       <Collapsible
         open={expanded()}
         reveal
         content={(
           <If when={hasDetails()}>
-            <View class="gap-4 px-4 pb-4 pt-2">
-              <If when={(props.call.changes?.length ?? 0) > 0}>
-                <View class="gap-2">
-                  <Text class="text-[14px] font-semibold leading-5 text-foreground">Changes</Text>
+            <View class="mb-2 ml-3.5 mr-2.5 gap-2 border-l border-border pl-2.5 pt-1">
+              <If when={hasCommandEvidence()}>
+                <CommandEvidence call={props.call} isRegular={isRegular()} />
+              </If>
+
+              <If when={hasChanges()}>
+                <View class="gap-1.5">
                   <Each of={props.call.changes ?? []} key={(change) => change.path}>
-                    {(change) => (
-                      <View class="flex-row items-center justify-between gap-3">
-                        <View class="min-w-0 flex-1 flex-row items-center gap-3">
-                          <Badge tone={change().kind === "deleted" ? "danger" : "neutral"} label={change().kind} />
-                          <Text class="min-w-0 flex-1 font-mono text-[14px] leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-                            {compactPath(change().path, 52)}
-                          </Text>
-                        </View>
-                        <If when={change().added !== undefined || change().removed !== undefined}>
-                          <View class="flex-row items-center gap-2">
-                            <If when={change().added !== undefined}>
-                              <Text class="font-mono text-[14px] leading-5 text-foreground">+{change().added}</Text>
-                            </If>
-                            <If when={change().removed !== undefined}>
-                              <Text class="font-mono text-[14px] leading-5 text-danger-foreground">-{change().removed}</Text>
-                            </If>
-                          </View>
-                        </If>
-                      </View>
-                    )}
+                    {(change) => <FileChangeEvidence change={change()} />}
                   </Each>
                 </View>
               </If>
 
-              <If when={props.call.argumentsPretty !== undefined}>
-                <View class="group gap-2">
+              <If when={showGenericInput()}>
+                <View class="group gap-1">
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-[14px] font-semibold leading-5 text-foreground">Input</Text>
-                    <View class={`min-h-8 ${isRegular() ? intentRevealClass : ""}`}>
+                    <Text class="text-[11px] font-medium leading-4 text-muted-foreground">Input</Text>
+                    <View class={`min-h-6 ${isRegular() ? intentRevealClass : ""}`}>
                       <CopyButton text={props.call.argumentsPretty ?? ""} accessibilityLabel={`Copy ${props.call.name} input`} />
                     </View>
                   </View>
-                  <View selectable>
-                    <Text class="font-mono text-[14px] leading-5 text-muted-foreground selection:bg-selection">
+                  <View selectable class="rounded-(--radius-sm) bg-code px-2 py-1.5">
+                    <Text class="font-mono text-[11px] leading-4 text-muted-foreground selection:bg-selection">
                       {props.call.argumentsPretty}
                     </Text>
                   </View>
                 </View>
               </If>
 
-              <If when={props.call.output !== undefined}>
-                <View class="group gap-2">
+              <If when={showGenericOutput()}>
+                <View class="group gap-1">
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class={`text-[14px] font-semibold leading-5 ${isError() ? "text-danger-foreground" : "text-foreground"}`}>
+                    <Text class={`text-[11px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-muted-foreground"}`}>
                       {isError() ? "Error" : "Output"}
                     </Text>
-                    <View class={`min-h-8 ${isRegular() ? intentRevealClass : ""}`}>
+                    <View class={`min-h-6 ${isRegular() ? intentRevealClass : ""}`}>
                       <CopyButton text={props.call.output ?? ""} accessibilityLabel={`Copy ${props.call.name} output`} />
                     </View>
                   </View>
-                  <View selectable>
-                    <Text class={`font-mono text-[14px] leading-5 selection:bg-selection ${isError() ? "text-danger-foreground" : "text-muted-foreground"}`}>
+                  <View
+                    selectable
+                    class={`rounded-(--radius-sm) border px-2 py-1.5 ${
+                      isError() ? "border-danger-border bg-danger-soft" : "border-border-subtle bg-code"
+                    }`}
+                  >
+                    <Text class={`font-mono text-[11px] leading-4 selection:bg-selection ${isError() ? "text-danger-foreground" : "text-code-foreground"}`}>
                       {props.call.output}
                     </Text>
                   </View>
@@ -121,55 +325,154 @@ function ToolCard(props: { call: ToolExecutionItem }) {
           disabled={!hasDetails()}
           onPress={() => expanded.update((value) => !value)}
           accessibilityLabel={`Toggle ${props.call.name} details`}
-          class={`w-full flex-row items-center gap-3 rounded-(--radius-lg) px-4 py-3 ${motionClasses.color} ${focusRingClass} ${
-            isError() ? "enabled:hover:bg-danger-hover" : "enabled:hover:bg-surface-hover"
+          class={`w-full flex-row items-center gap-2 px-2.5 py-1 ${motionClasses.color} ${focusRingClass} ${
+            isError() ? "enabled:hover:bg-danger-soft/60" : "enabled:hover:bg-surface-hover"
           }`}
+          style={{ minHeight: 26 }}
         >
-          <View
-            class={`size-2 shrink-0 rounded-full ${
-              isError()
-                ? "bg-danger"
-                : isPending()
-                  ? "bg-primary animate-pulse motion-reduce:animate-none"
-                  : "bg-muted-foreground"
-            }`}
-          />
-          <Text class="font-mono text-[14px] font-semibold leading-5 text-foreground">
-            {props.call.name}
+          <View class={`size-1.5 shrink-0 rounded-full ${statusDotClass(props.call.status)}`} />
+          <Icon name={props.call.icon} size="xs" tone={isError() ? "danger" : "muted"} />
+          <Text class={`text-[11.5px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-foreground"}`}>
+            {props.call.label}
           </Text>
           <Text
-            class="min-w-0 flex-1 text-[14px] leading-5 text-muted-foreground"
+            class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-muted-foreground"
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
           >
             {props.call.summary}
           </Text>
           <If when={totals() !== undefined}>
-            <View class="flex-row items-center gap-2">
-              <Text class="font-mono text-[14px] leading-5 text-foreground">+{totals()?.added ?? 0}</Text>
-              <Text class="font-mono text-[14px] leading-5 text-danger-foreground">-{totals()?.removed ?? 0}</Text>
+            <View class="flex-row items-center gap-1.5">
+              <Text class="font-mono text-[11px] leading-4 text-success-foreground">+{totals()?.added ?? 0}</Text>
+              <Text class="font-mono text-[11px] leading-4 text-danger-foreground">-{totals()?.removed ?? 0}</Text>
             </View>
           </If>
-          <If when={duration() !== undefined}>
-            <Text class={textClasses.secondary}>{duration()}</Text>
+          <If when={exitCode() !== undefined && exitCode() !== null && exitCode() !== 0}>
+            <Badge tone="danger" label={`exit ${exitCode()}`} />
           </If>
-          <If when={isError()}>
-            <Badge tone="danger" label="Error" />
+          <If when={duration() !== undefined}>
+            <Text class="font-mono text-[11px] leading-4 text-dim-foreground">{duration()}</Text>
           </If>
           <If when={hasDetails()}>
-            <Icon name={expanded() ? "chevron-down" : "chevron-right"} tone="muted" />
+            <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
           </If>
         </BaseButton>
       </Collapsible>
-    </Surface>
+    </View>
   );
 }
 
-export function ToolGroupRow(props: { item: ToolGroupTranscriptItem }) {
+export function ToolGroupRow(props: { item: ToolGroupTranscriptItem; embedded?: boolean }) {
+  const isSingle = () => props.item.calls.length === 1;
+  const stats = () => groupSummary(props.item.calls);
+  const groupOpen = signal(
+    props.item.calls.length <= 4 ||
+    props.item.calls.some((call) => call.status === "pending" || call.status === "error"),
+  );
+  const dotClass = () => stats().errors > 0
+    ? "bg-danger"
+    : stats().pending > 0
+      ? "bg-primary animate-pulse motion-reduce:animate-none"
+      : "bg-success";
+
   return (
-    <View class="gap-3">
-      <Each of={props.item.calls} key={(call) => call.id}>
-        {(call) => <ToolCard call={call()} />}
-      </Each>
+    <View
+      class={props.embedded
+        ? `overflow-hidden ${motionClasses.color} ${stats().pending > 0 ? "bg-primary-soft/20" : "bg-transparent"}`
+        : `overflow-hidden rounded-(--radius-lg) border bg-surface-soft/75 ${motionClasses.color} ${
+            stats().errors > 0
+              ? "border-danger/30"
+              : stats().pending > 0
+                ? "border-primary/35"
+                : "border-border-subtle/80"
+          }`}
+    >
+      <If
+        when={!isSingle()}
+        else={<ToolRow call={props.item.calls[0]!} />}
+      >
+        <Collapsible
+          open={groupOpen()}
+          reveal
+          content={(
+            <View class="border-t border-border-subtle">
+              <Each of={props.item.calls} key={(call) => call.id}>
+                {(call) => <ToolRow call={call()} indented />}
+              </Each>
+            </View>
+          )}
+        >
+          <BaseButton
+            selected={groupOpen()}
+            onPress={() => groupOpen.update((value) => !value)}
+            accessibilityLabel={`Toggle ${props.item.calls.length} tool steps`}
+            class={`w-full flex-row items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+          >
+            <View class="min-w-0 flex-1 flex-row items-center gap-2">
+              <View class={`size-1.5 shrink-0 rounded-full ${dotClass()}`} />
+              <Icon name="layers" size="xs" tone={stats().pending > 0 ? "accent" : "muted"} />
+              <Text class="text-[11.5px] font-medium leading-4 text-foreground">
+                {props.item.calls.length} steps
+                {stats().errors > 0 ? ` · ${stats().errors} failed` : ""}
+              </Text>
+              <If when={stats().fileCount > 0}>
+                <Text class="text-[11px] leading-4 text-muted-foreground">
+                  {stats().fileCount} {stats().fileCount === 1 ? "file" : "files"}
+                </Text>
+              </If>
+            </View>
+            <View class="flex-row items-center gap-2">
+              <If when={stats().hasDiff}>
+                <View class="flex-row items-center gap-1.5">
+                  <Text class="font-mono text-[11px] leading-4 text-success-foreground">+{stats().added}</Text>
+                  <Text class="font-mono text-[11px] leading-4 text-danger-foreground">-{stats().removed}</Text>
+                </View>
+              </If>
+              <If when={stats().duration !== undefined}>
+                <Text class="font-mono text-[11px] leading-4 text-dim-foreground">{stats().duration}</Text>
+              </If>
+              <Icon name={groupOpen() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
+            </View>
+          </BaseButton>
+        </Collapsible>
+      </If>
+    </View>
+  );
+}
+
+export function LiveToolRow() {
+  const run = () => activeRun();
+  const toolName = () => run().currentTool ?? "tool";
+  const descriptor = () => describeTool(toolName());
+  const previewBadge = () => {
+    const stats = run().toolPreviewStats;
+    if (!stats) return undefined;
+    if (stats.linesAdded !== undefined || stats.linesRemoved !== undefined) {
+      return `+${stats.linesAdded ?? 0} -${stats.linesRemoved ?? 0}`;
+    }
+    if (stats.argsChars !== undefined && stats.argsChars > 0) {
+      return `${stats.argsChars} chars`;
+    }
+    return undefined;
+  };
+  const isPreparing = () => run().toolPreviewStats !== undefined;
+  return (
+    <View
+      class={`flex-row items-center gap-2 rounded-(--radius-lg) border border-primary/35 bg-primary-soft/30 px-2.5 py-1.5 ${motionClasses.color}`}
+      style={{ minHeight: 28 }}
+    >
+      <View class="size-1.5 shrink-0 rounded-full bg-primary animate-pulse motion-reduce:animate-none" />
+      <Icon name={descriptor().icon} size="xs" tone="accent" />
+      <Text class="text-[11.5px] font-medium leading-4 text-foreground">{descriptor().label}</Text>
+      <Text
+        class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-muted-foreground"
+        style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+      >
+        {run().currentToolTarget ?? (isPreparing() ? "Preparing…" : "Running…")}
+      </Text>
+      <If when={previewBadge() !== undefined}>
+        <Text class="font-mono text-[11px] leading-4 text-dim-foreground">{previewBadge()}</Text>
+      </If>
     </View>
   );
 }

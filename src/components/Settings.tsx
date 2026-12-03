@@ -11,32 +11,47 @@ import {
 import { textClasses } from "../theme";
 import { Badge, type BadgeTone } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Icon } from "../ui/icon";
+import { Icon, type IconName } from "../ui/icon";
 import { Surface } from "../ui/surface";
 import { GeneralSettings } from "./settings/GeneralSettings";
+import { IntegrationsSettings } from "./settings/IntegrationsSettings";
 import { ProviderSettings } from "./settings/ProviderSettings";
+import { SecuritySettings } from "./settings/SecuritySettings";
+import { SuperAgentSettings } from "./settings/SuperAgentSettings";
 
 const sections: readonly {
   id: SettingsSection;
   title: string;
+  icon: IconName;
 }[] = [
-  { id: "provider", title: "Providers" },
-  { id: "general", title: "General" },
+  { id: "provider", title: "Providers", icon: "sparkles" },
+  { id: "general", title: "General", icon: "settings" },
+  { id: "superagent", title: "Super-agent", icon: "bot" },
+  { id: "integrations", title: "Integrations", icon: "layers" },
+  { id: "security", title: "Security", icon: "shield" },
 ];
 
 function NavItem(props: { item: (typeof sections)[number] }) {
   const active = () => settingsSection() === props.item.id;
   return (
-    <Button
-      variant="nav"
-      selected={active()}
-      onPress={() => settingsSection.set(props.item.id)}
-      accessibilityLabel={`Open ${props.item.title} settings`}
-    >
-      <Text class={`text-[14px] leading-5 ${active() ? "font-semibold text-foreground" : "font-normal text-muted-foreground"}`}>
-        {props.item.title}
-      </Text>
-    </Button>
+    <View class="relative flex-row items-center">
+      <If when={active()}>
+        <View class="pointer-events-none absolute left-0.5 z-10 h-4 w-[2px] rounded-full bg-primary" />
+      </If>
+      <Button
+        variant="nav"
+        selected={active()}
+        onPress={() => settingsSection.set(props.item.id)}
+        accessibilityLabel={`Open ${props.item.title} settings`}
+      >
+        <View class="flex-row items-center gap-2">
+          <Icon name={props.item.icon} size="xs" tone={active() ? "accent" : "muted"} />
+          <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-foreground" : "font-normal text-muted-foreground"}`}>
+            {props.item.title}
+          </Text>
+        </View>
+      </Button>
+    </View>
   );
 }
 
@@ -80,28 +95,28 @@ function SettingsUnavailable() {
 function SettingsRail() {
   return (
     <View
-      class="h-full bg-sidebar py-6"
-      style={{ width: 264, flexShrink: 0 }}
+      class="h-full border-r border-border-subtle bg-sidebar py-3"
+      style={{ width: 200, flexShrink: 0 }}
       role="navigation"
       accessibilityLabel="Settings navigation"
     >
-      <View class="gap-6 px-6">
+      <View class="gap-3 px-3">
         <Button
           variant="ghost"
-          size="sm"
+          size="xs"
           icon="arrow-left"
-          class="w-fit px-2"
+          class="w-fit px-1.5"
           label="Back"
           onPress={() => void requestCloseSettings()}
           accessibilityLabel="Back to workbench"
         />
-        <View class="flex-row items-center gap-3">
-          <Icon name="settings" />
+        <View class="flex-row items-center gap-2 px-1">
+          <Icon name="settings" size="sm" />
           <Text class={textClasses.title}>Settings</Text>
         </View>
       </View>
 
-      <View class="gap-1 px-4 pt-8">
+      <View class="gap-0.5 px-2 pt-4">
         <Each of={sections} key={(item) => item.id}>
           {(item) => <NavItem item={item()} />}
         </Each>
@@ -115,10 +130,11 @@ function SettingsContentHeader() {
   const badge = () => statusBadge();
   return (
     <View
-      class="flex-row flex-wrap items-center justify-between gap-4 bg-background px-8 py-5"
-      style={{ minHeight: 72 }}
+      class="flex-row flex-wrap items-center justify-between gap-3 border-b border-border-subtle bg-background px-5 py-2.5"
+      style={{ minHeight: 44 }}
     >
-      <View class="min-w-0 flex-row items-center gap-3">
+      <View class="min-w-0 flex-row items-center gap-2">
+        <Icon name={current().icon} size="sm" tone="accent" />
         <Text class={textClasses.title}>{current().title}</Text>
         <Badge dot tone={badge().tone} label={badge().label} />
       </View>
@@ -133,6 +149,7 @@ function SettingsContentHeader() {
       >
         <Icon
           name="refresh"
+          size="sm"
           tone={settingsLoadState() === "loading" || connectionState() !== "online" ? "disabled" : "muted"}
         />
       </Button>
@@ -143,11 +160,11 @@ function SettingsContentHeader() {
 function CompactSettingsHeader() {
   const badge = () => statusBadge();
   return (
-    <View class="gap-4 bg-background px-6 py-4">
-      <View class="flex-row items-center justify-between gap-3">
+    <View class="gap-2 border-b border-border-subtle bg-background px-3 py-2">
+      <View class="flex-row items-center justify-between gap-2">
         <Button
           variant="ghost"
-          size="sm"
+          size="xs"
           icon="arrow-left"
           label="Back"
           onPress={() => void requestCloseSettings()}
@@ -167,32 +184,40 @@ function CompactSettingsHeader() {
         >
           <Icon
             name="refresh"
+            size="sm"
             tone={settingsLoadState() === "loading" || connectionState() !== "online" ? "disabled" : "muted"}
           />
         </Button>
       </View>
-      <View
-        class="flex-row gap-1 rounded-(--radius-lg) bg-surface-soft p-1"
-        role="tablist"
-        accessibilityLabel="Settings sections"
+      <Scroll
+        horizontal
+        class="w-full rounded-(--radius-lg) bg-surface-soft p-0.5"
+        contentClass="flex-row items-center gap-1"
       >
-        <Each of={sections} key={(item) => item.id}>
-          {(item) => {
-            const active = () => settingsSection() === item().id;
-            return (
-              <Button
-                variant={active() ? "secondary" : "ghost"}
-                size="sm"
-                class={`flex-1 ${active() ? "bg-surface-raised font-semibold" : ""}`}
-                label={item().title}
-                selected={active()}
-                onPress={() => settingsSection.set(item().id)}
-                accessibilityLabel={`Open ${item().title} settings`}
-              />
-            );
-          }}
-        </Each>
-      </View>
+        <View
+          class="flex-row items-center gap-1"
+          role="tablist"
+          accessibilityLabel="Settings sections"
+        >
+          <Each of={sections} key={(item) => item.id}>
+            {(item) => {
+              const active = () => settingsSection() === item().id;
+              return (
+                <Button
+                  variant={active() ? "secondary" : "ghost"}
+                  size="xs"
+                  icon={item().icon}
+                  class={`shrink-0 px-2.5 ${active() ? "bg-surface-raised font-semibold" : ""}`}
+                  label={item().title}
+                  selected={active()}
+                  onPress={() => settingsSection.set(item().id)}
+                  accessibilityLabel={`Open ${item().title} settings`}
+                />
+              );
+            }}
+          </Each>
+        </View>
+      </Scroll>
     </View>
   );
 }
@@ -216,18 +241,30 @@ export function SettingsScreen() {
         </If>
 
         <If when={coreSettings() !== undefined} else={<SettingsUnavailable />}>
-          <Scroll class="min-h-0 flex-1" contentClass="px-8 py-8">
-            <View class="mx-auto w-full max-w-[840px] gap-8">
+          <Scroll class="min-h-0 flex-1" contentClass={isRegular() ? "px-5 py-4" : "px-3 py-3"}>
+            <View class="mx-auto w-full max-w-[740px] gap-6">
               <If when={settingsLoadState() === "error" && settingsLoadError() !== undefined}>
-                <Surface variant="danger" class="flex-row items-center gap-3 p-4" role="alert">
-                  <Icon name="alert" tone="danger" />
-                  <Text class="flex-1 text-[14px] leading-5 text-danger-foreground">
+                <Surface variant="danger" class="flex-row items-center gap-2 p-3" role="alert">
+                  <Icon name="alert" size="sm" tone="danger" />
+                  <Text class="flex-1 text-[12px] leading-4 text-danger-foreground">
                     {settingsLoadError()}
                   </Text>
                 </Surface>
               </If>
-              <If when={settingsSection() === "provider"} else={<GeneralSettings />}>
+              <If when={settingsSection() === "provider"}>
                 <ProviderSettings />
+              </If>
+              <If when={settingsSection() === "general"}>
+                <GeneralSettings />
+              </If>
+              <If when={settingsSection() === "superagent"}>
+                <SuperAgentSettings />
+              </If>
+              <If when={settingsSection() === "integrations"}>
+                <IntegrationsSettings />
+              </If>
+              <If when={settingsSection() === "security"}>
+                <SecuritySettings />
               </If>
             </View>
           </Scroll>

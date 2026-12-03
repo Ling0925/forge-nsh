@@ -1,0 +1,450 @@
+import { Clipboard, effect, horizontalSizeClass, type InputRef, Scroll, signal, Text, View } from "nsh";
+import { Button as BaseButton, Input, Terminal, type TerminalRef } from "nsh/base";
+import { attentionDotClass } from "../../fleet";
+import { openPtyWebSocket, type PtyPaneSummary, ptyReadTail } from "../../pty-client";
+import {
+  activePaneId,
+  adjustTerminalFontSize,
+  closePane,
+  ptyBusy,
+  ptyPanes,
+  restartPaneById,
+  settlePaneById,
+  spawnThreadPane,
+  terminalFontSize,
+  togglePaneZoom,
+  zoomedPaneId,
+} from "../../pty-store";
+import { focusRingClass, intentRevealClass, motionClasses, textClasses } from "../../theme";
+import { Button } from "../../ui/button";
+import { Icon } from "../../ui/icon";
+
+const MOBILE_QUICK_KEYS: readonly { label: string; seq: string; title: string }[] = [
+  { label: "Esc", seq: "\x1b", title: "Escape" },
+  { label: "Tab", seq: "\t", title: "Tab" },
+  { label: "Ctrl+C", seq: "\x03", title: "Interrupt (Ctrl+C)" },
+  { label: "Ctrl+D", seq: "\x04", title: "EOF (Ctrl+D)" },
+  { label: "Ctrl+L", seq: "\x0c", title: "Clear screen (Ctrl+L)" },
+  { label: "↑", seq: "\x1b[A", title: "Up arrow" },
+  { label: "↓", seq: "\x1b[B", title: "Down arrow" },
+  { label: "←", seq: "\x1b[D", title: "Left arrow" },
+  { label: "→", seq: "\x1b[C", title: "Right arrow" },
+  { label: "y", seq: "y\r", title: "Send y + Enter" },
+  { label: "n", seq: "n\r", title: "Send n + Enter" },
+  { label: "↵", seq: "\r", title: "Enter" },
+];
+
+export function TerminalPane(props: {
+  paneId: string;
+  compactHeader?: boolean;
+}) {
+  let termRef: TerminalRef | undefined;
+  let mobileInputRef: InputRef | undefined;
+  let socket: WebSocket | undefined;
+  let pendingWrite = "";
+  let flushFrame: number | undefined;
+  let resizeTimer: number | undefined;
+  let lastCols = 120;
+  let lastRows = 32;
+
+  const connected = signal(false);
+  const mobileDraft = signal("");
+  const showInputBar = signal(false);
+  const copiedTail = signal(false);
+  const pane = (): PtyPaneSummary | undefined => ptyPanes().find((p) => p.id === props.paneId);
+  const isRegular = () => horizontalSizeClass() === "regular";
+  const isZoomed = () => zoomedPaneId() === props.paneId;
+  const inputBarVisible = () => !isRegular() || showInputBar();
+
+  const fitScreenNow = () => {
+    if (socket && socket.readyState === WebSocket.OPEN && lastCols >= 10 && lastRows >= 4) {
+      socket.send(JSON.stringify({ type: "resize", cols: lastCols, rows: lastRows, force: true }));
+    }
+  };
+
+  const copyScreenTail = async () => {
+    try {
+      const text = await ptyReadTail(props.paneId, 120);
+      if (!text.trim()) return;
+      await Clipboard.writeText(text);
+      copiedTail.set(true);
+      setTimeout(() => copiedTail.set(false), 1600);
+    } catch {
+      // Ignore copy errors.
+    }
+  };
+
+  const flushOutput = () => {
+    flushFrame = undefined;
+    if (!pendingWrite || !termRef) return;
+    const chunk = pendingWrite;
+    pendingWrite = "";
+    termRef.write(chunk);
+  };
+
+  const enqueueOutput = (chunk: string) => {
+    if (!chunk) return;
+    pendingWrite += chunk;
+    if (flushFrame === undefined) {
+      flushFrame = requestAnimationFrame(flushOutput);
+    }
+  };
+
+  const sendRaw = (data: string) => {
+    if (!data) return;
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: "input", data }));
+    }
+  };
+
+  const submitMobileDraft = () => {
+    const value = mobileDraft();
+    mobileDraft.set("");
+    sendRaw(`${value}\r`);
+  };
+
+  effect(() => {
+    const id = props.paneId;
+    let disposed = false;
+    let reconnectTimer: number | undefined;
+
+    const connect = () => {
+      if (disposed) return;
+      const ws = openPtyWebSocket(id);
+      socket = ws;
+
+      ws.onopen = () => {
+        if (disposed || socket !== ws) return;
+        connected.set(true);
+        ws.send(JSON.stringify({ type: "resize", cols: lastCols, rows: lastRows }));
+      };
+
+      ws.onmessage = (event) => {
+        if (disposed || socket !== ws || typeof event.data !== "string") return;
+        try {
+          const msg = JSON.parse(event.data) as { type?: string; data?: string };
+          if (msg.type === "snapshot") {
+            pendingWrite = "";
+            if (termRef) {
+              termRef.reset();
+              if (msg.data) termRef.write(msg.data);
+            } else if (msg.data) {
+              enqueueOutput(msg.data);
+            }
+          } else if (msg.type === "data" && msg.data) {
+            enqueueOutput(msg.data);
+          }
+        } catch {
+          // Ignore malformed control messages.
+        }
+      };
+
+      ws.onclose = () => {
+        if (socket === ws) socket = undefined;
+        connected.set(false);
+        if (!disposed && ptyPanes().some((p) => p.id === id)) {
+          reconnectTimer = setTimeout(connect, 1600);
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
+      if (resizeTimer !== undefined) {
+        clearTimeout(resizeTimer);
+        resizeTimer = undefined;
+      }
+      if (flushFrame !== undefined) {
+        cancelAnimationFrame(flushFrame);
+        flushFrame = undefined;
+      }
+      pendingWrite = "";
+      if (socket) {
+        const s = socket;
+        socket = undefined;
+        s.onopen = null;
+        s.onmessage = null;
+        s.onclose = null;
+        if (s.readyState !== WebSocket.CLOSED) s.close();
+      }
+    };
+  });
+
+  const handleData = (event: { data: string }) => {
+    sendRaw(event.data);
+  };
+
+  // Debounce PTY resize notifications so mobile soft-keyboard transitions never spam SIGWINCH.
+  const handleResize = (event: { cols: number; rows: number }) => {
+    if (event.cols < 10 || event.rows < 4) return;
+    lastCols = event.cols;
+    lastRows = event.rows;
+    if (resizeTimer !== undefined) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      resizeTimer = undefined;
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "resize", cols: lastCols, rows: lastRows }));
+      }
+    }, 120);
+  };
+
+  const splitHere = (axis: "horizontal" | "vertical") => {
+    const current = pane();
+    if (!current) return;
+    activePaneId.set(current.id);
+    void spawnThreadPane({
+      threadId: current.threadId,
+      workspace: current.workspace,
+      cwd: current.cwd,
+      preset: "shell",
+      asSplit: axis,
+    });
+  };
+
+  return (
+    <View class="group min-h-0 flex-1 overflow-hidden bg-code">
+      <If when={props.compactHeader !== true}>
+        <View class="flex-row items-center justify-between gap-2 bg-surface-soft px-2.5 py-1" style={{ minHeight: 28 }}>
+          <View class="min-w-0 flex-1 flex-row items-center gap-2">
+            <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane()?.state ?? "idle")}`} />
+            <Text
+              class="text-[11.5px] font-semibold leading-4 text-foreground"
+              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+            >
+              {pane()?.title ?? "Terminal"}
+            </Text>
+            <Text
+              class={`${textClasses.secondary} min-w-0 flex-1 font-mono`}
+              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+            >
+              {connected() ? (pane()?.reason ?? "Shell") : "Connecting…"}
+            </Text>
+          </View>
+
+          <View class="flex-row items-center gap-0.5">
+            <If when={pane()?.exited === true}>
+              <Button
+                variant="secondary"
+                size="xs"
+                icon="refresh"
+                label="Restart"
+                disabled={ptyBusy()}
+                onPress={() => void restartPaneById(props.paneId)}
+                accessibilityLabel="Restart exited terminal"
+              />
+            </If>
+            <If when={pane()?.state === "done" || pane()?.state === "blocked"}>
+              <Button
+                variant="ghost"
+                size="icon"
+                class="size-6 min-h-6"
+                onPress={() => void settlePaneById(props.paneId)}
+                accessibilityLabel="Settle terminal status"
+                tooltip="Settle"
+              >
+                <Icon name="check" size="xs" tone="accent" />
+              </Button>
+            </If>
+
+            <If when={isRegular()}>
+              <View class={`flex-row items-center gap-0.5 ${intentRevealClass}`}>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  label={copiedTail() ? "Copied" : "Copy"}
+                  onPress={() => void copyScreenTail()}
+                  tooltip="Copy recent terminal output"
+                />
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  label="Clear"
+                  onPress={() => termRef?.reset()}
+                  tooltip="Clear scrollback display"
+                />
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  label="A-"
+                  onPress={() => adjustTerminalFontSize(-1)}
+                  accessibilityLabel="Decrease terminal font size"
+                />
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  label="A+"
+                  onPress={() => adjustTerminalFontSize(1)}
+                  accessibilityLabel="Increase terminal font size"
+                />
+                <Button
+                  variant={showInputBar() ? "secondary" : "ghost"}
+                  size="xs"
+                  label="Input"
+                  onPress={() => showInputBar.update((v) => !v)}
+                  tooltip="Toggle IME input bar"
+                />
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  label="Split"
+                  onPress={() => splitHere("horizontal")}
+                  accessibilityLabel="Split terminal right"
+                  tooltip="Split right (⌘D)"
+                />
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  label={isZoomed() ? "Unzoom" : "Zoom"}
+                  onPress={() => togglePaneZoom(props.paneId)}
+                  accessibilityLabel="Toggle terminal zoom"
+                  tooltip="Zoom pane (⌘⇧Z)"
+                />
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  class="size-6 min-h-6"
+                  onPress={() => void closePane(props.paneId)}
+                  accessibilityLabel="Close terminal pane"
+                  tooltip="Close pane"
+                >
+                  <Icon name="close" size="xs" tone="muted" />
+                </Button>
+              </View>
+            </If>
+
+            <If when={!isRegular()}>
+              <Button
+                variant="ghost"
+                size="icon"
+                class="size-6 min-h-6"
+                onPress={() => void closePane(props.paneId)}
+                accessibilityLabel="Close terminal pane"
+              >
+                <Icon name="close" size="xs" tone="muted" />
+              </Button>
+            </If>
+          </View>
+        </View>
+      </If>
+
+      <If when={pane()?.exited === true && props.compactHeader === true}>
+        <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-2.5 py-1.5">
+          <Text class="font-mono text-[11px] leading-4 text-muted-foreground">
+            Exited ({pane()?.exitCode ?? 0})
+          </Text>
+          <Button
+            variant="secondary"
+            size="xs"
+            icon="refresh"
+            label="Restart"
+            disabled={ptyBusy()}
+            onPress={() => void restartPaneById(props.paneId)}
+          />
+        </View>
+      </If>
+
+      <If
+        when={isRegular()}
+        else={(
+          <BaseButton
+            onPress={() => mobileInputRef?.focus()}
+            accessibilityLabel="Tap to type in terminal"
+            class="min-h-0 flex-1 items-stretch justify-start px-1.5 py-1"
+          >
+            <Terminal
+              ref={(ref) => {
+                termRef = ref;
+                if (pendingWrite) flushOutput();
+              }}
+              scrollback={4000}
+              fontSize={Math.max(10, terminalFontSize() - 1)}
+              lineHeight={Math.max(14, terminalFontSize() + 3)}
+              accessibilityLabel={pane()?.title ?? "Interactive terminal"}
+              onData={handleData}
+              onResize={handleResize}
+              class="h-full w-full"
+            />
+          </BaseButton>
+        )}
+      >
+        <View class="min-h-0 flex-1 px-1.5 py-1">
+          <Terminal
+            ref={(ref) => {
+              termRef = ref;
+              if (pendingWrite) flushOutput();
+            }}
+            scrollback={4000}
+            fontSize={terminalFontSize()}
+            lineHeight={terminalFontSize() + 5}
+            accessibilityLabel={pane()?.title ?? "Interactive terminal"}
+            onData={handleData}
+            onResize={handleResize}
+            class="h-full w-full"
+          />
+        </View>
+      </If>
+
+      <If when={inputBarVisible()}>
+        <View class="gap-1.5 border-t border-border-subtle bg-sidebar px-2 py-1.5">
+          <Scroll horizontal contentClass="flex-row items-center gap-1">
+            {MOBILE_QUICK_KEYS.map((key) => (
+              <BaseButton
+                onPress={() => sendRaw(key.seq)}
+                accessibilityLabel={key.title}
+                class={`rounded-(--radius) bg-surface-soft px-2 py-0.5 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                style={{ minHeight: 26 }}
+              >
+                <Text class="font-mono text-[11px] font-medium leading-4 text-foreground">
+                  {key.label}
+                </Text>
+              </BaseButton>
+            ))}
+            <BaseButton
+              onPress={fitScreenNow}
+              accessibilityLabel="Fit terminal width to this screen"
+              class={`rounded-(--radius) bg-surface-soft px-2 py-0.5 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              style={{ minHeight: 26 }}
+            >
+              <Text class="font-mono text-[11px] font-medium leading-4 text-muted-foreground">Fit</Text>
+            </BaseButton>
+            <BaseButton
+              onPress={() => void copyScreenTail()}
+              accessibilityLabel="Copy recent terminal output"
+              class={`rounded-(--radius) bg-surface-soft px-2 py-0.5 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              style={{ minHeight: 26 }}
+            >
+              <Text class="font-mono text-[11px] font-medium leading-4 text-muted-foreground">
+                {copiedTail() ? "Copied" : "Copy"}
+              </Text>
+            </BaseButton>
+          </Scroll>
+
+          <View class="flex-row items-center gap-1.5">
+            <Input
+              ref={(ref) => { mobileInputRef = ref; }}
+              value={mobileDraft()}
+              onChange={(event) => mobileDraft.set(event.value)}
+              onSubmit={submitMobileDraft}
+              submitBehavior="submit"
+              placeholder="Type command or message…"
+              accessibilityLabel="Terminal command input"
+              class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1 font-mono text-[12px] leading-4 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              style={{ minHeight: 34 }}
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              icon="send"
+              label="Send"
+              onPress={submitMobileDraft}
+              accessibilityLabel="Send input to terminal"
+            />
+          </View>
+        </View>
+      </If>
+    </View>
+  );
+}

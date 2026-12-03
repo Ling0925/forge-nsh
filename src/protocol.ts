@@ -23,14 +23,275 @@ export interface SessionSummary {
   title: string;
   workspace: string;
   originWorkspace?: string;
+  projectId?: string;
   model: string;
   createdAt: string;
   updatedAt: string;
   status: SessionStatus;
   providerSourceId?: string;
   parentSessionId?: string;
+  dispatchedBySessionId?: string;
+  agentProfileId?: string;
   agentProfileName?: string;
+  agentRole?: { kind: "router" | "worker" | "dispatcher"; ownerId: string };
   archived?: boolean;
+}
+
+export type DispatcherNoticeKind =
+  | "dispatched"
+  | "approval_requested"
+  | "approval_resolved"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted";
+
+export interface DispatcherApprovalInfo {
+  id: string;
+  toolName: string;
+  summary: string;
+  command?: string;
+}
+
+export interface DispatcherNoticePayload {
+  noticeId: string;
+  childSessionId: string;
+  runId?: string;
+  kind: DispatcherNoticeKind;
+  title: string;
+  projectId?: string;
+  workspace: string;
+  status: SessionStatus;
+  action?: "created" | "continued" | "steered" | "queued";
+  summary?: string;
+  changesCount?: number;
+  approval?: DispatcherApprovalInfo;
+  approvalId?: string;
+  approved?: boolean;
+  messageIndex?: number;
+}
+
+export interface DispatcherEvent {
+  type: "dispatcher_update";
+  dispatcherSessionId: string;
+  timestamp: string;
+  notice: DispatcherNoticePayload;
+}
+
+export interface ProjectInput {
+  id: string;
+  name: string;
+  description?: string;
+  primaryWorkspace: string;
+  additionalFolders: readonly string[];
+}
+
+export interface Project extends ProjectInput {
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SaveProjectInput {
+  project: ProjectInput;
+  expectedRevision?: number;
+}
+
+export interface RemoveProjectInput {
+  projectId: string;
+  expectedRevision?: number;
+  deleteMemory?: boolean;
+}
+
+export interface TaskPlanStep {
+  step: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
+export interface TaskPlan {
+  id?: string;
+  title?: string;
+  explanation: string;
+  steps: readonly TaskPlanStep[];
+}
+
+export interface AdvisorRequest {
+  id: string;
+  parentSessionId: string;
+  parentRunId: string;
+  childSessionId: string;
+  toolCallId: string;
+  question: string;
+  context?: string;
+  options?: readonly string[];
+  recommendation?: string;
+  status: "pending" | "answered" | "cancelled" | "expired" | "interrupted";
+  createdAt: string;
+  updatedAt: string;
+  deadlineAt: string;
+  answer?: string;
+  nextInstruction?: string;
+}
+
+export interface AgentWorktreeInfo {
+  repository: string;
+  worktree: string;
+  baseRevision: string;
+}
+
+export interface QueuedInput {
+  inputId: string;
+  sessionId: string;
+  origin?: "background_task" | "superagent";
+  sequence: number;
+  state: "queued" | "bound" | "consumed" | "cancelled" | "uncertain" | "blocked";
+  acceptedAt: string;
+  updatedAt: string;
+  runId: string | null;
+  input: {
+    sessionId: string;
+    prompt: string;
+    mode?: "build" | "plan";
+    permission?: PermissionPreference;
+    model?: string;
+  } | null;
+  reason?: string;
+}
+
+export interface InputQueueSnapshot {
+  sessionId: string;
+  paused: boolean;
+  reason?: string;
+  items: readonly QueuedInput[];
+}
+
+export interface CheckpointDto {
+  id: string;
+  sessionId: string;
+  toolCallId: string;
+  path: string;
+  kind: "created" | "modified";
+  state: "pending" | "completed" | "restored";
+  createdAt: string;
+  completedAt?: string;
+  restoredAt?: string;
+}
+
+export interface WorkspaceFileEntryDto {
+  name: string;
+  path: string;
+  kind: "directory" | "file";
+  sizeBytes?: number;
+  updatedAt?: string;
+}
+
+export interface WorkspaceDirectoryListingDto {
+  workspace: string;
+  path: string;
+  parentPath: string | null;
+  entries: readonly WorkspaceFileEntryDto[];
+  truncated: boolean;
+}
+
+export interface WorkspaceFilePreviewDto {
+  path: string;
+  sizeBytes: number;
+  content: string;
+  truncated: boolean;
+  binary: boolean;
+}
+
+export interface WorkspaceDirectoryPage {
+  path: string;
+  parent: string | null;
+  directories: readonly { name: string; path: string }[];
+  truncated: boolean;
+}
+
+export interface UsageStatsDto {
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalCachedTokens: number;
+  totalTokens: number;
+  totalSessions: number;
+  totalRuns: number;
+  averageCacheRate: number;
+  models: readonly {
+    model: string;
+    totalTokens: number;
+    runCount: number;
+    sessionCount: number;
+    estimatedCostUsd?: number;
+  }[];
+}
+
+export interface HostRunState {
+  runId: string;
+  sessionId: string;
+  status: SessionStatus;
+  stopping: boolean;
+  permission?: PermissionPreference;
+  pendingApprovals: readonly ApprovalRequest[];
+}
+
+export interface HostState {
+  hostId: string;
+  protocolVersion: number;
+  runs: readonly HostRunState[];
+}
+
+export interface SuperAgentState {
+  enabled: true;
+  workspace: string;
+  routerSessionId: string | null;
+}
+
+export type WorkItemStatus =
+  | "queued"
+  | "running"
+  | "waiting"
+  | "ready"
+  | "blocked"
+  | "failed"
+  | "stopped"
+  | "done";
+
+export interface WorkItem {
+  id: string;
+  status: WorkItemStatus;
+  pendingStatus: WorkItemStatus | null;
+  title: string;
+  brief: string;
+  threadIds: readonly string[];
+  workerSessionId: string | null;
+  routerSessionId: string;
+  profileId: string;
+  worktree: string | null;
+  progress: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Suggestion {
+  id: string;
+  threadIds: readonly string[];
+  brief: string;
+  triggerIds: readonly string[];
+  state: "pending" | "accepted" | "rejected";
+  workId: string | null;
+}
+
+export interface OutboxItem {
+  id: string;
+  workId: string;
+  kind: "comment" | "label" | "push" | "pull_request";
+  target: Record<string, unknown>;
+  body: Record<string, unknown>;
+  state: "pending" | "approved" | "rejected" | "sent" | "failed";
+  error: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  sentAt: string | null;
 }
 
 export interface ToolCall {
@@ -42,14 +303,34 @@ export interface ToolCall {
   };
 }
 
+export interface DiffLine {
+  op: "equal" | "delete" | "insert";
+  text: string;
+}
+
+export interface DiffHunk {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: readonly DiffLine[];
+}
+
+export interface DiffPatch {
+  version?: number;
+  status?: "complete" | "truncated" | "unavailable";
+  reason?: string;
+  added?: number;
+  removed?: number;
+  omittedLines?: number;
+  omittedHunks?: number;
+  hunks?: readonly DiffHunk[];
+}
+
 export interface FileChangeSummary {
   path: string;
   kind: "created" | "modified" | "deleted";
-  patch?: {
-    added?: number;
-    removed?: number;
-    status?: string;
-  };
+  patch?: DiffPatch;
 }
 
 export interface MessageCitation {
@@ -78,7 +359,14 @@ export type Message =
 export interface SessionSnapshot extends SessionSummary {
   messages: Message[];
   events: AgentEvent[];
+  changes?: readonly FileChangeSummary[];
   pendingTool?: ToolCall;
+  plan?: TaskPlan;
+  plans?: readonly TaskPlan[];
+  advisorRequests?: readonly AdvisorRequest[];
+  agentWorktree?: AgentWorktreeInfo;
+  agentTask?: string;
+  forkedFrom?: string;
 }
 
 export interface ApprovalRequest {
@@ -115,9 +403,13 @@ export interface AgentEvent {
   model?: string;
   permission?: "readonly" | "workspace" | "unrestricted";
   title?: string;
-  request?: ApprovalRequest;
+  request?: ApprovalRequest | AdvisorRequest;
   approvalId?: string;
   approved?: boolean;
+  plan?: TaskPlan;
+  childSessionId?: string;
+  summary?: string;
+  currentTool?: { name: string; target: string };
   call?: ToolCall;
   toolCallId?: string;
   previewId?: string;
@@ -135,13 +427,14 @@ export interface AgentEvent {
     estimated?: boolean;
   };
   result?: { content?: string; isError?: boolean; changes?: readonly FileChangeSummary[] };
+  notice?: DispatcherNoticePayload;
   [key: string]: unknown;
 }
 
-export interface HostEvent {
-  runId: string;
-  event: AgentEvent;
-}
+export type HostEvent =
+  | { runId: string; event: AgentEvent }
+  | DispatcherEvent
+  | { type: string; [key: string]: unknown };
 
 export interface EventBatch {
   cursor: number;
@@ -258,6 +551,99 @@ export interface PublicProviderSource {
   modelAliases?: Readonly<Record<string, string>>;
 }
 
+export interface ImageAttachment {
+  name: string;
+  dataUrl: string;
+}
+
+export interface ProjectContextDto {
+  workspace: string;
+  instructionSources: readonly { path: string; order: number; bytes: number }[];
+  skills: readonly {
+    id: string;
+    name: string;
+    description: string;
+    version: string | null;
+    sourceDirectory: string;
+    provenance: "workspace-forge" | "workspace-agents" | "user";
+  }[];
+  warnings: readonly string[];
+  counts: { instructions: number; skills: number; warnings: number };
+}
+
+export interface SessionDiagnosticsDto {
+  transcriptChars: number;
+  projectedChars: number;
+  messageCount: number;
+  summaryFallback: boolean;
+}
+
+export type AgentToolGroup = "read" | "edit" | "command" | "web" | "browser" | "mcp" | "memory";
+
+export interface AgentProfile {
+  id: string;
+  name: string;
+  description: string;
+  whenToUse: string;
+  instructions: string;
+  enabled: boolean;
+  model: { mode: "inherit" } | { mode: "fixed"; providerSourceId: string; model: string };
+  permission: PermissionPreference;
+  tools: { mode: "inherit" } | { mode: "restricted"; groups: readonly AgentToolGroup[]; mcpServers: readonly string[] };
+  isolation: "shared" | "worktree";
+  revision: number;
+}
+
+export interface PublicSuperAgentSettings {
+  enabled?: boolean;
+  workspace?: string;
+  routerProfileId?: string;
+  workerProfileId?: string;
+  maxWorkers?: number;
+  workItems?: { backend?: "local" | "board" };
+  github?: {
+    login?: string;
+    repos?: readonly string[];
+    webhook?: { host?: string; port?: number; maxBodyBytes?: number };
+    hasWebhookSecret?: boolean;
+  };
+  board?: {
+    url?: string;
+    projectId?: string;
+    accountable?: string;
+    hasToken?: boolean;
+  };
+}
+
+export interface SuperAgentSettingsInput {
+  enabled?: boolean;
+  workspace?: string;
+  routerProfileId?: string;
+  workerProfileId?: string;
+  maxWorkers?: number;
+  workItems?: { backend?: "local" | "board" };
+  github?: {
+    login?: string;
+    repos?: readonly string[];
+    webhook?: { host?: string; port?: number };
+    webhookSecret?: string;
+  };
+  board?: {
+    url?: string;
+    projectId?: string;
+    accountable?: string;
+    token?: string;
+  };
+}
+
+export type AgentProfileOperation =
+  | {
+      type: "save";
+      profile: Omit<AgentProfile, "revision">;
+      expectedRevision: number;
+    }
+  | { type: "remove"; id: string; expectedRevision: number };
+
 export interface PublicSettings {
   baseUrl: string;
   model: string;
@@ -273,6 +659,8 @@ export interface PublicSettings {
   providerSources?: readonly PublicProviderSource[];
   activeSourceId?: string;
   environmentOverride?: boolean;
+  agentProfiles?: readonly AgentProfile[];
+  superAgent?: PublicSuperAgentSettings;
 }
 
 export interface ProviderSourceSave {
@@ -307,12 +695,14 @@ export interface SettingsPatch {
   requestTimeoutMs?: number;
   contextBudgetChars?: number;
   contextBudgetTokens?: number | null;
+  superAgent?: SuperAgentSettingsInput;
 }
 
 /** The subset of Forge Core's ConfigureInput written by this workbench. */
 export interface ConfigureInput {
   apiKey?: string;
   source?: ProviderSourceOperation;
+  agent?: AgentProfileOperation;
   settings?: SettingsPatch;
 }
 
@@ -433,6 +823,20 @@ export class ForgeApiClient {
       throw new Error(envelope.error?.message ?? `Forge RPC ${method} failed.`);
     }
     return envelope.result;
+  }
+
+  async browseWorkspaces(path?: string): Promise<WorkspaceDirectoryPage> {
+    if (!this.clientId) throw new Error("Forge Core is not connected.");
+    const response = await fetch("/api/workspaces/browse", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forge-Client": this.clientId,
+      },
+      body: JSON.stringify(path ? { path } : {}),
+    });
+    if (!response.ok) throw new Error(await responseError(response));
+    return await response.json() as WorkspaceDirectoryPage;
   }
 
   openEvents(cursor: number, callbacks: EventStreamCallbacks): void {

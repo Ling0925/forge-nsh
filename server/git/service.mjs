@@ -1,0 +1,930 @@
+import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+const MAX_DIFF_BYTES = 1024 * 1024 * 2;
+const MAX_UNTRACKED_FILE_BYTES = 64 * 1024;
+const MAX_UNTRACKED_FILES = 30;
+
+function slugify(value) {
+  const cleaned = String(value ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  return cleaned || "thread";
+}
+
+function shortHash(value) {
+  return createHash("sha256").update(value).digest("hex").slice(0, 10);
+}
+
+function shortToken() {
+  return randomBytes(3).toString("hex");
+}
+
+async function runExec(binary, args, cwd, timeoutMs = 30000) {
+  try {
+    const result = await execFileAsync(binary, args, {
+      cwd,
+      timeout: timeoutMs,
+      maxBuffer: MAX_DIFF_BYTES,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+    return {
+      ok: true,
+      stdout: result.stdout ?? "",
+      stderr: result.stderr ?? "",
+      exitCode: 0,
+    };
+  } catch (error) {
+    const err = error ?? {};
+    return {
+      ok: false,
+      stdout: typeof err.stdout === "string" ? err.stdout : "",
+      stderr: typeof err.stderr === "string" ? err.stderr : (err.message ?? String(error)),
+      exitCode: typeof err.code === "number" ? err.code : 1,
+    };
+  }
+}
+
+async function runGit(args, cwd, timeoutMs = 20000) {
+  return runExec("git", args, cwd, timeoutMs);
+}
+
+function isInside(child, parent) {
+  return child === parent || child.startsWith(parent + sep);
+}
+
+function parseBranchHeader(line) {
+  // Format: ## main...origin/main [ahead 2, behind 1]
+  // Or: ## HEAD (no branch)
+  // Or: ## No commits yet on main
+  const body = line.replace(/^##\s+/, "").trim();
+  if (body.startsWith("HEAD (no branch)")) {
+    return { branch: "HEAD", upstream: undefined, ahead: 0, behind: 0 };
+  }
+  const noCommits = body.match(/^No commits yet on (.+)$/);
+  if (noCommits) {
+    return { branch: noCommits[1].trim(), upstream: undefined, ahead: 0, behind: 0 };
+  }
+  let ahead = 0;
+  let behind = 0;
+  const bracketMatch = body.match(/\[([^\]]+)\]$/);
+  if (bracketMatch) {
+    const info = bracketMatch[1];
+    const aheadMatch = info.match(/ahead (\d+)/);
+    const behindMatch = info.match(/behind (\d+)/);
+    if (aheadMatch) ahead = Number(aheadMatch[1]);
+    if (behindMatch) behind = Number(behindMatch[1]);
+  }
+  const refPart = body.replace(/\s*\[[^\]]+\]$/, "").trim();
+  const [branch, upstream] = refPart.split("...");
+  return {
+    branch: branch?.trim() || "HEAD",
+    upstream: upstream?.trim() || undefined,
+    ahead,
+    behind,
+  };
+}
+
+function splitPatchByFile(combinedPatch) {
+  const byPath = new Map();
+  if (!combinedPatch.trim()) return byPath;
+  const sections = combinedPatch.split(/(?=^diff --git )/m).filter((part) => part.trim().length > 0);
+  for (const section of sections) {
+    const header = section.split("\n", 1)[0] ?? "";
+    const match = header.match(/^diff --git a\/(.+?) b\/(.+)$/);
+    if (!match) continue;
+    const filePath = match[2];
+    let added = 0;
+    let removed = 0;
+    const lines = section.split("\n");
+    for (const line of lines) {
+      if (line.startsWith("+++") || line.startsWith("---")) continue;
+      if (line.startsWith("+")) added += 1;
+      else if (line.startsWith("-")) removed += 1;
+    }
+    byPath.set(filePath, { patch: section, added, removed });
+  }
+  return byPath;
+}
+
+async function syntheticPatchForUntracked(cwd, filePath) {
+  const full = resolve(cwd, filePath);
+  const realCwd = await realpath(cwd).catch(() => cwd);
+  const realFull = await realpath(full).catch(() => undefined);
+  if (!realFull || !isInside(realFull, realCwd)) return undefined;
+  const info = await stat(realFull).catch(() => undefined);
+  if (!info?.isFile() || info.size > MAX_UNTRACKED_FILE_BYTES) {
+    return {
+      added: 0,
+      removed: 0,
+      patch: `diff --git a/${filePath} b/${filePath}\nnew file\n--- /dev/null\n+++ b/${filePath}\n`,
+    };
+  }
+  const buf = await readFile(realFull);
+  if (buf.includes(0)) {
+    return {
+      added: 0,
+      removed: 0,
+      patch: `diff --git a/${filePath} b/${filePath}\nBinary file\n`,
+    };
+  }
+  const text = buf.toString("utf8");
+  const lines = text.length === 0 ? [] : text.replace(/\r\n/g, "\n").split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  const body = lines.map((line) => `+${line}`).join("\n");
+  const count = lines.length;
+  const patch = [
+    `diff --git a/${filePath} b/${filePath}`,
+    "--- /dev/null",
+    `+++ b/${filePath}`,
+    `@@ -0,0 +1,${count} @@`,
+    body,
+  ].join("\n");
+  return { added: count, removed: 0, patch };
+}
+
+export function createGitService({ runDir, launchWorkspace, fleetStore }) {
+  const worktreesRoot = join(runDir, "worktrees");
+  const scratchRoot = join(runDir, "scratch");
+
+  async function resolveSafeDirectory(inputPath) {
+    const raw = typeof inputPath === "string" && inputPath.trim() ? inputPath.trim() : launchWorkspace;
+    if (!isAbsolute(raw) || raw.includes("\0")) {
+      throw new Error("Expected an absolute directory path");
+    }
+    const real = await realpath(raw).catch(() => undefined);
+    if (!real) throw new Error(`Directory not found: ${raw}`);
+    const info = await stat(real).catch(() => undefined);
+    if (!info?.isDirectory()) throw new Error(`Not a directory: ${raw}`);
+    return real;
+  }
+
+  async function detectRepoRoot(dirPath) {
+    const res = await runGit(["rev-parse", "--show-toplevel"], dirPath);
+    if (!res.ok) return undefined;
+    const root = res.stdout.trim();
+    return root ? await realpath(root).catch(() => root) : undefined;
+  }
+
+  async function repoInfo(inputPath) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) {
+      return {
+        path: dir,
+        isGitRepo: false,
+        branches: [],
+        worktrees: [],
+        dirtyCount: 0,
+      };
+    }
+
+    const [headRes, branchRes, branchesRes, statusRes, wtRes] = await Promise.all([
+      runGit(["rev-parse", "HEAD"], dir),
+      runGit(["rev-parse", "--abbrev-ref", "HEAD"], dir),
+      runGit(["for-each-ref", "--format=%(refname:short)", "--sort=-committerdate", "refs/heads"], dir),
+      runGit(["status", "--porcelain=v1"], dir),
+      runGit(["worktree", "list", "--porcelain"], dir),
+    ]);
+
+    const branches = branchesRes.ok
+      ? branchesRes.stdout.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 50)
+      : [];
+    const dirtyCount = statusRes.ok
+      ? statusRes.stdout.split("\n").filter((line) => line.trim().length > 0).length
+      : 0;
+
+    const worktrees = [];
+    if (wtRes.ok) {
+      let current = {};
+      for (const line of wtRes.stdout.split("\n")) {
+        if (!line.trim()) {
+          if (current.path) worktrees.push(current);
+          current = {};
+          continue;
+        }
+        if (line.startsWith("worktree ")) current.path = line.slice("worktree ".length).trim();
+        else if (line.startsWith("HEAD ")) current.head = line.slice("HEAD ".length).trim();
+        else if (line.startsWith("branch ")) current.branch = line.slice("branch ".length).replace(/^refs\/heads\//, "").trim();
+      }
+      if (current.path) worktrees.push(current);
+    }
+
+    return {
+      path: dir,
+      isGitRepo: true,
+      repoRoot,
+      head: headRes.ok ? headRes.stdout.trim() : undefined,
+      branch: branchRes.ok ? branchRes.stdout.trim() : undefined,
+      branches,
+      dirtyCount,
+      worktrees,
+    };
+  }
+
+  async function createWorktree({ repoPath, branchName, baseRef, slug }) {
+    const dir = await resolveSafeDirectory(repoPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) throw new Error("Selected workspace is not a Git repository");
+
+    const base = typeof baseRef === "string" && baseRef.trim() ? baseRef.trim() : "HEAD";
+    const baseRevRes = await runGit(["rev-parse", base], repoRoot);
+    if (!baseRevRes.ok) throw new Error(`Base ref not found: ${base}`);
+    const baseRevision = baseRevRes.stdout.trim();
+
+    const token = shortToken();
+    const safeBranch = typeof branchName === "string" && branchName.trim()
+      ? branchName.trim().replace(/[^a-zA-Z0-9._/-]+/g, "-")
+      : `forge/${slugify(slug)}-${token}`;
+
+    const repoBucket = join(worktreesRoot, shortHash(repoRoot));
+    await mkdir(repoBucket, { recursive: true });
+    const targetDir = join(repoBucket, `${slugify(slug)}-${token}`);
+
+    const addRes = await runGit(["worktree", "add", "-b", safeBranch, targetDir, baseRevision], repoRoot);
+    if (!addRes.ok) {
+      throw new Error(addRes.stderr.trim() || `git worktree add failed (${addRes.exitCode})`);
+    }
+
+    const relSubdir = relative(repoRoot, dir);
+    const workspaceDir = relSubdir && !relSubdir.startsWith("..") ? join(targetDir, relSubdir) : targetDir;
+    const realWorktree = await realpath(targetDir).catch(() => targetDir);
+    const realWorkspace = await realpath(workspaceDir).catch(() => workspaceDir);
+
+    return {
+      worktreePath: realWorktree,
+      workspacePath: realWorkspace,
+      repoRoot,
+      branch: safeBranch,
+      baseRevision,
+    };
+  }
+
+  async function removeWorktree({ worktreePath, repoRoot }) {
+    if (!worktreePath || !isAbsolute(worktreePath)) throw new Error("Expected absolute worktreePath");
+    const realRoot = await realpath(worktreesRoot).catch(() => worktreesRoot);
+    const realTarget = await realpath(worktreePath).catch(() => resolve(worktreePath));
+    if (!isInside(realTarget, realRoot)) {
+      throw new Error("Refusing to remove a directory outside managed worktrees");
+    }
+    const gitCwd = repoRoot ? await resolveSafeDirectory(repoRoot).catch(() => undefined) : undefined;
+    if (gitCwd) {
+      await runGit(["worktree", "remove", "--force", realTarget], gitCwd);
+    }
+    await rm(realTarget, { recursive: true, force: true });
+    return { removed: true, path: realTarget };
+  }
+
+  async function createScratch({ slug } = {}) {
+    await mkdir(scratchRoot, { recursive: true });
+    const dir = join(scratchRoot, `${slugify(slug)}-${shortToken()}`);
+    await mkdir(dir, { recursive: true });
+    const real = await realpath(dir).catch(() => dir);
+    return { path: real };
+  }
+
+  async function status(inputPath) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) {
+      return {
+        path: dir,
+        isGitRepo: false,
+        branch: undefined,
+        upstream: undefined,
+        ahead: 0,
+        behind: 0,
+        staged: [],
+        unstaged: [],
+        untracked: [],
+        totalChanged: 0,
+      };
+    }
+
+    const [statusRes, headRes] = await Promise.all([
+      runGit(["status", "--porcelain=v1", "-b"], dir),
+      runGit(["rev-parse", "HEAD"], dir),
+    ]);
+    if (!statusRes.ok) throw new Error(statusRes.stderr.trim() || "git status failed");
+
+    const lines = statusRes.stdout.split("\n").filter((line) => line.length > 0);
+    const header = lines[0]?.startsWith("##") ? parseBranchHeader(lines[0]) : { branch: "HEAD", upstream: undefined, ahead: 0, behind: 0 };
+    const staged = [];
+    const unstaged = [];
+    const untracked = [];
+
+    for (const line of lines.slice(lines[0]?.startsWith("##") ? 1 : 0)) {
+      const x = line[0] ?? " ";
+      const y = line[1] ?? " ";
+      const rawPath = line.slice(3).trim();
+      const filePath = rawPath.includes(" -> ") ? rawPath.split(" -> ").pop().trim() : rawPath;
+      if (!filePath) continue;
+      if (x === "?" && y === "?") {
+        untracked.push(filePath);
+        continue;
+      }
+      if (x !== " " && x !== "?") staged.push({ path: filePath, status: x });
+      if (y !== " " && y !== "?") unstaged.push({ path: filePath, status: y });
+    }
+
+    const unique = new Set([
+      ...staged.map((item) => item.path),
+      ...unstaged.map((item) => item.path),
+      ...untracked,
+    ]);
+
+    return {
+      path: dir,
+      repoRoot,
+      isGitRepo: true,
+      head: headRes.ok ? headRes.stdout.trim() : undefined,
+      ...header,
+      staged,
+      unstaged,
+      untracked,
+      totalChanged: unique.size,
+    };
+  }
+
+  async function diff({ path: inputPath, mode = "working", baseRef }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) {
+      return { isGitRepo: false, files: [], totalAdded: 0, totalRemoved: 0 };
+    }
+
+    const statusInfo = await status(dir);
+    let diffArgs;
+    if (mode === "staged") {
+      diffArgs = ["diff", "--cached", "--no-color", "--unified=3"];
+    } else if (mode === "branch" && typeof baseRef === "string" && baseRef.trim()) {
+      diffArgs = ["diff", "--no-color", "--unified=3", baseRef.trim()];
+    } else {
+      // Compare working tree + index against HEAD when HEAD exists, else working tree diff.
+      diffArgs = statusInfo.head
+        ? ["diff", "HEAD", "--no-color", "--unified=3"]
+        : ["diff", "--no-color", "--unified=3"];
+    }
+
+    const diffRes = await runGit(diffArgs, repoRoot);
+    const patchMap = splitPatchByFile(diffRes.ok ? diffRes.stdout : "");
+
+    const files = [];
+    const seen = new Set();
+
+    const kindFromCode = (code) => {
+      if (code === "A" || code === "?") return "created";
+      if (code === "D") return "deleted";
+      return "modified";
+    };
+
+    for (const [filePath, info] of patchMap.entries()) {
+      seen.add(filePath);
+      const st = statusInfo.staged.find((s) => s.path === filePath)?.status
+        ?? statusInfo.unstaged.find((s) => s.path === filePath)?.status
+        ?? "M";
+      files.push({
+        path: filePath,
+        kind: kindFromCode(st),
+        added: info.added,
+        removed: info.removed,
+        patch: info.patch,
+      });
+    }
+
+    if (mode !== "staged") {
+      for (const untrackedPath of statusInfo.untracked.slice(0, MAX_UNTRACKED_FILES)) {
+        if (seen.has(untrackedPath)) continue;
+        const synth = await syntheticPatchForUntracked(repoRoot, untrackedPath);
+        if (!synth) continue;
+        files.push({
+          path: untrackedPath,
+          kind: "created",
+          added: synth.added,
+          removed: synth.removed,
+          patch: synth.patch,
+        });
+      }
+    }
+
+    let totalAdded = 0;
+    let totalRemoved = 0;
+    for (const file of files) {
+      totalAdded += file.added;
+      totalRemoved += file.removed;
+    }
+
+    return {
+      isGitRepo: true,
+      branch: statusInfo.branch,
+      files,
+      totalAdded,
+      totalRemoved,
+    };
+  }
+
+  async function checkout({ path: inputPath, branch, activeSessionIds = [] }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) throw new Error("Not a Git repository");
+    if (typeof branch !== "string" || !branch.trim()) throw new Error("Branch name is required");
+
+    // Branch Collision Guardrail: block switching branch while another session is actively running in this checkout.
+    const lock = fleetStore.findRunningCheckoutLock(dir, activeSessionIds);
+    if (lock) {
+      const err = new Error(`Checkout is locked by active thread (${lock.sessionId.slice(0, 8)}). Create an isolated worktree instead.`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const res = await runGit(["checkout", branch.trim()], dir);
+    if (!res.ok) throw new Error(res.stderr.trim() || `git checkout failed (${res.exitCode})`);
+    return await status(dir);
+  }
+
+  async function commit({ path: inputPath, message, stageAll = true, paths }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) throw new Error("Not a Git repository");
+    const trimmed = typeof message === "string" ? message.trim() : "";
+    if (!trimmed) throw new Error("Commit message is required");
+
+    if (Array.isArray(paths) && paths.length > 0) {
+      const addRes = await runGit(["add", "--", ...paths.map(String)], repoRoot);
+      if (!addRes.ok) throw new Error(addRes.stderr.trim() || "git add failed");
+    } else if (stageAll) {
+      const addRes = await runGit(["add", "-A"], repoRoot);
+      if (!addRes.ok) throw new Error(addRes.stderr.trim() || "git add -A failed");
+    }
+
+    const commitRes = await runGit(["commit", "-m", trimmed], repoRoot);
+    if (!commitRes.ok) {
+      throw new Error((commitRes.stderr || commitRes.stdout).trim() || "git commit failed");
+    }
+    const headRes = await runGit(["rev-parse", "--short", "HEAD"], repoRoot);
+    return {
+      commitHash: headRes.ok ? headRes.stdout.trim() : "",
+      summary: commitRes.stdout.trim().split("\n")[0] ?? "Committed",
+    };
+  }
+
+  async function push({ path: inputPath, remote = "origin" }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) throw new Error("Not a Git repository");
+    const statusInfo = await status(dir);
+    if (!statusInfo.branch || statusInfo.branch === "HEAD") {
+      throw new Error("Cannot push detached HEAD; create or switch to a branch first");
+    }
+    const pushRes = await runGit(["push", "-u", String(remote), statusInfo.branch], repoRoot, 60000);
+    if (!pushRes.ok) {
+      throw new Error((pushRes.stderr || pushRes.stdout).trim() || "git push failed");
+    }
+    return {
+      branch: statusInfo.branch,
+      remote: String(remote),
+      output: (pushRes.stdout || pushRes.stderr).trim(),
+    };
+  }
+
+  async function createPr({ path: inputPath, title, body = "", base, draft = false }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) throw new Error("Not a Git repository");
+    const trimmedTitle = typeof title === "string" ? title.trim() : "";
+    if (!trimmedTitle) throw new Error("PR title is required");
+
+    const args = ["pr", "create", "--title", trimmedTitle, "--body", String(body ?? "")];
+    if (typeof base === "string" && base.trim()) args.push("--base", base.trim());
+    if (draft) args.push("--draft");
+
+    const prRes = await runExec("gh", args, repoRoot, 60000);
+    if (!prRes.ok) {
+      throw new Error((prRes.stderr || prRes.stdout).trim() || "gh pr create failed (ensure GitHub CLI is installed and authenticated)");
+    }
+    const output = prRes.stdout.trim();
+    const urlMatch = output.match(/https?:\/\/\S+/);
+    return {
+      url: urlMatch ? urlMatch[0] : output,
+      output,
+    };
+  }
+
+  async function discardFile({ path: inputPath, filePath }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) throw new Error("Not a Git repository");
+    const rel = typeof filePath === "string" ? filePath.trim() : "";
+    if (!rel || isAbsolute(rel) || rel.includes("\0") || rel.startsWith("..")) {
+      throw new Error("Invalid relative file path");
+    }
+    const target = resolve(repoRoot, rel);
+    if (!isInside(target, repoRoot) || target === repoRoot) {
+      throw new Error("Target path escapes repository root");
+    }
+    const statusInfo = await status(repoRoot);
+    if (statusInfo.untracked.includes(rel)) {
+      await rm(target, { recursive: true, force: true });
+    } else {
+      await runGit(["reset", "HEAD", "--", rel], repoRoot);
+      const checkoutRes = await runGit(["checkout", "--", rel], repoRoot);
+      if (!checkoutRes.ok) {
+        throw new Error((checkoutRes.stderr || checkoutRes.stdout).trim() || "git checkout failed");
+      }
+    }
+    return await status(repoRoot);
+  }
+
+  async function listFiles({ rootPath, dirPath }) {
+    const rootDir = await resolveSafeDirectory(rootPath);
+    const targetRaw = typeof dirPath === "string" && dirPath.trim()
+      ? (isAbsolute(dirPath.trim()) ? dirPath.trim() : resolve(rootDir, dirPath.trim()))
+      : rootDir;
+    const realTarget = await realpath(targetRaw).catch(() => undefined);
+    if (!realTarget || !isInside(realTarget, rootDir)) {
+      throw new Error("Directory outside workspace");
+    }
+    const entries = await readdir(realTarget, { withFileTypes: true });
+    const items = [];
+    for (const entry of entries) {
+      if (entry.name === ".git") continue;
+      const fullPath = join(realTarget, entry.name);
+      if (entry.isDirectory()) {
+        items.push({ name: entry.name, path: fullPath, kind: "directory" });
+      } else if (entry.isFile()) {
+        items.push({ name: entry.name, path: fullPath, kind: "file" });
+      }
+    }
+    items.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "directory" ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    const truncated = items.length > 400;
+    const parent = realTarget === rootDir ? null : resolve(realTarget, "..");
+    return {
+      workspace: rootDir,
+      path: realTarget,
+      parentPath: parent && isInside(parent, rootDir) ? parent : null,
+      entries: items.slice(0, 400),
+      truncated,
+    };
+  }
+
+  async function readFilePreview({ rootPath, filePath }) {
+    const rootDir = await resolveSafeDirectory(rootPath);
+    const raw = typeof filePath === "string" ? filePath.trim() : "";
+    if (!raw || raw.includes("\0")) throw new Error("File path is required");
+    const candidate = isAbsolute(raw) ? raw : resolve(rootDir, raw);
+    const realTarget = await realpath(candidate).catch(() => undefined);
+    if (!realTarget || !isInside(realTarget, rootDir)) {
+      throw new Error("File outside workspace");
+    }
+    const info = await stat(realTarget);
+    if (!info.isFile()) throw new Error("Not a regular file");
+    const maxBytes = 256 * 1024;
+    const buf = await readFile(realTarget);
+    const slice = buf.length > maxBytes ? buf.subarray(0, maxBytes) : buf;
+    const binary = slice.includes(0);
+    return {
+      path: relative(rootDir, realTarget) || realTarget,
+      content: binary ? "" : slice.toString("utf8"),
+      binary,
+      truncated: buf.length > maxBytes,
+      sizeBytes: info.size,
+    };
+  }
+
+  async function log({ path: inputPath, limit = 15 }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) return { isGitRepo: false, commits: [] };
+    const n = Math.max(1, Math.min(50, Number(limit) || 15));
+    const res = await runGit(
+      ["log", `-n`, String(n), "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar"],
+      repoRoot,
+    );
+    if (!res.ok) return { isGitRepo: true, commits: [] };
+    const commits = res.stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [hash, shortHash, subject, author, relativeDate] = line.split("\x1f");
+        return { hash, shortHash, subject, author, relativeDate };
+      })
+      .filter((item) => Boolean(item.hash));
+    return { isGitRepo: true, commits };
+  }
+
+  async function commitDiff({ path: inputPath, hash }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) throw new Error("Not a Git repository");
+    const cleanHash = typeof hash === "string" ? hash.trim() : "";
+    if (!/^[0-9a-f]{4,40}$/i.test(cleanHash)) {
+      throw new Error("Invalid commit hash");
+    }
+    const res = await runGit(["show", "--format=", "--unified=3", cleanHash], repoRoot);
+    if (!res.ok) throw new Error(res.stderr.trim() || "git show failed");
+    return { hash: cleanHash, patch: res.stdout };
+  }
+
+  async function searchFiles({ rootPath, query = "", limit = 60 }) {
+    const rootDir = await resolveSafeDirectory(rootPath);
+    const repoRoot = await detectRepoRoot(rootDir);
+    let allFiles = [];
+
+    if (repoRoot) {
+      const res = await runGit(["ls-files", "--cached", "--others", "--exclude-standard"], rootDir, 10000);
+      if (res.ok) {
+        allFiles = res.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+      }
+    }
+    if (allFiles.length === 0) {
+      const skip = new Set([".git", "node_modules", "dist", ".nsh", ".forge-nsh", "target", ".next"]);
+      const walk = async (dir, depth = 0) => {
+        if (depth > 6 || allFiles.length >= 1500) return;
+        const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+        for (const entry of entries) {
+          if (allFiles.length >= 1500) break;
+          if (skip.has(entry.name)) continue;
+          const full = join(dir, entry.name);
+          if (entry.isDirectory()) {
+            await walk(full, depth + 1);
+          } else if (entry.isFile()) {
+            allFiles.push(relative(rootDir, full));
+          }
+        }
+      };
+      await walk(rootDir);
+    }
+
+    const q = String(query ?? "").trim().toLowerCase();
+    const maxItems = Math.max(1, Math.min(200, Number(limit) || 60));
+    if (!q) {
+      return { rootPath: rootDir, files: allFiles.slice(0, maxItems), total: allFiles.length };
+    }
+
+    const scored = [];
+    for (const file of allFiles) {
+      const lower = file.toLowerCase();
+      const base = lower.split("/").pop() ?? lower;
+      let score = -1;
+      if (base === q) score = 1000;
+      else if (base.startsWith(q)) score = 700 - base.length;
+      else if (base.includes(q)) score = 500 - base.length;
+      else if (lower.includes(q)) score = 300 - lower.length;
+      else {
+        // Subsequence fuzzy match
+        let qi = 0;
+        for (let i = 0; i < lower.length && qi < q.length; i += 1) {
+          if (lower[i] === q[qi]) qi += 1;
+        }
+        if (qi === q.length) score = 100 - lower.length;
+      }
+      if (score >= 0) scored.push({ file, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
+    return {
+      rootPath: rootDir,
+      files: scored.slice(0, maxItems).map((s) => s.file),
+      total: scored.length,
+    };
+  }
+
+  async function writeFileContent({ rootPath, filePath, content }) {
+    const rootDir = await resolveSafeDirectory(rootPath);
+    const raw = typeof filePath === "string" ? filePath.trim() : "";
+    if (!raw || raw.includes("\0")) throw new Error("File path is required");
+    const candidate = isAbsolute(raw) ? raw : resolve(rootDir, raw);
+    const parentReal = await realpath(dirname(candidate)).catch(() => undefined);
+    if (!parentReal || !isInside(parentReal, rootDir)) {
+      throw new Error("Target path escapes workspace");
+    }
+    const rel = relative(rootDir, candidate);
+    if (rel === ".git" || rel.startsWith(`.git${sep}`) || rel.startsWith("..")) {
+      throw new Error("Writing inside .git is forbidden");
+    }
+    const text = String(content ?? "");
+    if (Buffer.byteLength(text, "utf8") > 1024 * 1024) {
+      throw new Error("File exceeds 1 MiB editor save limit");
+    }
+    const tmp = `${candidate}.forge-tmp-${shortToken()}`;
+    await writeFile(tmp, text, "utf8");
+    await rename(tmp, candidate);
+    return { path: rel, sizeBytes: Buffer.byteLength(text, "utf8") };
+  }
+
+  async function discoverScripts({ path: inputPath }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const scripts = [];
+    let runner = "npm";
+    const lockChecks = [
+      ["pnpm-lock.yaml", "pnpm"],
+      ["yarn.lock", "yarn"],
+      ["bun.lockb", "bun"],
+      ["bun.lock", "bun"],
+    ];
+    for (const [lockFile, candidate] of lockChecks) {
+      const exists = await stat(join(dir, lockFile)).then((s) => s.isFile(), () => false);
+      if (exists) {
+        runner = candidate;
+        break;
+      }
+    }
+
+    try {
+      const rawPkg = await readFile(join(dir, "package.json"), "utf8");
+      const pkg = JSON.parse(rawPkg);
+      if (pkg?.scripts && typeof pkg.scripts === "object") {
+        for (const [name, cmd] of Object.entries(pkg.scripts)) {
+          if (typeof cmd !== "string" || !name.trim()) continue;
+          const invoke = runner === "npm" ? `npm run ${name}` : `${runner} ${name}`;
+          scripts.push({ name, command: invoke, detail: cmd.slice(0, 120), source: "package.json" });
+        }
+      }
+    } catch {
+      // No package.json
+    }
+
+    try {
+      const rawMake = await readFile(join(dir, "Makefile"), "utf8");
+      const seen = new Set(scripts.map((s) => s.name));
+      for (const line of rawMake.split("\n")) {
+        const match = line.match(/^([a-zA-Z0-9][a-zA-Z0-9._-]{0,39})\s*:(?!=)/);
+        if (!match) continue;
+        const target = match[1];
+        if (target.startsWith(".") || seen.has(target)) continue;
+        seen.add(target);
+        scripts.push({ name: `make ${target}`, command: `make ${target}`, detail: "Makefile target", source: "Makefile" });
+      }
+    } catch {
+      // No Makefile
+    }
+
+    return { path: dir, runner, scripts: scripts.slice(0, 40) };
+  }
+
+  async function createBranch({ path: inputPath, branch, activeSessionIds = [] }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) throw new Error("Not a Git repository");
+    const clean = typeof branch === "string" ? branch.trim() : "";
+    if (!clean || !/^[a-zA-Z0-9._/-]+$/.test(clean) || clean.startsWith("-") || clean.includes("..")) {
+      throw new Error("Invalid branch name");
+    }
+    const lock = fleetStore.findRunningCheckoutLock(dir, activeSessionIds);
+    if (lock) {
+      const err = new Error(`Checkout is locked by active thread (${lock.sessionId.slice(0, 8)}). Create a worktree instead.`);
+      err.statusCode = 409;
+      throw err;
+    }
+    const res = await runGit(["checkout", "-b", clean], dir);
+    if (!res.ok) throw new Error((res.stderr || res.stdout).trim() || "git checkout -b failed");
+    return await status(dir);
+  }
+
+  async function pull({ path: inputPath }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) throw new Error("Not a Git repository");
+    const res = await runGit(["pull", "--ff-only"], repoRoot, 60000);
+    if (!res.ok) throw new Error((res.stderr || res.stdout).trim() || "git pull failed");
+    return {
+      output: (res.stdout || res.stderr).trim() || "Already up to date.",
+      status: await status(repoRoot),
+    };
+  }
+
+  async function stash({ path: inputPath, action = "list", message }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) throw new Error("Not a Git repository");
+    if (action === "push") {
+      const args = ["stash", "push", "-u"];
+      if (typeof message === "string" && message.trim()) args.push("-m", message.trim());
+      const res = await runGit(args, repoRoot);
+      if (!res.ok) throw new Error((res.stderr || res.stdout).trim() || "git stash push failed");
+      return { ok: true, output: (res.stdout || res.stderr).trim(), status: await status(repoRoot) };
+    }
+    if (action === "pop") {
+      const res = await runGit(["stash", "pop"], repoRoot);
+      if (!res.ok) throw new Error((res.stderr || res.stdout).trim() || "git stash pop failed");
+      return { ok: true, output: (res.stdout || res.stderr).trim(), status: await status(repoRoot) };
+    }
+    const listRes = await runGit(["stash", "list", "-n", "15"], repoRoot);
+    const entries = listRes.ok ? listRes.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
+    return { ok: true, entries };
+  }
+
+  async function prStatus({ path: inputPath }) {
+    const dir = await resolveSafeDirectory(inputPath);
+    const repoRoot = await detectRepoRoot(dir);
+    if (!repoRoot) return { hasPr: false };
+    const res = await runExec(
+      "gh",
+      ["pr", "view", "--json", "number,title,url,state,isDraft,headRefName,baseRefName,mergeable,statusCheckRollup"],
+      repoRoot,
+      10000,
+    );
+    if (!res.ok) return { hasPr: false };
+    try {
+      const data = JSON.parse(res.stdout);
+      const checks = Array.isArray(data.statusCheckRollup) ? data.statusCheckRollup : [];
+      let passed = 0;
+      let failed = 0;
+      let pending = 0;
+      for (const c of checks) {
+        const conclusion = String(c?.conclusion ?? "").toUpperCase();
+        const state = String(c?.state ?? c?.status ?? "").toUpperCase();
+        if (conclusion === "SUCCESS" || conclusion === "NEUTRAL" || conclusion === "SKIPPED" || state === "SUCCESS") passed += 1;
+        else if (conclusion === "FAILURE" || conclusion === "ERROR" || conclusion === "TIMED_OUT" || state === "FAILURE") failed += 1;
+        else pending += 1;
+      }
+      return {
+        hasPr: true,
+        number: data.number,
+        title: data.title,
+        url: data.url,
+        state: data.state,
+        isDraft: Boolean(data.isDraft),
+        headRefName: data.headRefName,
+        baseRefName: data.baseRefName,
+        mergeable: data.mergeable,
+        checks: { total: checks.length, passed, failed, pending },
+      };
+    } catch {
+      return { hasPr: false };
+    }
+  }
+
+  async function summaryBatch({ paths = [] }) {
+    const unique = Array.from(new Set(
+      (Array.isArray(paths) ? paths : []).filter((p) => typeof p === "string" && p.trim().length > 0),
+    )).slice(0, 16);
+    const summaries = {};
+    await Promise.all(unique.map(async (p) => {
+      try {
+        const st = await status(p);
+        if (!st.isGitRepo) return;
+        let added = 0;
+        let removed = 0;
+        const numstat = await runGit(["diff", "--numstat", "HEAD"], st.repoRoot, 6000);
+        if (numstat.ok) {
+          for (const line of numstat.stdout.split("\n")) {
+            const parts = line.split("\t");
+            if (parts.length < 3) continue;
+            const a = Number(parts[0]);
+            const r = Number(parts[1]);
+            if (Number.isFinite(a)) added += a;
+            if (Number.isFinite(r)) removed += r;
+          }
+        }
+        summaries[p] = {
+          branch: st.branch,
+          ahead: st.ahead,
+          behind: st.behind,
+          changedFiles: st.totalChanged,
+          added,
+          removed,
+        };
+      } catch {
+        // Ignore unreadable or non-git paths.
+      }
+    }));
+    return { summaries };
+  }
+
+  return {
+    repoInfo,
+    createWorktree,
+    removeWorktree,
+    createScratch,
+    status,
+    diff,
+    log,
+    commitDiff,
+    checkout,
+    createBranch,
+    pull,
+    stash,
+    commit,
+    push,
+    createPr,
+    prStatus,
+    discardFile,
+    listFiles,
+    readFilePreview,
+    searchFiles,
+    writeFileContent,
+    discoverScripts,
+    summaryBatch,
+  };
+}

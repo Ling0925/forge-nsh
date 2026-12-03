@@ -1,8 +1,8 @@
-import { Clipboard, horizontalSizeClass, signal, Text, View } from "nsh";
+import { Clipboard, createMotion, effect, horizontalSizeClass, signal, Text, View } from "nsh";
 import { Button as BaseButton, Collapsible, TextView } from "nsh/base";
 import { oneLine } from "../../format";
 import type { MessageCitation } from "../../protocol";
-import { activeRun, activeStatus, showLiveWorking } from "../../store";
+import { activeRun, activeStatus, isBotSessionActive, showLiveWorking } from "../../store";
 import { focusRingClass, intentRevealClass, markdownClasses, motionClasses, textClasses } from "../../theme";
 import {
   type AssistantTranscriptItem,
@@ -13,10 +13,128 @@ import {
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
-import { Surface } from "../../ui/surface";
+import { LiveToolRow } from "./ToolActivity";
+
+/** Soft entrance for newly added/live transcript blocks; never replays on cached history. */
+function useSubtleEnterMotion(enabled: boolean) {
+  if (!enabled) return undefined;
+  return createMotion({
+    enter: {
+      keyframes: [
+        { opacity: 0, translateY: 6 },
+        { opacity: 1, translateY: 0 },
+      ],
+      duration: 180,
+    },
+  });
+}
+
+/**
+ * Adaptive 60fps display pacer for streaming text:
+ * - Initializes at current length so switching into an in-progress session never replays from 0.
+ * - Glides smoothly through bursty SSE chunks (never splitting UTF-16 surrogate pairs).
+ * - Snaps immediately to full text the instant streaming settles or completes.
+ */
+function useSmoothedStreamText(getText: () => string, getLive: () => boolean) {
+  const displayedLength = signal(getText().length);
+  let rafId: number | undefined;
+
+  const stopRaf = () => {
+    if (rafId !== undefined) {
+      cancelAnimationFrame(rafId);
+      rafId = undefined;
+    }
+  };
+
+  const step = () => {
+    rafId = undefined;
+    const target = getText();
+    const live = getLive();
+    if (!live) {
+      displayedLength.set(target.length);
+      return;
+    }
+    const cur = displayedLength();
+    if (cur >= target.length) {
+      if (cur > target.length) displayedLength.set(target.length);
+      return;
+    }
+    const remaining = target.length - cur;
+    const advance = remaining <= 10
+      ? Math.max(2, Math.ceil(remaining / 2))
+      : Math.max(4, Math.ceil(remaining * 0.24));
+    let next = Math.min(target.length, cur + advance);
+    // Avoid slicing inside a UTF-16 surrogate pair (emoji / extended CJK).
+    if (next < target.length) {
+      const code = target.charCodeAt(next - 1);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        next = Math.min(target.length, next + 1);
+      }
+    }
+    displayedLength.set(next);
+    if (next < target.length) {
+      rafId = requestAnimationFrame(step);
+    }
+  };
+
+  effect(() => {
+    const target = getText();
+    const live = getLive();
+    if (!live) {
+      stopRaf();
+      displayedLength.set(target.length);
+      return () => stopRaf();
+    }
+    const cur = displayedLength();
+    if (target.length < cur) {
+      stopRaf();
+      displayedLength.set(target.length);
+    } else if (target.length > cur && rafId === undefined) {
+      rafId = requestAnimationFrame(step);
+    }
+    return () => stopRaf();
+  });
+
+  return () => {
+    const target = getText();
+    if (!getLive()) return target;
+    const len = displayedLength();
+    return len >= target.length ? target : target.slice(0, len);
+  };
+}
 
 function StreamingCaret() {
-  return <Text class="text-[16px] font-bold leading-6 text-primary">▍</Text>;
+  return (
+    <Text class="text-[12px] font-bold leading-[18px] text-primary animate-pulse motion-reduce:animate-none">
+      ▍
+    </Text>
+  );
+}
+
+function ThinkingDots(props: { tone?: "primary" | "warning" }) {
+  const pulseSpec = (delay: number) => ({
+    enter: {
+      keyframes: [
+        { opacity: 0.35, translateY: 0 },
+        { opacity: 1, translateY: -2.5 },
+        { opacity: 0.35, translateY: 0 },
+      ],
+      duration: 1050,
+      delay,
+      iterations: Infinity,
+    },
+  });
+  const dot1 = createMotion(pulseSpec(0));
+  const dot2 = createMotion(pulseSpec(180));
+  const dot3 = createMotion(pulseSpec(360));
+  const color = () => (props.tone === "warning" ? "bg-warning" : "bg-primary");
+  return (
+    <View class="flex-row items-center gap-1 px-0.5">
+      <View class={`size-1.5 rounded-full ${color()}`} style={dot1.style} />
+      <View class={`size-1.5 rounded-full ${color()}`} style={dot2.style} />
+      <View class={`size-1.5 rounded-full ${color()}`} style={dot3.style} />
+    </View>
+  );
 }
 
 function citationLabel(citation: MessageCitation): string {
@@ -47,23 +165,26 @@ export function CopyButton(props: { text: string; accessibilityLabel?: string })
   return (
     <Button
       variant="ghost"
-      size="sm"
-      class="min-h-8 px-2 py-1"
+      size="xs"
+      class="min-h-6 px-1.5 py-0.5"
       onPress={copy}
       accessibilityLabel={props.accessibilityLabel ?? "Copy text"}
     >
-      <Icon name={copied() ? "check" : "copy"} tone={copied() ? "accent" : "muted"} />
+      <Icon name={copied() ? "check" : "copy"} size="xs" tone={copied() ? "accent" : "muted"} />
     </Button>
   );
 }
 
 export function UserMessageRow(props: { item: UserTranscriptItem }) {
   const isRegular = () => horizontalSizeClass() === "regular";
+  const enterMotion = useSubtleEnterMotion(props.item.animateEnter === true);
   return (
-    <View class="group items-end gap-2">
-      <View class="max-w-[82%] gap-3 rounded-(--radius-lg) bg-surface-soft px-6 py-4">
+    <View class="group items-end gap-0.5" style={enterMotion?.style}>
+      <View
+        class={`${isRegular() ? "max-w-[82%]" : "max-w-[92%]"} gap-1.5 rounded-(--radius-xl) border border-border-subtle bg-surface-soft px-3.5 py-2.5 ${motionClasses.color}`}
+      >
         <View selectable>
-          <Text class="text-[16px] leading-6 text-foreground selection:bg-selection">
+          <Text class={`${isRegular() ? "text-[12.5px] leading-[19px]" : "text-[13px] leading-[19px]"} text-foreground selection:bg-selection`}>
             {props.item.text}
           </Text>
         </View>
@@ -71,23 +192,49 @@ export function UserMessageRow(props: { item: UserTranscriptItem }) {
           <Badge tone="neutral" label={`${props.item.attachments} attachment(s)`} />
         </If>
       </View>
-      <View class={`min-h-8 flex-row items-center justify-end ${isRegular() ? intentRevealClass : ""}`}>
-        <CopyButton text={props.item.text} accessibilityLabel="Copy prompt" />
-      </View>
+      <If when={isRegular()}>
+        <View class={`min-h-6 flex-row items-center justify-end ${intentRevealClass}`}>
+          <CopyButton text={props.item.text} accessibilityLabel="Copy prompt" />
+        </View>
+      </If>
     </View>
   );
 }
 
 export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
   const isLive = () => props.item.live === true;
+  const isBot = () => isBotSessionActive();
   const isRegular = () => horizontalSizeClass() === "regular";
+  const enterMotion = useSubtleEnterMotion(props.item.animateEnter === true);
+  const displayedText = useSmoothedStreamText(
+    () => props.item.text,
+    () => props.item.live === true,
+  );
+
   return (
-    <View class="group gap-3">
-      <View class="min-h-8 flex-row items-center justify-between gap-3">
-        <View class="min-w-0 flex-row items-center gap-3">
-          <Text class="text-[14px] font-semibold leading-5 text-foreground">Forge</Text>
+    <View class="group gap-1.5" style={enterMotion?.style}>
+      <View class="min-h-6 flex-row items-center justify-between gap-2">
+        <View class="min-w-0 flex-1 flex-row items-center gap-2">
+          <View
+            class={`size-5 shrink-0 items-center justify-center rounded-(--radius) border ${motionClasses.color} ${
+              isLive()
+                ? "border-primary/45 bg-primary-soft"
+                : isBot()
+                  ? "border-primary/25 bg-primary-soft/60"
+                  : "border-border-subtle bg-surface-soft"
+            }`}
+          >
+            <Icon
+              name={isBot() ? "bot" : "sparkles"}
+              size="xs"
+              tone={isLive() || isBot() ? "accent" : "muted"}
+            />
+          </View>
+          <Text class="shrink-0 text-[12px] font-semibold leading-4 text-foreground">
+            {isBot() ? "Bot" : "Forge"}
+          </Text>
           <If when={props.item.model !== undefined && props.item.model.length > 0}>
-            <Text class="font-mono text-[14px] leading-5 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+            <Text class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
               {props.item.model}
             </Text>
           </If>
@@ -95,52 +242,70 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
             <Badge dot tone="primary" label="Streaming" />
           </If>
         </View>
-        <View class={`min-h-8 ${isRegular() ? intentRevealClass : ""}`}>
+        <View class={`min-h-6 shrink-0 ${isRegular() ? intentRevealClass : ""}`}>
           <If when={!isLive()}>
             <CopyButton text={props.item.text} accessibilityLabel="Copy assistant response" />
           </If>
         </View>
       </View>
 
-      <TextView
-        markdown={props.item.text}
-        options={{ streaming: isLive() }}
-        selectable
-        classes={markdownClasses}
-        streamingCaret={isLive() ? <StreamingCaret /> : undefined}
-        codeBlockActions={[{ id: "copy" }]}
-      />
+      <View
+        class={`${isRegular() ? "ml-2.5 pl-3.5" : "ml-1.5 pl-3"} border-l-2 ${motionClasses.color} ${
+          isLive() ? "border-primary/50" : "border-transparent"
+        }`}
+      >
+        <TextView
+          markdown={displayedText()}
+          options={{ streaming: isLive() }}
+          selectable
+          classes={markdownClasses}
+          streamingCaret={isLive() ? <StreamingCaret /> : undefined}
+          codeBlockActions={[{ id: "copy" }]}
+        />
 
-      <If when={(props.item.citations?.length ?? 0) > 0}>
-        <View class="flex-row flex-wrap gap-2 pt-2">
-          <Each of={props.item.citations ?? []} key={(citation) => citation.url}>
-            {(citation) => (
-              <View class="flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-3 py-1">
-                <Icon name="arrow-up-right" tone="accent" />
-                <Text class="text-[14px] leading-5 text-foreground" style={{ numberOfLines: 1 }}>
-                  {citationLabel(citation())}
-                </Text>
-              </View>
-            )}
-          </Each>
-        </View>
-      </If>
+        <If when={(props.item.citations?.length ?? 0) > 0}>
+          <View class="flex-row flex-wrap gap-1.5 pt-2">
+            <Each of={props.item.citations ?? []} key={(citation) => citation.url}>
+              {(citation) => (
+                <View class="flex-row items-center gap-1 rounded-(--radius) border border-border-subtle bg-surface-soft px-2 py-0.5">
+                  <Icon name="arrow-up-right" size="xs" tone="accent" />
+                  <Text class="text-[11px] leading-4 text-foreground" style={{ numberOfLines: 1 }}>
+                    {citationLabel(citation())}
+                  </Text>
+                </View>
+              )}
+            </Each>
+          </View>
+        </If>
+      </View>
     </View>
   );
 }
 
-export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem }) {
+export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embedded?: boolean }) {
   const open = signal(props.item.live === true);
   const isLive = () => props.item.live === true;
+  const enterMotion = useSubtleEnterMotion(props.item.animateEnter === true);
+  const displayedReasoning = useSmoothedStreamText(
+    () => props.item.text,
+    () => props.item.live === true,
+  );
   return (
-    <Surface variant="soft" class="overflow-hidden">
+    <View
+      class={props.embedded
+        ? `overflow-hidden ${motionClasses.color} ${isLive() ? "bg-primary-soft/25" : "bg-transparent"}`
+        : `overflow-hidden rounded-(--radius-lg) border ${motionClasses.color} ${
+            isLive() ? "border-primary/35 bg-primary-soft/30" : "border-border-subtle/75 bg-surface-soft/60"
+          }`}
+      style={enterMotion?.style}
+    >
       <Collapsible
         open={open()}
-        reveal
+        reveal={!isLive()}
         content={(
-          <View selectable class="px-4 pb-4 pt-1">
-            <Text class="text-[14px] leading-6 text-muted-foreground selection:bg-selection">
-              {props.item.text}
+          <View selectable class="border-t border-border-subtle/70 px-3 pb-2.5 pt-2">
+            <Text class="text-[11.5px] leading-[17px] text-muted-foreground selection:bg-selection">
+              {displayedReasoning()}
             </Text>
           </View>
         )}
@@ -149,58 +314,68 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem }) {
           selected={open()}
           onPress={() => open.update((value) => !value)}
           accessibilityLabel={isLive() ? "Toggle live thinking" : "Toggle thought process"}
-          class={`w-full flex-row items-center justify-between gap-3 rounded-(--radius-lg) px-4 py-3 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+          class={`w-full flex-row items-center justify-between gap-2 px-2.5 py-1 hover:bg-surface-hover/80 ${motionClasses.color} ${focusRingClass}`}
+          style={{ minHeight: 26 }}
         >
-          <View class="min-w-0 flex-1 flex-row items-center gap-3">
-            <If
-              when={isLive()}
-              else={<Icon name="sparkles" tone="muted" />}
-            >
-              <View class="size-6 items-center justify-center">
-                <View class="size-2 rounded-full bg-primary animate-pulse motion-reduce:animate-none" />
-              </View>
+          <View class="min-w-0 flex-1 flex-row items-center gap-2">
+            <Icon name="brain" size="xs" tone={isLive() ? "accent" : "muted"} />
+            <If when={isLive()}>
+              <View class="size-1.5 rounded-full bg-primary animate-pulse motion-reduce:animate-none" />
             </If>
-            <Text class="text-[14px] font-medium leading-5 text-foreground">
+            <Text class={`text-[11.5px] leading-4 ${isLive() ? "font-medium text-foreground" : "font-medium text-muted-foreground"}`}>
               {isLive() ? "Thinking…" : "Thought process"}
             </Text>
-            <Text class={textClasses.secondary}>{formatCharCount(props.item.charCount)}</Text>
+            <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">{formatCharCount(props.item.charCount)}</Text>
           </View>
-          <Icon name={open() ? "chevron-down" : "chevron-right"} tone="muted" />
+          <Icon name={open() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
         </BaseButton>
       </Collapsible>
-    </Surface>
+    </View>
+  );
+}
+
+function LiveWorkingContent() {
+  const run = () => activeRun();
+  const isApproval = () => activeStatus() === "awaiting_approval";
+  const enterMotion = createMotion({
+    enter: {
+      keyframes: [
+        { opacity: 0, translateY: 4 },
+        { opacity: 1, translateY: 0 },
+      ],
+      duration: 160,
+    },
+  });
+  return (
+    <View style={enterMotion.style}>
+      <If
+        when={run().currentTool !== undefined}
+        else={(
+          <View class={`w-fit flex-row items-center gap-2 rounded-(--radius-lg) border px-3 py-1.5 ${motionClasses.color} ${
+            isApproval() ? "border-warning/40 bg-warning-soft" : "border-primary/25 bg-surface-soft"
+          }`}>
+            <Icon
+              name={isApproval() ? "shield" : "brain"}
+              size="xs"
+              tone={isApproval() ? "warning" : "accent"}
+            />
+            <ThinkingDots tone={isApproval() ? "warning" : "primary"} />
+            <Text class="text-[11.5px] font-medium leading-4 text-foreground">
+              {run().activity ?? (isApproval() ? "Approval required" : "Thinking…")}
+            </Text>
+          </View>
+        )}
+      >
+        <LiveToolRow />
+      </If>
+    </View>
   );
 }
 
 export function LiveWorkingRow() {
-  const run = () => activeRun();
-  const isApproval = () => activeStatus() === "awaiting_approval";
-  const previewBadge = () => {
-    const stats = run().toolPreviewStats;
-    if (!stats) return undefined;
-    if (stats.linesAdded !== undefined || stats.linesRemoved !== undefined) {
-      return `+${stats.linesAdded ?? 0} -${stats.linesRemoved ?? 0}`;
-    }
-    if (stats.argsChars !== undefined && stats.argsChars > 0) {
-      return `${stats.argsChars} chars`;
-    }
-    return undefined;
-  };
   return (
     <If when={showLiveWorking()}>
-      <Surface variant="soft" class="w-fit flex-row items-center gap-3 px-4 py-3">
-        <View
-          class={`size-2 rounded-full bg-primary ${isApproval() ? "" : "animate-pulse motion-reduce:animate-none"}`}
-        />
-        <Text class="text-[14px] font-medium leading-5 text-foreground">
-          {run().activity ?? (isApproval() ? "Approval required" : "Thinking…")}
-        </Text>
-        <If when={previewBadge() !== undefined}>
-          <Text class="font-mono text-[14px] leading-5 text-muted-foreground">
-            {previewBadge()}
-          </Text>
-        </If>
-      </Surface>
+      <LiveWorkingContent />
     </If>
   );
 }

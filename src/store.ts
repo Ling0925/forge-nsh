@@ -1,41 +1,142 @@
-import { batch, computed, setColorScheme, signal } from "nsh";
-import { clampText, errorText, formatNumber } from "./format";
+import { batch, computed, setColorScheme, signal, Storage } from "nsh";
 import {
+  type AggregatedFileChange,
+  aggregateSessionChanges,
+  ATTENTION_PRIORITY,
+  type AttentionState,
+  computeSessionAttention,
+  type ProjectGroup,
+  rollupAttention,
+  type SessionAttention,
+  type SessionDiffAggregate,
+  workspaceDisplayName,
+  type WorkspaceGroup,
+} from "./fleet";
+import { clampText, errorText, formatNumber, permissionLabel } from "./format";
+import {
+  fleetDeleteThreadMeta,
+  fleetGetMeta,
+  fleetUpsertThreadMeta,
+  gitCreateScratch,
+  gitCreateWorktree,
+  gitRemoveWorktree,
+  type ThreadIsolation,
+  type ThreadMeta,
+} from "./git-client";
+import {
+  allAttentionPanes,
+  authState,
+  blockedPaneForThread,
+  checkAuthAndAutoPair,
+  closePane,
+  connectFleetEvents,
+  focusPane,
+  paneAttentionForThread,
+  panesForThread,
+  ptyAttentionCounts,
+  refreshPtyState,
+  spawnThreadPane,
+  stageMode,
+} from "./pty-store";
+import {
+  type AdvisorRequest,
   type AgentEvent,
   type ApprovalRequest,
   type ConfigureInput,
   type ConnectResponse,
+  type DispatcherEvent,
+  type DispatcherNoticePayload,
   ForgeApiClient,
   type HostEvent,
+  type HostState,
+  type ImageAttachment,
+  type InputQueueSnapshot,
   type ModelAccessResult,
+  type OutboxItem,
+  type PermissionPreference,
+  type Project,
   type PublicProviderPreset,
   type PublicSettings,
+  type QueuedInput,
+  type RemoveProjectInput,
+  requestId,
   type RunHandle,
+  type SaveProjectInput,
   type SessionSnapshot,
   type SessionStatus,
   type SessionSummary,
+  type Suggestion,
+  type SuperAgentState,
+  type TaskPlan,
   type ThemePreference,
+  type WorkItem,
+  type WorkspaceDirectoryPage,
 } from "./protocol";
+
+export type { ThreadIsolation, ThreadMeta };
 import {
   type AssistantTranscriptItem,
   buildTranscriptItems,
+  extractToolActivity,
   type ReasoningTranscriptItem,
   type TranscriptItem,
 } from "./transcript";
+import { showToast } from "./toast";
 
-export type { TranscriptItem };
+export type {
+  AggregatedFileChange,
+  AttentionState,
+  ProjectGroup,
+  SessionAttention,
+  SessionDiffAggregate,
+  TranscriptItem,
+  WorkspaceGroup,
+};
 
 export type ConnectionState = "connecting" | "online" | "offline";
 export type SocketState = "connecting" | "live" | "offline";
-export type BusyAction = "create" | "send" | "cancel" | "approval" | "refresh";
+export type BusyAction =
+  | "create"
+  | "send"
+  | "steer"
+  | "queue"
+  | "cancel"
+  | "approval"
+  | "refresh"
+  | "permission"
+  | "sessionOp";
+
+export type ReviewTab = "changes" | "files" | "agents" | "info";
+export type RunningSubmitMode = "steer" | "queue";
+
+export interface SubAgentLiveState {
+  childSessionId: string;
+  parentSessionId: string;
+  status: SessionStatus;
+  model?: string;
+  summary?: string;
+  currentTool?: string;
+  progressText?: string;
+  updatedAt: string;
+}
 
 export interface RunUiState {
   runId?: string;
   status?: SessionStatus;
   streamingText: string;
   streamingReasoning: string;
+  streamingGenerationId?: string;
+  streamingMessageIndex?: number;
+  streamingBaselineMessages?: number;
+  streamingSettling?: boolean;
+  optimisticUserMessage?: {
+    text: string;
+    attachments?: number;
+    baselineMessages: number;
+  };
   pendingApproval?: ApprovalRequest;
   currentTool?: string;
+  currentToolTarget?: string;
   toolPreviewStats?: {
     argsChars?: number;
     linesAdded?: number;
@@ -47,6 +148,8 @@ export interface RunUiState {
   permission?: string;
   usageLabel?: string;
   contextLabel?: string;
+  contextPercent?: number;
+  plan?: TaskPlan;
   lastEventAt?: string;
 }
 
@@ -55,18 +158,80 @@ const EMPTY_RUN: RunUiState = {
   streamingReasoning: "",
 };
 
+const STORAGE_FLEET_KEY = "forge-nsh:fleet-meta:v1";
+
+interface PersistedFleetMeta {
+  settled?: Record<string, string>;
+  snoozed?: Record<string, number>;
+  workspaces?: string[];
+  collapsedWorkspaces?: string[];
+  collapsedProjects?: string[];
+  sidebarWidth?: number;
+  reviewWidth?: number;
+}
+
 export const client = new ForgeApiClient();
 export const connectionState = signal<ConnectionState>("connecting");
 export const socketState = signal<SocketState>("connecting");
 export const connectInfo = signal<ConnectResponse | undefined>();
 export const workspace = signal("");
+export const registeredWorkspaces = signal<readonly string[]>([]);
+export const collapsedWorkspaces = signal<ReadonlySet<string>>(new Set());
+export const collapsedProjects = signal<ReadonlySet<string>>(new Set());
+export const showArchivedSessions = signal(false);
+
+export const projects = signal<readonly Project[]>([]);
+export const projectsBusy = signal(false);
+export const projectDialogOpen = signal(false);
+export const editingProjectId = signal<string | undefined>();
+
+export const botSessionId = signal<string | undefined>();
+export const botOpening = signal(false);
+export const liveDispatcherNotices = signal<
+  Record<string, readonly { timestamp: string; notice: DispatcherNoticePayload }[]>
+>({});
+export const childApprovalBusy = signal<ReadonlySet<string>>(new Set());
+
 export const sessions = signal<readonly SessionSummary[]>([]);
 export const snapshots = signal<Record<string, SessionSnapshot>>({});
 export const activeSessionId = signal<string | undefined>();
 export const runStates = signal<Record<string, RunUiState>>({});
+export const inputQueues = signal<Record<string, InputQueueSnapshot>>({});
+export const subAgentStates = signal<Record<string, SubAgentLiveState>>({});
+export const settledMap = signal<Record<string, string>>({});
+export const snoozedMap = signal<Record<string, number>>({});
+
 export const composerText = signal("");
+export const composerRunMode = signal<"build" | "plan">("build");
+export const composerModelOverride = signal<string | undefined>();
+export const composerImages = signal<readonly ImageAttachment[]>([]);
+export const recentPrompts = signal<readonly string[]>([]);
+export const runningSubmitMode = signal<RunningSubmitMode>("steer");
 const busyActions = signal<ReadonlySet<BusyAction>>(new Set());
 export const sidebarOpen = signal(false);
+export const sidebarCollapsed = signal(false);
+export const inspectorOpen = signal(false);
+export const reviewTab = signal<ReviewTab>("changes");
+export const sidebarWidth = signal(264);
+export const reviewWidth = signal(340);
+
+export const commandPaletteOpen = signal(false);
+export const quickOpenDialogOpen = signal(false);
+export const shortcutsDialogOpen = signal(false);
+export const workspaceBrowserOpen = signal(false);
+export const renameTargetSessionId = signal<string | undefined>();
+export const newThreadDialogOpen = signal(false);
+export const newThreadDefaultWorkspace = signal<string | undefined>();
+export const newThreadDefaultProjectId = signal<string | undefined>();
+
+export const threadMetaMap = signal<Record<string, ThreadMeta>>({});
+export const superAgentState = signal<SuperAgentState | undefined>();
+export const workItems = signal<readonly WorkItem[]>([]);
+export const suggestions = signal<readonly Suggestion[]>([]);
+export const outboxItems = signal<readonly OutboxItem[]>([]);
+export const superAgentBusy = signal(false);
+
+export const permissionMode = signal<PermissionPreference>("workspace");
 export const scrollToBottomTick = signal(0);
 export const lastError = signal<string | undefined>();
 export const lastCursor = signal(0);
@@ -86,12 +251,75 @@ export function isWorkingStatus(status: string | undefined): boolean {
   return status === "running" || status === "awaiting_approval";
 }
 
+function persistFleetMeta(): void {
+  const payload: PersistedFleetMeta = {
+    settled: settledMap(),
+    snoozed: snoozedMap(),
+    workspaces: [...registeredWorkspaces()],
+    collapsedWorkspaces: Array.from(collapsedWorkspaces()),
+    collapsedProjects: Array.from(collapsedProjects()),
+    sidebarWidth: sidebarWidth(),
+    reviewWidth: reviewWidth(),
+  };
+  void Storage.setItem(STORAGE_FLEET_KEY, JSON.stringify(payload)).catch(() => {
+    // Storage quota or private browsing errors should not interrupt the workbench.
+  });
+}
+
+async function hydrateFleetMeta(): Promise<void> {
+  try {
+    const raw = await Storage.getItem(STORAGE_FLEET_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as PersistedFleetMeta;
+    batch(() => {
+      if (parsed.settled && typeof parsed.settled === "object") settledMap.set(parsed.settled);
+      if (parsed.snoozed && typeof parsed.snoozed === "object") snoozedMap.set(parsed.snoozed);
+      if (Array.isArray(parsed.workspaces)) {
+        registeredWorkspaces.set(parsed.workspaces.filter((item): item is string => typeof item === "string" && item.trim().length > 0));
+      }
+      if (Array.isArray(parsed.collapsedWorkspaces)) {
+        collapsedWorkspaces.set(new Set(parsed.collapsedWorkspaces.filter((item): item is string => typeof item === "string")));
+      }
+      if (Array.isArray(parsed.collapsedProjects)) {
+        collapsedProjects.set(new Set(parsed.collapsedProjects.filter((item): item is string => typeof item === "string")));
+      }
+      if (typeof parsed.sidebarWidth === "number" && parsed.sidebarWidth >= 200 && parsed.sidebarWidth <= 420) {
+        sidebarWidth.set(parsed.sidebarWidth);
+      }
+      if (typeof parsed.reviewWidth === "number" && parsed.reviewWidth >= 260 && parsed.reviewWidth <= 640) {
+        reviewWidth.set(parsed.reviewWidth);
+      }
+    });
+  } catch {
+    // Ignore malformed persisted metadata.
+  }
+}
+
+export function setSidebarWidth(size: number): void {
+  const clamped = Math.max(200, Math.min(420, Math.round(size)));
+  sidebarWidth.set(clamped);
+  persistFleetMeta();
+}
+
+export function setReviewWidth(size: number): void {
+  const clamped = Math.max(260, Math.min(640, Math.round(size)));
+  reviewWidth.set(clamped);
+  persistFleetMeta();
+}
+
+export function openReview(tab?: ReviewTab): void {
+  batch(() => {
+    if (tab) reviewTab.set(tab);
+    inspectorOpen.set(true);
+  });
+}
+
 export type SettingsLoadState = "idle" | "loading" | "ready" | "error";
 
 export const coreSettings = signal<PublicSettings | undefined>();
 export const availableModels = signal<readonly string[]>([]);
 export const settingsOpen = signal(false);
-export type SettingsSection = "provider" | "general";
+export type SettingsSection = "provider" | "general" | "superagent" | "integrations" | "security";
 export const settingsSection = signal<SettingsSection>("provider");
 export const settingsLoadState = signal<SettingsLoadState>("idle");
 export const settingsLoadError = signal<string | undefined>();
@@ -103,10 +331,108 @@ export const settingsWritable = computed(() =>
   coreSettings() !== undefined
 );
 
+export function isPtyThread(sessionId: string | undefined): boolean {
+  if (!sessionId) return false;
+  return sessionId.startsWith("pty:") || threadMetaMap()[sessionId]?.kind === "pty";
+}
+
 export const activeSnapshot = computed<SessionSnapshot | undefined>(() => {
   const id = activeSessionId();
-  return id ? snapshots()[id] : undefined;
+  if (!id) return undefined;
+  const real = snapshots()[id];
+  if (real) return real;
+  const meta = threadMetaMap()[id];
+  if (meta?.kind === "pty") {
+    return {
+      version: 1,
+      id,
+      title: meta.title || meta.preset || "Terminal",
+      workspace: meta.worktreePath || meta.workspace,
+      originWorkspace: meta.repoRoot || meta.workspace,
+      model: meta.machine ? `hc:${meta.machine}` : (meta.preset || "terminal"),
+      createdAt: meta.createdAt || meta.updatedAt || new Date().toISOString(),
+      updatedAt: meta.updatedAt || new Date().toISOString(),
+      status: "idle",
+      archived: meta.archived,
+      messages: [],
+      events: [],
+    };
+  }
+  return undefined;
 });
+
+export const activeThreadMeta = computed<ThreadMeta | undefined>(() => {
+  const id = activeSessionId();
+  return id ? threadMetaMap()[id] : undefined;
+});
+
+export function projectById(projectId: string | undefined): Project | undefined {
+  if (!projectId) return undefined;
+  return projects().find((p) => p.id === projectId);
+}
+
+export const activeProject = computed<Project | undefined>(() => {
+  const pid = activeSnapshot()?.projectId;
+  return projectById(pid);
+});
+
+export function openProjectDialog(projectId?: string): void {
+  batch(() => {
+    editingProjectId.set(projectId);
+    projectDialogOpen.set(true);
+  });
+}
+
+export const selectableModels = computed<readonly string[]>(() => {
+  const seen = new Set<string>();
+  const list: string[] = [];
+  const push = (value: string | undefined) => {
+    const trimmed = value?.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    list.push(trimmed);
+  };
+  push(composerModelOverride());
+  push(activeSnapshot()?.model);
+  push(coreSettings()?.model);
+  for (const source of coreSettings()?.providerSources ?? []) {
+    push(source.model);
+  }
+  for (const model of availableModels()) {
+    push(model);
+  }
+  return list;
+});
+
+export function threadMetaFor(sessionId: string | undefined): ThreadMeta | undefined {
+  return sessionId ? threadMetaMap()[sessionId] : undefined;
+}
+
+export const activeWorkingSessionIds = computed<readonly string[]>(() => {
+  const ids: string[] = [];
+  for (const session of sessions()) {
+    const status = runStates()[session.id]?.status ?? session.status;
+    if (isWorkingStatus(status)) ids.push(session.id);
+  }
+  return ids;
+});
+
+export const pendingOutbox = computed<readonly OutboxItem[]>(() =>
+  outboxItems().filter((item) => item.state === "pending"),
+);
+
+export const pendingSuggestions = computed<readonly Suggestion[]>(() =>
+  suggestions().filter((item) => item.state === "pending"),
+);
+
+export function openNewThreadDialog(targetWorkspace?: string, targetProjectId?: string): void {
+  batch(() => {
+    const proj = projectById(targetProjectId);
+    newThreadDefaultProjectId.set(proj?.id);
+    newThreadDefaultWorkspace.set(proj?.primaryWorkspace || targetWorkspace || workspace() || connectInfo()?.workspace);
+    newThreadDialogOpen.set(true);
+  });
+}
 
 export const activeRun = computed<RunUiState>(() => {
   const id = activeSessionId();
@@ -119,14 +445,518 @@ export const activeStatus = computed<SessionStatus | undefined>(() =>
 
 export const activeWorking = computed(() => isWorkingStatus(activeStatus()));
 
-export const sortedSessions = computed<readonly SessionSummary[]>(() =>
-  [...sessions()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+export const activeQueue = computed<InputQueueSnapshot | undefined>(() => {
+  const id = activeSessionId();
+  return id ? inputQueues()[id] : undefined;
+});
+
+export const activeQueuedItems = computed<readonly QueuedInput[]>(() =>
+  (activeQueue()?.items ?? []).filter((item) => item.state === "queued" || item.state === "bound" || item.state === "blocked")
 );
 
-export const sessionCount = computed(() => sortedSessions().length);
+export const activePlan = computed<TaskPlan | undefined>(() =>
+  activeRun().plan ?? activeSnapshot()?.plan
+);
+
+export const activeDiff = computed<SessionDiffAggregate>(() =>
+  aggregateSessionChanges(activeSnapshot())
+);
+
+export const activeAdvisorRequests = computed<readonly AdvisorRequest[]>(() =>
+  (activeSnapshot()?.advisorRequests ?? []).filter((req) => req.status === "pending")
+);
+
+export const effectivePermission = computed<PermissionPreference>(() =>
+  (activeRun().permission as PermissionPreference | undefined) ?? permissionMode(),
+);
+
+export const sortedSessions = computed<readonly SessionSummary[]>(() => {
+  const forgeList = sessions();
+  const existingIds = new Set(forgeList.map((s) => s.id));
+  const syntheticPty: SessionSummary[] = [];
+  for (const meta of Object.values(threadMetaMap())) {
+    if (meta.kind !== "pty" || existingIds.has(meta.sessionId)) continue;
+    const panes = panesForThread(meta.sessionId);
+    const latestPaneTime = panes.reduce((max, p) => (p.updatedAt > max ? p.updatedAt : max), meta.updatedAt || meta.createdAt || "");
+    syntheticPty.push({
+      version: 1,
+      id: meta.sessionId,
+      title: meta.title || meta.preset || "Terminal",
+      workspace: meta.worktreePath || meta.workspace,
+      originWorkspace: meta.repoRoot || meta.workspace,
+      model: meta.machine ? `hc:${meta.machine}` : (meta.preset || "terminal"),
+      createdAt: meta.createdAt || latestPaneTime || new Date().toISOString(),
+      updatedAt: latestPaneTime || new Date().toISOString(),
+      status: "idle",
+      archived: meta.archived,
+    });
+  }
+  return [...forgeList, ...syntheticPty].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+});
+
+/** Top-level user threads only: child sub-agents live inside their parent's Agents drawer. */
+export const topLevelSessions = computed<readonly SessionSummary[]>(() =>
+  sortedSessions().filter((session) => !session.parentSessionId),
+);
+
+export const visibleSessions = computed<readonly SessionSummary[]>(() =>
+  showArchivedSessions()
+    ? topLevelSessions()
+    : topLevelSessions().filter((session) => !session.archived),
+);
+
+export const sessionCount = computed(() => visibleSessions().length);
 
 export function runFor(sessionId: string | undefined): RunUiState {
   return (sessionId ? runStates()[sessionId] : undefined) ?? EMPTY_RUN;
+}
+
+export function attentionFor(session: SessionSummary): SessionAttention {
+  const run = runStates()[session.id];
+  let result = computeSessionAttention({
+    session,
+    runStatus: run?.status,
+    hasPendingApproval: run?.pendingApproval !== undefined,
+    hasError: Boolean(run?.error),
+    snapshot: snapshots()[session.id],
+    queue: inputQueues()[session.id],
+    settledAt: settledMap()[session.id],
+    snoozedUntil: snoozedMap()[session.id],
+  });
+
+  // Roll up live child sub-agent urgency (awaiting approval or running) onto the parent thread.
+  if (!session.parentSessionId) {
+    const children = sessions().filter((child) => child.parentSessionId === session.id);
+    for (const child of children) {
+      const childRun = runStates()[child.id];
+      const childStatus = childRun?.status ?? child.status;
+      if (childRun?.pendingApproval || childStatus === "awaiting_approval") {
+        if (ATTENTION_PRIORITY.blocked < ATTENTION_PRIORITY[result.state]) {
+          result = { state: "blocked", reason: "Sub-agent approve", needsInbox: true, dismissable: false };
+        }
+      } else if (childStatus === "running" && ATTENTION_PRIORITY.working < ATTENTION_PRIORITY[result.state]) {
+        result = { state: "working", reason: "Sub-agent working", needsInbox: true, dismissable: false };
+      }
+    }
+  }
+
+  const ptyState = paneAttentionForThread(session.id);
+  if (ATTENTION_PRIORITY[ptyState] < ATTENTION_PRIORITY[result.state]) {
+    const blockedPane = blockedPaneForThread(session.id);
+    const activePane = blockedPane ?? panesForThread(session.id).find((p) => p.state === ptyState);
+    return {
+      state: ptyState,
+      reason: activePane?.reason || (ptyState === "blocked" ? "Terminal" : ptyState === "working" ? "Running" : "Ready"),
+      needsInbox: true,
+      dismissable: ptyState === "done" || Boolean(activePane?.exited),
+    };
+  }
+  return result;
+}
+
+export const activeAttention = computed<SessionAttention | undefined>(() => {
+  const id = activeSessionId();
+  if (!id) return undefined;
+  const summary = sessions().find((s) => s.id === id);
+  if (!summary) return undefined;
+  return attentionFor(summary);
+});
+
+export interface InboxSessionEntry {
+  session: SessionSummary;
+  attention: SessionAttention;
+}
+
+export function isDispatcherSession(session: SessionSummary | undefined): boolean {
+  return session?.agentRole?.kind === "dispatcher";
+}
+
+export const botSummary = computed<SessionSummary | undefined>(() =>
+  sessions().find((session) => session.agentRole?.kind === "dispatcher" && !session.archived),
+);
+
+export const isBotSessionActive = computed(() => {
+  const snap = activeSnapshot();
+  if (snap?.agentRole?.kind === "dispatcher") return true;
+  const id = activeSessionId();
+  if (!id) return false;
+  return id === botSessionId() || id === botSummary()?.id;
+});
+
+export const botManagedSessions = computed<readonly SessionSummary[]>(() => {
+  const id = botSummary()?.id ?? botSessionId();
+  if (!id) return [];
+  return topLevelSessions().filter((session) => !session.archived && session.dispatchedBySessionId === id);
+});
+
+export const botCounts = computed(() => {
+  let blocked = 0;
+  let working = 0;
+  let done = 0;
+  const list = botManagedSessions();
+  for (const session of list) {
+    const state = attentionFor(session).state;
+    if (state === "blocked") blocked += 1;
+    else if (state === "working") working += 1;
+    else if (state === "done") done += 1;
+  }
+  return { total: list.length, blocked, working, done };
+});
+
+export const inboxEntries = computed<readonly InboxSessionEntry[]>(() => {
+  const entries: InboxSessionEntry[] = [];
+  for (const session of topLevelSessions()) {
+    if (session.archived || isDispatcherSession(session)) continue;
+    const attention = attentionFor(session);
+    if (!attention.needsInbox) continue;
+    entries.push({ session, attention });
+  }
+  entries.sort((a, b) => {
+    const prio = ATTENTION_PRIORITY[a.attention.state] - ATTENTION_PRIORITY[b.attention.state];
+    if (prio !== 0) return prio;
+    return b.session.updatedAt.localeCompare(a.session.updatedAt);
+  });
+  return entries;
+});
+
+export const fleetCounts = computed(() => {
+  const standalonePanes = allAttentionPanes().filter((p) => !p.threadId);
+  let blocked = pendingOutbox().length + pendingSuggestions().length + standalonePanes.filter((p) => p.state === "blocked").length;
+  let working = standalonePanes.filter((p) => p.state === "working").length;
+  let done = standalonePanes.filter((p) => p.state === "done").length;
+  for (const entry of inboxEntries()) {
+    if (entry.attention.state === "blocked") blocked += 1;
+    else if (entry.attention.state === "working") working += 1;
+    else if (entry.attention.state === "done") done += 1;
+  }
+  return {
+    blocked,
+    working,
+    done,
+    panes: ptyAttentionCounts().total,
+    total: inboxEntries().length + pendingOutbox().length + pendingSuggestions().length + standalonePanes.length,
+  };
+});
+
+export const scratchSessions = computed<readonly SessionSummary[]>(() =>
+  visibleSessions().filter((session) => !isDispatcherSession(session) && threadMetaMap()[session.id]?.isolation === "scratch"),
+);
+
+export const pinnedSessions = computed<readonly SessionSummary[]>(() =>
+  visibleSessions().filter((session) => !isDispatcherSession(session) && threadMetaMap()[session.id]?.pinned === true),
+);
+
+export function isSessionPinned(sessionId: string): boolean {
+  return threadMetaMap()[sessionId]?.pinned === true;
+}
+
+export async function togglePinSession(sessionId: string): Promise<void> {
+  const existing = threadMetaMap()[sessionId];
+  const session = sessions().find((s) => s.id === sessionId);
+  const nextPinned = !(existing?.pinned === true);
+  const updated: ThreadMeta = {
+    ...(existing ?? {}),
+    sessionId,
+    isolation: existing?.isolation ?? "shared",
+    workspace: existing?.workspace || session?.originWorkspace || session?.workspace || workspace(),
+    pinned: nextPinned,
+    updatedAt: new Date().toISOString(),
+  };
+  threadMetaMap.set({ ...threadMetaMap(), [sessionId]: updated });
+  try {
+    await fleetUpsertThreadMeta(updated);
+  } catch {
+    // Local pin state already updated optimistically.
+  }
+}
+
+export const allWorkspaces = computed<readonly string[]>(() => {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  const add = (path: string | undefined) => {
+    const trimmed = path?.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    ordered.push(trimmed);
+  };
+  add(workspace());
+  add(connectInfo()?.workspace);
+  for (const ws of registeredWorkspaces()) add(ws);
+  for (const session of visibleSessions()) {
+    const meta = threadMetaMap()[session.id];
+    if (meta?.isolation === "scratch") continue;
+    add(meta?.repoRoot || meta?.workspace || session.originWorkspace || session.workspace);
+  }
+  return ordered;
+});
+
+export const projectGroups = computed<readonly ProjectGroup[]>(() => {
+  const list = projects();
+  if (list.length === 0) return [];
+  const byProject = new Map<string, SessionSummary[]>();
+  for (const project of list) {
+    byProject.set(project.id, []);
+  }
+  for (const session of visibleSessions()) {
+    if (isDispatcherSession(session) || !session.projectId) continue;
+    const bucket = byProject.get(session.projectId);
+    if (bucket) bucket.push(session);
+  }
+  const groups: ProjectGroup[] = [];
+  for (const project of list) {
+    const items = byProject.get(project.id) ?? [];
+    items.sort((a, b) => {
+      const ap = threadMetaMap()[a.id]?.pinned ? 1 : 0;
+      const bp = threadMetaMap()[b.id]?.pinned ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+    const states: AttentionState[] = [];
+    let blockedCount = 0;
+    let workingCount = 0;
+    let doneCount = 0;
+    for (const item of items) {
+      const att = attentionFor(item).state;
+      states.push(att);
+      if (att === "blocked") blockedCount += 1;
+      else if (att === "working") workingCount += 1;
+      else if (att === "done") doneCount += 1;
+    }
+    groups.push({
+      project,
+      sessions: items,
+      attention: rollupAttention(states),
+      blockedCount,
+      workingCount,
+      doneCount,
+    });
+  }
+  groups.sort((a, b) => {
+    const prio = ATTENTION_PRIORITY[a.attention] - ATTENTION_PRIORITY[b.attention];
+    if (prio !== 0) return prio;
+    const aUpdated = a.sessions[0]?.updatedAt ?? a.project.updatedAt;
+    const bUpdated = b.sessions[0]?.updatedAt ?? b.project.updatedAt;
+    if (aUpdated !== bUpdated) return bUpdated.localeCompare(aUpdated);
+    return a.project.name.localeCompare(b.project.name);
+  });
+  return groups;
+});
+
+export const workspaceGroups = computed<readonly WorkspaceGroup[]>(() => {
+  const knownProjectIds = new Set(projects().map((p) => p.id));
+  const byWorkspace = new Map<string, SessionSummary[]>();
+  for (const ws of allWorkspaces()) {
+    byWorkspace.set(ws, []);
+  }
+  for (const session of visibleSessions()) {
+    if (isDispatcherSession(session)) continue;
+    const meta = threadMetaMap()[session.id];
+    if (meta?.isolation === "scratch") continue;
+    if (session.projectId && knownProjectIds.has(session.projectId)) continue;
+    const key = meta?.repoRoot || meta?.workspace || session.originWorkspace || session.workspace;
+    const bucket = byWorkspace.get(key) ?? [];
+    bucket.push(session);
+    byWorkspace.set(key, bucket);
+  }
+  const groups: WorkspaceGroup[] = [];
+  for (const [path, list] of byWorkspace.entries()) {
+    list.sort((a, b) => {
+      const ap = threadMetaMap()[a.id]?.pinned ? 1 : 0;
+      const bp = threadMetaMap()[b.id]?.pinned ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+    const states: AttentionState[] = [];
+    let blockedCount = 0;
+    let workingCount = 0;
+    let doneCount = 0;
+    for (const item of list) {
+      const att = attentionFor(item).state;
+      states.push(att);
+      if (att === "blocked") blockedCount += 1;
+      else if (att === "working") workingCount += 1;
+      else if (att === "done") doneCount += 1;
+    }
+    groups.push({
+      path,
+      name: workspaceDisplayName(path),
+      sessions: list,
+      attention: rollupAttention(states),
+      blockedCount,
+      workingCount,
+      doneCount,
+    });
+  }
+  groups.sort((a, b) => {
+    const prio = ATTENTION_PRIORITY[a.attention] - ATTENTION_PRIORITY[b.attention];
+    if (prio !== 0) return prio;
+    const aUpdated = a.sessions[0]?.updatedAt ?? "";
+    const bUpdated = b.sessions[0]?.updatedAt ?? "";
+    if (aUpdated !== bUpdated) return bUpdated.localeCompare(aUpdated);
+    return a.name.localeCompare(b.name);
+  });
+  return groups;
+});
+
+export const childSessionsForActive = computed<readonly SessionSummary[]>(() => {
+  const id = activeSessionId();
+  if (!id) return [];
+  return sortedSessions().filter((session) => session.parentSessionId === id);
+});
+
+export const liveSubAgentsForActive = computed<readonly SubAgentLiveState[]>(() => {
+  const id = activeSessionId();
+  if (!id) return [];
+  return Object.values(subAgentStates())
+    .filter((item) => item.parentSessionId === id)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+});
+
+export function isWorkspaceCollapsed(path: string): boolean {
+  return collapsedWorkspaces().has(path);
+}
+
+export function toggleWorkspaceCollapsed(path: string): void {
+  const next = new Set(collapsedWorkspaces());
+  if (next.has(path)) next.delete(path);
+  else next.add(path);
+  collapsedWorkspaces.set(next);
+  persistFleetMeta();
+}
+
+export function isProjectCollapsed(projectId: string): boolean {
+  return collapsedProjects().has(projectId);
+}
+
+export function toggleProjectCollapsed(projectId: string): void {
+  const next = new Set(collapsedProjects());
+  if (next.has(projectId)) next.delete(projectId);
+  else next.add(projectId);
+  collapsedProjects.set(next);
+  persistFleetMeta();
+}
+
+export function registerWorkspace(path: string): void {
+  const trimmed = path.trim();
+  if (!trimmed) return;
+  const current = registeredWorkspaces();
+  if (!current.includes(trimmed)) {
+    registeredWorkspaces.set([...current, trimmed]);
+  }
+  workspace.set(trimmed);
+  persistFleetMeta();
+}
+
+export function removeWorkspace(path: string): void {
+  const next = registeredWorkspaces().filter((item) => item !== path);
+  registeredWorkspaces.set(next);
+  if (workspace() === path) {
+    workspace.set(connectInfo()?.workspace ?? next[0] ?? "");
+  }
+  persistFleetMeta();
+}
+
+export function settleSession(sessionId: string): void {
+  const summary = sessions().find((item) => item.id === sessionId);
+  const nowIso = new Date().toISOString();
+  const stamp = summary?.updatedAt && summary.updatedAt > nowIso
+    ? summary.updatedAt
+    : nowIso;
+  batch(() => {
+    settledMap.set({ ...settledMap(), [sessionId]: stamp });
+    const nextSnoozed = { ...snoozedMap() };
+    delete nextSnoozed[sessionId];
+    snoozedMap.set(nextSnoozed);
+    if (runStates()[sessionId]?.error) {
+      updateRun(sessionId, { error: undefined });
+    }
+  });
+  persistFleetMeta();
+}
+
+export function dismissAllBlockedNotices(): void {
+  const blocked = inboxEntries().filter(
+    (entry) => entry.attention.state === "blocked" && entry.attention.dismissable,
+  );
+  if (!blocked.length) return;
+  const nextSettled = { ...settledMap() };
+  const nowIso = new Date().toISOString();
+  batch(() => {
+    for (const entry of blocked) {
+      const id = entry.session.id;
+      nextSettled[id] = entry.session.updatedAt > nowIso ? entry.session.updatedAt : nowIso;
+      if (runStates()[id]?.error) updateRun(id, { error: undefined });
+    }
+    settledMap.set(nextSettled);
+  });
+  persistFleetMeta();
+}
+
+export function settleAllDone(): number {
+  const doneEntries = inboxEntries().filter((entry) => entry.attention.state === "done");
+  if (doneEntries.length === 0) return 0;
+  for (const entry of doneEntries) {
+    settleSession(entry.session.id);
+  }
+  return doneEntries.length;
+}
+
+export function stepAdjacentThread(delta: 1 | -1): void {
+  const list = visibleSessions();
+  if (list.length <= 1) return;
+  const currentId = activeSessionId();
+  const idx = currentId ? list.findIndex((s) => s.id === currentId) : -1;
+  const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
+  const target = list[nextIdx];
+  if (target) void selectSession(target.id);
+}
+
+export function snoozeSession(sessionId: string, durationMs = 30 * 60 * 1000): void {
+  snoozedMap.set({ ...snoozedMap(), [sessionId]: Date.now() + durationMs });
+  persistFleetMeta();
+}
+
+export function jumpToNextBlocked(): boolean {
+  const blocked = inboxEntries().filter((entry) => entry.attention.state === "blocked");
+  if (blocked.length > 0) {
+    const current = activeSessionId();
+    const currentIndex = blocked.findIndex((entry) => entry.session.id === current);
+    // If the user is already viewing a dismissable failed/interrupted thread and taps Next,
+    // acknowledge it so the counter advances and clears cleanly instead of looping forever.
+    if (currentIndex >= 0 && blocked[currentIndex]!.attention.dismissable) {
+      settleSession(blocked[currentIndex]!.session.id);
+      const remaining = blocked.filter((_, i) => i !== currentIndex);
+      if (remaining.length > 0) {
+        const nextItem = remaining[currentIndex % remaining.length]!;
+        void selectSession(nextItem.session.id);
+        const bp = blockedPaneForThread(nextItem.session.id);
+        if (bp) focusPane(bp.id, "terminal");
+        return true;
+      }
+      return true;
+    }
+    const next = blocked[(currentIndex + 1) % blocked.length];
+    if (next) {
+      void selectSession(next.session.id);
+      const blockedPane = blockedPaneForThread(next.session.id);
+      if (blockedPane) focusPane(blockedPane.id, "terminal");
+      return true;
+    }
+  }
+  const blockedStandalone = allAttentionPanes().find((p) => !p.threadId && p.state === "blocked");
+  if (blockedStandalone) {
+    focusPane(blockedStandalone.id, "terminal");
+    return true;
+  }
+  if (pendingOutbox().length > 0) {
+    openReview("changes");
+    return true;
+  }
+  if (pendingSuggestions().length > 0) {
+    sidebarOpen.set(true);
+    return true;
+  }
+  return false;
 }
 
 function updateRun(sessionId: string, patch: Partial<RunUiState>): void {
@@ -152,10 +982,22 @@ function sortSessions(list: readonly SessionSummary[]): readonly SessionSummary[
 }
 
 function visibleSession(list: readonly SessionSummary[]): SessionSummary | undefined {
-  return list.find((session) => !session.archived) ?? list[0];
+  return list.find((session) => !session.parentSessionId && !session.archived)
+    ?? list.find((session) => !session.parentSessionId)
+    ?? list[0];
 }
 
 const sessionRefreshSeq = new Map<string, number>();
+
+export async function refreshInputQueue(sessionId: string): Promise<void> {
+  if (connectionState() !== "online") return;
+  try {
+    const queue = await client.rpc<InputQueueSnapshot>("listInputs", { sessionId });
+    inputQueues.set({ ...inputQueues(), [sessionId]: queue });
+  } catch {
+    // Queue reads are best-effort for sessions without active queues.
+  }
+}
 
 export async function refreshSession(sessionId: string): Promise<void> {
   const seq = (sessionRefreshSeq.get(sessionId) ?? 0) + 1;
@@ -163,15 +1005,147 @@ export async function refreshSession(sessionId: string): Promise<void> {
   try {
     const snapshot = await client.rpc<SessionSnapshot>("getSession", { sessionId });
     if (sessionRefreshSeq.get(sessionId) !== seq) return;
-    putSnapshot(snapshot);
-    updateSummary(sessionId, {
-      title: snapshot.title,
-      status: snapshot.status,
-      updatedAt: snapshot.updatedAt,
-      model: snapshot.model,
+    const currentRun = runFor(sessionId);
+    const runPatch: Partial<RunUiState> = {};
+    if (snapshot.plan) runPatch.plan = snapshot.plan;
+    if (Array.isArray(snapshot.events) && snapshot.events.length > 0) {
+      let foundContext = false;
+      let foundUsage = false;
+      for (let i = snapshot.events.length - 1; i >= 0 && (!foundContext || !foundUsage); i -= 1) {
+        const ev = snapshot.events[i];
+        if (!ev) continue;
+        if (!foundContext && ev.type === "context_usage") {
+          const ctx = extractContextInfo(ev);
+          if (ctx) {
+            runPatch.contextLabel = ctx.label;
+            runPatch.contextPercent = ctx.percent;
+            foundContext = true;
+          }
+        } else if (!foundUsage && (ev.type === "run_finished" || ev.type === "run_completed")) {
+          const u = usageLabel(ev);
+          if (u) {
+            runPatch.usageLabel = u;
+            foundUsage = true;
+          }
+        }
+      }
+    }
+
+    // Atomically clear optimistic/settling streaming buffers ONLY once the persisted snapshot includes them.
+    if (currentRun.optimisticUserMessage) {
+      const opt = currentRun.optimisticUserMessage;
+      const lastUser = [...snapshot.messages].reverse().find((m) => m.role === "user");
+      if (
+        snapshot.messages.length > opt.baselineMessages ||
+        (lastUser && lastUser.role === "user" && lastUser.content.trim() === opt.text.trim()) ||
+        !isWorkingStatus(snapshot.status)
+      ) {
+        runPatch.optimisticUserMessage = undefined;
+      }
+    }
+
+    if (currentRun.streamingText || currentRun.streamingReasoning) {
+      const hasCommittedGen = Boolean(
+        currentRun.streamingGenerationId &&
+        snapshot.messages.some(
+          (m) => m.role === "assistant" && m.generationId === currentRun.streamingGenerationId,
+        ),
+      );
+      const baseline = currentRun.streamingBaselineMessages ?? -1;
+      const snapshotAdvanced = baseline >= 0 && snapshot.messages.length > baseline;
+      const runEnded = !isWorkingStatus(snapshot.status) && !isWorkingStatus(currentRun.status);
+      if (hasCommittedGen || (currentRun.streamingSettling && (snapshotAdvanced || runEnded)) || runEnded) {
+        runPatch.streamingText = "";
+        runPatch.streamingReasoning = "";
+        runPatch.streamingSettling = false;
+        runPatch.streamingGenerationId = undefined;
+        runPatch.streamingMessageIndex = undefined;
+        runPatch.streamingBaselineMessages = undefined;
+      }
+    }
+
+    batch(() => {
+      putSnapshot(snapshot);
+      updateSummary(sessionId, {
+        title: snapshot.title,
+        status: snapshot.status,
+        updatedAt: snapshot.updatedAt,
+        model: snapshot.model,
+        archived: snapshot.archived,
+      });
+      if (Object.keys(runPatch).length > 0) {
+        updateRun(sessionId, runPatch);
+      }
     });
+    void refreshInputQueue(sessionId);
   } catch (error) {
     if (sessionRefreshSeq.get(sessionId) === seq) lastError.set(errorText(error));
+  }
+}
+
+export async function syncHostState(): Promise<void> {
+  if (connectionState() !== "online") return;
+  try {
+    const state = await client.rpc<HostState>("getHostState");
+    batch(() => {
+      for (const run of state.runs) {
+        updateRun(run.sessionId, {
+          runId: run.runId,
+          status: run.status,
+          ...(run.permission ? { permission: run.permission } : {}),
+          pendingApproval: run.pendingApprovals[0],
+        });
+        updateSummary(run.sessionId, { status: run.status });
+      }
+    });
+  } catch {
+    // Optional host sync; reconnect still recovers via snapshots.
+  }
+}
+
+export async function refreshProjects(): Promise<void> {
+  if (connectionState() !== "online") return;
+  try {
+    const list = await client.rpc<readonly Project[]>("listProjects");
+    projects.set(list);
+  } catch {
+    // Older Core hosts may not expose projects RPCs; leave empty cleanly.
+  }
+}
+
+export async function saveProject(input: SaveProjectInput): Promise<Project> {
+  if (connectionState() !== "online") throw new Error("Forge Core is offline.");
+  projectsBusy.set(true);
+  lastError.set(undefined);
+  try {
+    const saved = await client.rpc<Project>("saveProject", { input });
+    await refreshProjects();
+    if (!registeredWorkspaces().includes(saved.primaryWorkspace)) {
+      registeredWorkspaces.set([...registeredWorkspaces(), saved.primaryWorkspace]);
+      persistFleetMeta();
+    }
+    return saved;
+  } catch (error) {
+    lastError.set(errorText(error));
+    throw error;
+  } finally {
+    projectsBusy.set(false);
+  }
+}
+
+export async function removeProject(input: RemoveProjectInput): Promise<Project> {
+  if (connectionState() !== "online") throw new Error("Forge Core is offline.");
+  projectsBusy.set(true);
+  lastError.set(undefined);
+  try {
+    const removed = await client.rpc<Project>("removeProject", { input });
+    await refreshProjects();
+    return removed;
+  } catch (error) {
+    lastError.set(errorText(error));
+    throw error;
+  } finally {
+    projectsBusy.set(false);
   }
 }
 
@@ -186,12 +1160,359 @@ export async function refreshSessions(): Promise<void> {
   if (selected) await refreshSession(selected);
 }
 
+export async function refreshThreadMeta(): Promise<void> {
+  try {
+    const map = await fleetGetMeta();
+    threadMetaMap.set(map);
+  } catch {
+    // Control plane metadata is optional during degraded startup.
+  }
+}
+
+export async function refreshSuperAgent(): Promise<void> {
+  if (connectionState() !== "online") return;
+  try {
+    const state = await client.rpc<SuperAgentState>("getSuperAgentState");
+    superAgentState.set(state);
+    const [items, suggs, outbox] = await Promise.all([
+      client.rpc<readonly WorkItem[]>("listWorkItems").catch(() => []),
+      client.rpc<readonly Suggestion[]>("listSuggestions", { state: "pending" }).catch(() => []),
+      client.rpc<readonly OutboxItem[]>("listOutbox", { state: "pending" }).catch(() => []),
+    ]);
+    batch(() => {
+      workItems.set(items);
+      suggestions.set(suggs);
+      outboxItems.set(outbox);
+    });
+  } catch {
+    superAgentState.set(undefined);
+  }
+}
+
+export async function decideSuggestion(suggestionId: string, accept: boolean): Promise<void> {
+  if (superAgentBusy() || connectionState() !== "online") return;
+  superAgentBusy.set(true);
+  lastError.set(undefined);
+  try {
+    await client.rpc<Suggestion>("decideSuggestion", { suggestionId, accept });
+    await refreshSuperAgent();
+    await refreshSessions();
+  } catch (error) {
+    lastError.set(errorText(error));
+  } finally {
+    superAgentBusy.set(false);
+  }
+}
+
+export async function decideOutbox(outboxId: string, approve: boolean): Promise<void> {
+  if (superAgentBusy() || connectionState() !== "online") return;
+  superAgentBusy.set(true);
+  lastError.set(undefined);
+  try {
+    await client.rpc<OutboxItem>("decideOutbox", { outboxId, approve });
+    await refreshSuperAgent();
+  } catch (error) {
+    lastError.set(errorText(error));
+  } finally {
+    superAgentBusy.set(false);
+  }
+}
+
+export async function stopWorkItem(workId: string): Promise<void> {
+  if (superAgentBusy() || connectionState() !== "online") return;
+  superAgentBusy.set(true);
+  try {
+    await client.rpc<WorkItem>("stopWorkItem", { workId, reason: "Stopped from Forge NSH" });
+    await refreshSuperAgent();
+  } catch (error) {
+    lastError.set(errorText(error));
+  } finally {
+    superAgentBusy.set(false);
+  }
+}
+
+export async function resumeWorkItem(workId: string): Promise<void> {
+  if (superAgentBusy() || connectionState() !== "online") return;
+  superAgentBusy.set(true);
+  try {
+    await client.rpc<WorkItem>("resumeWorkItem", { workId });
+    await refreshSuperAgent();
+  } catch (error) {
+    lastError.set(errorText(error));
+  } finally {
+    superAgentBusy.set(false);
+  }
+}
+
+export interface CreateThreadOptions {
+  isolation: ThreadIsolation;
+  engine?: "forge" | "pty";
+  ptyPreset?: string;
+  herdrMachine?: string;
+  herdrCommand?: string;
+  projectId?: string;
+  workspace?: string;
+  models?: readonly string[];
+  baseRef?: string;
+  branchName?: string;
+  title?: string;
+  initialPrompt?: string;
+}
+
+/**
+ * T3 Code + Herdr thread creation: supports shared checkout, isolated Git worktree,
+ * non-Git scratch folder, Forge multi-model parallel launches, standalone PTY CLI Agent threads
+ * (no Forge LLM key required!), and Herdr remote SSH threads.
+ */
+export async function createThread(options: CreateThreadOptions): Promise<readonly SessionSnapshot[]> {
+  if (isBusy("create")) return [];
+  const isPtyEngine = options.engine === "pty";
+  if (!isPtyEngine && connectionState() !== "online") return [];
+  setBusy("create", true);
+  lastError.set(undefined);
+
+  const defaultModel = coreSettings()?.model?.trim() || availableModels()[0];
+  const targetModels = isPtyEngine
+    ? [""]
+    : options.models?.length
+      ? options.models
+      : (defaultModel ? [defaultModel] : [""]);
+  const boundProject = options.projectId ? projectById(options.projectId) : undefined;
+  const effectiveIsolation: ThreadIsolation =
+    !isPtyEngine && boundProject ? "shared" : options.isolation;
+  const baseWorkspace = boundProject?.primaryWorkspace
+    || options.workspace?.trim()
+    || workspace()
+    || connectInfo()?.workspace
+    || "";
+  const slugBase = options.title?.trim() || options.ptyPreset || options.initialPrompt?.trim().slice(0, 32) || "thread";
+  const created: SessionSnapshot[] = [];
+
+  try {
+    for (let idx = 0; idx < targetModels.length; idx += 1) {
+      const model = targetModels[idx] || undefined;
+      let sessionWorkspace = baseWorkspace;
+      let meta: Omit<ThreadMeta, "sessionId"> = {
+        kind: isPtyEngine ? "pty" : "forge",
+        isolation: effectiveIsolation,
+        workspace: baseWorkspace,
+      };
+
+      if (effectiveIsolation === "scratch") {
+        const scratch = await gitCreateScratch(slugBase);
+        sessionWorkspace = scratch.path;
+        meta = {
+          kind: isPtyEngine ? "pty" : "forge",
+          isolation: "scratch",
+          workspace: scratch.path,
+        };
+      } else if (effectiveIsolation === "worktree") {
+        if (!baseWorkspace) throw new Error("Select a Git workspace first");
+        const modelSuffix = targetModels.length > 1 && model ? `-${model.split("/").pop()?.slice(0, 10) ?? idx}` : "";
+        const wt = await gitCreateWorktree({
+          repoPath: baseWorkspace,
+          baseRef: options.baseRef,
+          branchName: targetModels.length === 1 ? options.branchName : undefined,
+          slug: `${slugBase}${modelSuffix}`,
+        });
+        sessionWorkspace = wt.workspacePath;
+        meta = {
+          kind: isPtyEngine ? "pty" : "forge",
+          isolation: "worktree",
+          workspace: baseWorkspace,
+          repoRoot: wt.repoRoot,
+          worktreePath: wt.worktreePath,
+          branch: wt.branch,
+          baseRevision: wt.baseRevision,
+        };
+      }
+
+      if (isPtyEngine) {
+        const ptySessionId = `pty:${requestId()}`;
+        const now = new Date().toISOString();
+        const isRemoteHerdr = Boolean(options.herdrMachine && options.herdrMachine !== "local");
+        const title = options.title?.trim() || (
+          isRemoteHerdr
+            ? `${options.herdrMachine}: ${options.herdrCommand || "shell"}`
+            : `${options.ptyPreset ?? "Terminal"} thread`
+        );
+        const fullMeta: ThreadMeta = {
+          ...meta,
+          sessionId: ptySessionId,
+          kind: "pty",
+          title,
+          preset: isRemoteHerdr ? "herdr" : (options.ptyPreset ?? "shell"),
+          ...(isRemoteHerdr ? { machine: options.herdrMachine } : {}),
+          createdAt: now,
+          updatedAt: now,
+        };
+        const savedMeta = await fleetUpsertThreadMeta(fullMeta).catch(() => fullMeta);
+        threadMetaMap.set({ ...threadMetaMap(), [ptySessionId]: savedMeta });
+
+        const command = isRemoteHerdr
+          ? `hc run --on ${options.herdrMachine} ${options.herdrCommand?.trim() || "bash"}`
+          : undefined;
+        await spawnThreadPane({
+          threadId: ptySessionId,
+          workspace: baseWorkspace || sessionWorkspace,
+          cwd: sessionWorkspace,
+          preset: isRemoteHerdr ? "shell" : (options.ptyPreset ?? "shell"),
+          command,
+          title,
+          openMode: "terminal",
+        });
+
+        created.push({
+          version: 1,
+          id: ptySessionId,
+          title,
+          workspace: sessionWorkspace,
+          originWorkspace: baseWorkspace || sessionWorkspace,
+          model: isRemoteHerdr ? `hc:${options.herdrMachine}` : (options.ptyPreset ?? "terminal"),
+          createdAt: now,
+          updatedAt: now,
+          status: "idle",
+          messages: [],
+          events: [],
+        });
+        continue;
+      }
+
+      const title = options.title?.trim()
+        ? (targetModels.length > 1 && model ? `${options.title.trim()} (${model})` : options.title.trim())
+        : undefined;
+
+      const snapshot = await client.rpc<SessionSnapshot>("createSession", {
+        input: {
+          ...(boundProject ? { projectId: boundProject.id } : { workspace: sessionWorkspace }),
+          ...(title ? { title } : {}),
+          ...(model ? { model } : {}),
+        },
+      });
+
+      const savedMeta = await fleetUpsertThreadMeta({ ...meta, sessionId: snapshot.id }).catch(() => ({
+        ...meta,
+        sessionId: snapshot.id,
+      }));
+      threadMetaMap.set({ ...threadMetaMap(), [snapshot.id]: savedMeta });
+      putSnapshot(snapshot);
+      created.push(snapshot);
+
+      const prompt = options.initialPrompt?.trim();
+      if (prompt) {
+        const perm = permissionMode();
+        updateRun(snapshot.id, {
+          status: "running",
+          activity: "Starting run",
+          permission: perm,
+          streamingText: "",
+          streamingReasoning: "",
+        });
+        const handle = await client.rpc<RunHandle>("startRun", {
+          input: { sessionId: snapshot.id, prompt, permission: perm, ...(model ? { model } : {}) },
+        });
+        updateRun(snapshot.id, { runId: handle.runId, status: "running", activity: "Run accepted" });
+      }
+    }
+
+    if (created.length > 0) {
+      const primary = created[0]!;
+      batch(() => {
+        sidebarOpen.set(false);
+        if (options.isolation !== "scratch" && baseWorkspace) {
+          workspace.set(baseWorkspace);
+          if (!registeredWorkspaces().includes(baseWorkspace)) {
+            registeredWorkspaces.set([...registeredWorkspaces(), baseWorkspace]);
+            persistFleetMeta();
+          }
+        }
+        activeSessionId.set(primary.id);
+        if (isPtyEngine) stageMode.set("terminal");
+        scrollToBottomTick.update((n) => n + 1);
+      });
+      if (!isPtyEngine) {
+        await refreshSessions();
+        activeSessionId.set(primary.id);
+      }
+    }
+    return created;
+  } catch (error) {
+    lastError.set(errorText(error));
+    return created;
+  } finally {
+    setBusy("create", false);
+  }
+}
+
+export async function removeWorktreeForThread(sessionId: string): Promise<boolean> {
+  const meta = threadMetaMap()[sessionId];
+  if (!meta?.worktreePath || isBusy("sessionOp")) return false;
+  setBusy("sessionOp", true);
+  lastError.set(undefined);
+  try {
+    for (const pane of panesForThread(sessionId)) {
+      await closePane(pane.id);
+    }
+    await gitRemoveWorktree({ worktreePath: meta.worktreePath, repoRoot: meta.repoRoot });
+    if (meta.kind === "pty") {
+      await fleetDeleteThreadMeta(sessionId);
+      const nextMap = { ...threadMetaMap() };
+      delete nextMap[sessionId];
+      threadMetaMap.set(nextMap);
+      if (activeSessionId() === sessionId) {
+        activeSessionId.set(visibleSessions()[0]?.id);
+      }
+    } else {
+      const updated = await fleetUpsertThreadMeta({
+        ...meta,
+        isolation: "shared",
+        worktreePath: undefined,
+        branch: undefined,
+      });
+      threadMetaMap.set({ ...threadMetaMap(), [sessionId]: updated });
+      await archiveSession(sessionId, true);
+    }
+    return true;
+  } catch (error) {
+    lastError.set(errorText(error));
+    return false;
+  } finally {
+    setBusy("sessionOp", false);
+  }
+}
+
+export function exportActiveSessionMarkdown(): string | undefined {
+  const snap = activeSnapshot();
+  if (!snap) return undefined;
+  const lines: string[] = [
+    `# ${snap.title || "Forge Thread"}`,
+    "",
+    `- Workspace: \`${snap.workspace}\``,
+    `- Model: \`${snap.model}\``,
+    `- Updated: ${snap.updatedAt}`,
+    "",
+  ];
+  for (const msg of snap.messages) {
+    if (msg.role === "system") continue;
+    if (msg.role === "user") {
+      lines.push("## User", "", msg.content, "");
+    } else if (msg.role === "assistant" && msg.content) {
+      lines.push("## Assistant", "", msg.content, "");
+    }
+  }
+  return lines.join("\n");
+}
+
 export async function manualRefresh(): Promise<void> {
   if (isBusy("refresh") || connectionState() !== "online") return;
   setBusy("refresh", true);
   lastError.set(undefined);
   try {
+    await refreshProjects();
     await refreshSessions();
+    await syncHostState();
+    await refreshThreadMeta();
+    await refreshSuperAgent();
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
@@ -199,20 +1520,43 @@ export async function manualRefresh(): Promise<void> {
   }
 }
 
+const draftsBySession = new Map<string, string>();
+
 export async function selectSession(sessionId: string): Promise<void> {
+  const prevId = activeSessionId();
+  if (prevId && prevId !== sessionId) {
+    const draft = composerText();
+    if (draft.trim().length > 0) draftsBySession.set(prevId, draft);
+    else draftsBySession.delete(prevId);
+  }
+  const ptyOnly = isPtyThread(sessionId);
+  const targetSummary = sortedSessions().find((item) => item.id === sessionId);
   batch(() => {
     sidebarOpen.set(false);
     activeSessionId.set(sessionId);
+    if (prevId !== sessionId) {
+      composerText.set(draftsBySession.get(sessionId) ?? "");
+      composerImages.set([]);
+    }
+    composerModelOverride.set(undefined);
+    if (targetSummary?.workspace && threadMetaMap()[sessionId]?.isolation !== "scratch") {
+      workspace.set(targetSummary.originWorkspace || targetSummary.workspace);
+    }
+    if (ptyOnly) {
+      stageMode.set("terminal");
+      const firstPane = panesForThread(sessionId)[0];
+      if (firstPane) focusPane(firstPane.id, "terminal");
+    }
     scrollToBottomTick.update((n) => n + 1);
   });
+  if (ptyOnly) return;
   if (!snapshots()[sessionId]) await refreshSession(sessionId);
   else void refreshSession(sessionId);
 }
 
 function adoptCoreSettings(settings: PublicSettings): void {
   coreSettings.set(settings);
-  // Forge and the CLI share this preference. NSH can honor it directly,
-  // including the light/dark token pair already defined by the app theme.
+  permissionMode.set(settings.defaultPermission ?? "workspace");
   setColorScheme(settings.theme ?? "system");
 }
 
@@ -226,9 +1570,6 @@ export async function listProviderModels(
   });
 }
 
-/** Rich host catalog read: includes models hidden from runtime selection and
- * returns stale-cache metadata instead of discarding a previously good list.
- */
 export async function listProviderCatalog(
   sourceId: string,
   refresh = false,
@@ -253,10 +1594,13 @@ export async function listProviderPresets(): Promise<readonly PublicProviderPres
   return result.presets;
 }
 
+export async function browseDirectories(path?: string): Promise<WorkspaceDirectoryPage> {
+  return client.browseWorkspaces(path);
+}
+
 let coreConfigRequest = 0;
 let settingsSaveTail: Promise<void> = Promise.resolve();
 
-/** Returns true only when this request installed a fresh authoritative snapshot. */
 export async function refreshCoreConfig(): Promise<boolean> {
   const request = ++coreConfigRequest;
   settingsLoadState.set("loading");
@@ -271,8 +1615,6 @@ export async function refreshCoreConfig(): Promise<boolean> {
     return true;
   } catch (error) {
     if (request !== coreConfigRequest) return false;
-    // Keep the last good snapshot visible while offline; the editor is disabled
-    // until the connection and a fresh read are both available.
     settingsLoadState.set("error");
     settingsLoadError.set(errorText(error));
     if (!coreSettings()) availableModels.set([]);
@@ -280,15 +1622,9 @@ export async function refreshCoreConfig(): Promise<boolean> {
   }
 }
 
-/** Persist updates sequentially and adopt the authoritative public projection.
- * Serialization prevents an earlier transaction's response from overwriting a
- * newer one when the provider and general editors are used together.
- */
 export function saveSettings(input: ConfigureInput): Promise<PublicSettings> {
   const operation = settingsSaveTail.then(async () => {
     const settings = await client.rpc<PublicSettings>("updateSettings", { input });
-    // A refresh that started before this write can land after it with a stale
-    // projection. Invalidate it only once the write is known to have succeeded.
     coreConfigRequest += 1;
     batch(() => {
       adoptCoreSettings(settings);
@@ -308,6 +1644,7 @@ export function openSettings(section?: SettingsSection): void {
   batch(() => {
     if (section) settingsSection.set(section);
     sidebarOpen.set(false);
+    commandPaletteOpen.set(false);
     settingsOpen.set(true);
   });
 }
@@ -322,25 +1659,69 @@ export async function applyThemePreference(theme: ThemePreference): Promise<void
   }
 }
 
+export async function setPermissionMode(mode: PermissionPreference): Promise<void> {
+  if (isBusy("permission")) return;
+  permissionMode.set(mode);
+  setBusy("permission", true);
+  lastError.set(undefined);
+  try {
+    const sessionId = activeSessionId();
+    const run = runFor(sessionId);
+    if (sessionId && run.runId && isWorkingStatus(run.status)) {
+      const updated = await client.rpc<PermissionPreference>("setRunPermission", {
+        runId: run.runId,
+        permission: mode,
+      });
+      updateRun(sessionId, { permission: updated });
+    }
+    if (settingsWritable()) {
+      await saveSettings({ settings: { defaultPermission: mode } });
+    }
+  } catch (error) {
+    lastError.set(errorText(error));
+  } finally {
+    setBusy("permission", false);
+  }
+}
+
+export async function enableAutoAndApprove(): Promise<void> {
+  await setPermissionMode("unrestricted");
+  if (activeRun().pendingApproval) {
+    await answerApproval(true);
+  }
+}
+
 export function closeSettings(): void {
   settingsOpen.set(false);
 }
 
-export async function createSession(): Promise<void> {
-  const root = workspace() || connectInfo()?.workspace;
-  if (!root || isBusy("create") || connectionState() !== "online") return;
+export async function createSession(
+  targetWorkspace?: string,
+  targetProjectId?: string,
+): Promise<SessionSnapshot | undefined> {
+  const project = targetProjectId ? projectById(targetProjectId) : undefined;
+  const root = project?.primaryWorkspace || targetWorkspace?.trim() || workspace() || connectInfo()?.workspace;
+  if ((!root && !project) || isBusy("create") || connectionState() !== "online") return undefined;
   setBusy("create", true);
   lastError.set(undefined);
   try {
     const configuredModel = coreSettings()?.model?.trim() || availableModels()[0];
     const snapshot = await client.rpc<SessionSnapshot>("createSession", {
       input: {
-        workspace: root,
+        ...(project ? { projectId: project.id } : { workspace: root }),
         ...(configuredModel ? { model: configuredModel } : {}),
       },
     });
+    const resolvedRoot = snapshot.workspace || root || "";
     batch(() => {
       sidebarOpen.set(false);
+      if (resolvedRoot) {
+        workspace.set(resolvedRoot);
+        if (!registeredWorkspaces().includes(resolvedRoot)) {
+          registeredWorkspaces.set([...registeredWorkspaces(), resolvedRoot]);
+          persistFleetMeta();
+        }
+      }
       putSnapshot(snapshot);
       activeSessionId.set(snapshot.id);
       scrollToBottomTick.update((n) => n + 1);
@@ -348,21 +1729,133 @@ export async function createSession(): Promise<void> {
     await refreshSessions();
     activeSessionId.set(snapshot.id);
     if (!snapshots()[snapshot.id]) putSnapshot(snapshot);
+    return snapshot;
   } catch (error) {
     lastError.set(errorText(error));
+    return undefined;
   } finally {
     setBusy("create", false);
   }
 }
 
+export async function renameSession(sessionId: string, title: string): Promise<void> {
+  const trimmed = title.trim();
+  if (!trimmed || isBusy("sessionOp")) return;
+  if (isPtyThread(sessionId)) {
+    const meta = threadMetaMap()[sessionId];
+    if (!meta) return;
+    const saved = await fleetUpsertThreadMeta({ ...meta, title: trimmed }).catch(() => ({ ...meta, title: trimmed }));
+    threadMetaMap.set({ ...threadMetaMap(), [sessionId]: saved });
+    return;
+  }
+  if (connectionState() !== "online") return;
+  setBusy("sessionOp", true);
+  lastError.set(undefined);
+  try {
+    const snapshot = await client.rpc<SessionSnapshot>("renameSession", { sessionId, title: trimmed });
+    putSnapshot(snapshot);
+    updateSummary(sessionId, { title: snapshot.title, updatedAt: snapshot.updatedAt });
+  } catch (error) {
+    lastError.set(errorText(error));
+  } finally {
+    setBusy("sessionOp", false);
+  }
+}
+
+export async function archiveSession(sessionId: string, archived: boolean): Promise<void> {
+  if (isBusy("sessionOp")) return;
+  if (isPtyThread(sessionId)) {
+    const meta = threadMetaMap()[sessionId];
+    if (!meta) return;
+    const saved = await fleetUpsertThreadMeta({ ...meta, archived }).catch(() => ({ ...meta, archived }));
+    threadMetaMap.set({ ...threadMetaMap(), [sessionId]: saved });
+    if (archived && activeSessionId() === sessionId && !showArchivedSessions()) {
+      const next = visibleSessions().find((item) => item.id !== sessionId);
+      activeSessionId.set(next?.id);
+    }
+    return;
+  }
+  if (connectionState() !== "online") return;
+  setBusy("sessionOp", true);
+  lastError.set(undefined);
+  try {
+    const snapshot = await client.rpc<SessionSnapshot>("archiveSession", { sessionId, archived });
+    putSnapshot(snapshot);
+    updateSummary(sessionId, { archived: snapshot.archived, updatedAt: snapshot.updatedAt });
+    if (archived && activeSessionId() === sessionId && !showArchivedSessions()) {
+      const next = visibleSessions().find((item) => item.id !== sessionId);
+      activeSessionId.set(next?.id);
+    }
+  } catch (error) {
+    lastError.set(errorText(error));
+  } finally {
+    setBusy("sessionOp", false);
+  }
+}
+
+export async function forkSession(sessionId: string): Promise<void> {
+  if (isBusy("sessionOp") || connectionState() !== "online") return;
+  setBusy("sessionOp", true);
+  lastError.set(undefined);
+  try {
+    const snapshot = await client.rpc<SessionSnapshot>("forkSession", { sessionId });
+    putSnapshot(snapshot);
+    await refreshSessions();
+    activeSessionId.set(snapshot.id);
+    scrollToBottomTick.update((n) => n + 1);
+  } catch (error) {
+    lastError.set(errorText(error));
+  } finally {
+    setBusy("sessionOp", false);
+  }
+}
+
+export async function compactSession(sessionId: string): Promise<void> {
+  if (isBusy("sessionOp") || connectionState() !== "online") return;
+  setBusy("sessionOp", true);
+  lastError.set(undefined);
+  try {
+    const snapshot = await client.rpc<SessionSnapshot>("compactSession", { sessionId });
+    putSnapshot(snapshot);
+    updateSummary(sessionId, { updatedAt: snapshot.updatedAt });
+  } catch (error) {
+    lastError.set(errorText(error));
+  } finally {
+    setBusy("sessionOp", false);
+  }
+}
+
+export function addComposerImages(items: readonly ImageAttachment[]): void {
+  const merged = [...composerImages(), ...items].slice(0, 4);
+  composerImages.set(merged);
+}
+
+export function removeComposerImage(index: number): void {
+  composerImages.set(composerImages().filter((_, i) => i !== index));
+}
+
 export async function sendPrompt(): Promise<void> {
   const sessionId = activeSessionId();
   const prompt = composerText().trim();
-  if (!sessionId || !prompt || isBusy("send") || connectionState() !== "online") return;
+  const images = composerImages();
+  if (!sessionId || isPtyThread(sessionId) || (!prompt && images.length === 0) || isBusy("send") || connectionState() !== "online") return;
   const currentStatus = runFor(sessionId).status ?? snapshots()[sessionId]?.status;
-  if (isWorkingStatus(currentStatus)) return;
+  if (isWorkingStatus(currentStatus)) {
+    if (runningSubmitMode() === "steer") await steerActive();
+    else await enqueueActive();
+    return;
+  }
+  const perm = permissionMode();
+  const mode = composerRunMode();
+  const model = composerModelOverride();
   batch(() => {
+    if (prompt) {
+      const nextHistory = [prompt, ...recentPrompts().filter((p) => p !== prompt)].slice(0, 12);
+      recentPrompts.set(nextHistory);
+    }
+    draftsBySession.delete(sessionId);
     composerText.set("");
+    composerImages.set([]);
     setBusy("send", true);
     lastError.set(undefined);
     scrollToBottomTick.update((n) => n + 1);
@@ -370,13 +1863,32 @@ export async function sendPrompt(): Promise<void> {
       status: "running",
       error: undefined,
       activity: "Starting run",
+      permission: perm,
+      currentTool: undefined,
+      currentToolTarget: undefined,
       streamingText: "",
       streamingReasoning: "",
+      streamingSettling: false,
+      streamingGenerationId: undefined,
+      streamingMessageIndex: undefined,
+      streamingBaselineMessages: snapshots()[sessionId]?.messages.length ?? 0,
+      optimisticUserMessage: {
+        text: prompt || "(image attachment)",
+        ...(images.length > 0 ? { attachments: images.length } : {}),
+        baselineMessages: snapshots()[sessionId]?.messages.length ?? 0,
+      },
     });
   });
   try {
     const handle = await client.rpc<RunHandle>("startRun", {
-      input: { sessionId, prompt },
+      input: {
+        sessionId,
+        prompt,
+        mode,
+        permission: perm,
+        ...(model ? { model } : {}),
+        ...(images.length > 0 ? { images } : {}),
+      },
     });
     updateRun(sessionId, {
       runId: handle.runId,
@@ -386,12 +1898,146 @@ export async function sendPrompt(): Promise<void> {
   } catch (error) {
     if (activeSessionId() === sessionId && composerText().trim().length === 0) {
       composerText.set(prompt);
+      if (images.length > 0) composerImages.set(images);
     }
     const message = errorText(error);
-    updateRun(sessionId, { status: "failed", error: message, activity: undefined });
+    updateRun(sessionId, { status: "failed", error: message, activity: undefined, optimisticUserMessage: undefined });
     lastError.set(message);
   } finally {
     setBusy("send", false);
+  }
+}
+
+/** T3 Code background submit: send current prompt and immediately spawn a fresh draft thread in the same workspace. */
+export async function backgroundSubmitAndNew(): Promise<void> {
+  const snap = activeSnapshot();
+  const targetWorkspace = snap?.originWorkspace || snap?.workspace || workspace();
+  const targetProjectId = snap?.projectId;
+  if ((!composerText().trim() && composerImages().length === 0) || !activeSessionId() || isPtyThread(activeSessionId())) return;
+  await sendPrompt();
+  if (!lastError()) {
+    await createSession(targetWorkspace, targetProjectId);
+  }
+}
+
+export async function retryLastTurn(): Promise<void> {
+  const snap = activeSnapshot();
+  if (!snap || isPtyThread(snap.id) || activeWorking()) return;
+  let lastUserPrompt: string | undefined;
+  for (let i = snap.messages.length - 1; i >= 0; i -= 1) {
+    const msg = snap.messages[i];
+    if (msg?.role === "user" && msg.content.trim()) {
+      lastUserPrompt = msg.content.trim();
+      break;
+    }
+  }
+  if (!lastUserPrompt) return;
+  composerText.set(lastUserPrompt);
+  await sendPrompt();
+}
+
+export async function steerActive(): Promise<void> {
+  const sessionId = activeSessionId();
+  const prompt = composerText().trim();
+  const images = composerImages();
+  if (!sessionId || (!prompt && images.length === 0) || isBusy("steer") || connectionState() !== "online") return;
+  const run = runFor(sessionId);
+  if (!run.runId) {
+    await enqueueActive();
+    return;
+  }
+  batch(() => {
+    if (prompt) {
+      const nextHistory = [prompt, ...recentPrompts().filter((p) => p !== prompt)].slice(0, 12);
+      recentPrompts.set(nextHistory);
+    }
+    draftsBySession.delete(sessionId);
+    composerText.set("");
+    composerImages.set([]);
+    setBusy("steer", true);
+    lastError.set(undefined);
+  });
+  try {
+    await client.rpc<null>("steerRun", {
+      runId: run.runId,
+      prompt,
+      ...(images.length > 0 ? { images } : {}),
+    });
+    updateRun(sessionId, { activity: "Steering message delivered" });
+  } catch (error) {
+    if (activeSessionId() === sessionId && !composerText().trim()) {
+      composerText.set(prompt);
+      if (images.length > 0) composerImages.set(images);
+    }
+    lastError.set(errorText(error));
+  } finally {
+    setBusy("steer", false);
+  }
+}
+
+export async function enqueueActive(): Promise<void> {
+  const sessionId = activeSessionId();
+  const prompt = composerText().trim();
+  const images = composerImages();
+  if (!sessionId || (!prompt && images.length === 0) || isBusy("queue") || connectionState() !== "online") return;
+  const perm = permissionMode();
+  const mode = composerRunMode();
+  const model = composerModelOverride();
+  batch(() => {
+    if (prompt) {
+      const nextHistory = [prompt, ...recentPrompts().filter((p) => p !== prompt)].slice(0, 12);
+      recentPrompts.set(nextHistory);
+    }
+    draftsBySession.delete(sessionId);
+    composerText.set("");
+    composerImages.set([]);
+    setBusy("queue", true);
+    lastError.set(undefined);
+  });
+  try {
+    await client.rpc<QueuedInput>("enqueueInput", {
+      input: {
+        inputId: requestId(),
+        input: {
+          sessionId,
+          prompt,
+          mode,
+          permission: perm,
+          ...(model ? { model } : {}),
+          ...(images.length > 0 ? { images } : {}),
+        },
+      },
+    });
+    await refreshInputQueue(sessionId);
+  } catch (error) {
+    if (activeSessionId() === sessionId && !composerText().trim()) {
+      composerText.set(prompt);
+      if (images.length > 0) composerImages.set(images);
+    }
+    lastError.set(errorText(error));
+  } finally {
+    setBusy("queue", false);
+  }
+}
+
+export async function cancelQueuedInput(sessionId: string, inputId: string): Promise<void> {
+  if (connectionState() !== "online") return;
+  try {
+    await client.rpc<boolean>("cancelInput", { sessionId, inputId });
+    await refreshInputQueue(sessionId);
+  } catch (error) {
+    lastError.set(errorText(error));
+  }
+}
+
+export async function toggleInputQueuePause(sessionId: string): Promise<void> {
+  if (connectionState() !== "online") return;
+  const paused = inputQueues()[sessionId]?.paused === true;
+  try {
+    const queue = await client.rpc<InputQueueSnapshot>(paused ? "resumeInputs" : "pauseInputs", { sessionId });
+    inputQueues.set({ ...inputQueues(), [sessionId]: queue });
+  } catch (error) {
+    lastError.set(errorText(error));
   }
 }
 
@@ -411,6 +2057,98 @@ export async function cancelActive(): Promise<void> {
     lastError.set(errorText(error));
   } finally {
     setBusy("cancel", false);
+  }
+}
+
+export async function openBotSession(): Promise<void> {
+  if (connectionState() !== "online") return;
+  const existing = botSummary();
+  if (existing) {
+    botSessionId.set(existing.id);
+    await selectSession(existing.id);
+    return;
+  }
+  if (botOpening()) return;
+  botOpening.set(true);
+  lastError.set(undefined);
+  try {
+    const snapshot = await client.rpc<SessionSnapshot>(
+      "getDispatcherSession",
+      workspace() ? { workspace: workspace() } : {},
+    );
+    batch(() => {
+      botSessionId.set(snapshot.id);
+      putSnapshot(snapshot);
+      if (!sessions().some((s) => s.id === snapshot.id)) {
+        sessions.set(sortSessions([snapshot, ...sessions()]));
+      }
+      activeSessionId.set(snapshot.id);
+      stageMode.set("chat");
+      sidebarOpen.set(false);
+    });
+    await refreshSession(snapshot.id);
+  } catch (error) {
+    lastError.set(errorText(error));
+  } finally {
+    botOpening.set(false);
+  }
+}
+
+export async function answerChildApproval(
+  childSessionId: string,
+  runId: string | undefined,
+  approvalId: string,
+  approved: boolean,
+): Promise<void> {
+  if (connectionState() !== "online") return;
+  const targetRunId = runId || runFor(childSessionId).runId;
+  if (!targetRunId) {
+    lastError.set("Target run is no longer active.");
+    return;
+  }
+  if (childApprovalBusy().has(approvalId)) return;
+  const nextBusy = new Set(childApprovalBusy());
+  nextBusy.add(approvalId);
+  childApprovalBusy.set(nextBusy);
+  try {
+    await client.rpc<null>("answerApproval", {
+      runId: targetRunId,
+      approvalId,
+      approved,
+    });
+    updateRun(childSessionId, {
+      pendingApproval: undefined,
+      status: "running",
+      activity: approved ? "Approval granted" : "Approval denied",
+    });
+    const botId = botSummary()?.id ?? botSessionId();
+    if (botId) {
+      const prev = liveDispatcherNotices()[botId] ?? [];
+      const childSummary = sessions().find((s) => s.id === childSessionId);
+      const synthetic: DispatcherNoticePayload = {
+        noticeId: requestId(),
+        childSessionId,
+        runId: targetRunId,
+        kind: "approval_resolved",
+        title: childSummary?.title ?? "Session",
+        ...(childSummary?.projectId ? { projectId: childSummary.projectId } : {}),
+        workspace: childSummary?.workspace ?? workspace() ?? "",
+        status: "running",
+        approvalId,
+        approved,
+      };
+      liveDispatcherNotices.set({
+        ...liveDispatcherNotices(),
+        [botId]: [...prev, { timestamp: new Date().toISOString(), notice: synthetic }],
+      });
+    }
+    showToast(approved ? "Approved action" : "Rejected action", { tone: approved ? "primary" : "neutral" });
+  } catch (error) {
+    lastError.set(errorText(error));
+  } finally {
+    const doneBusy = new Set(childApprovalBusy());
+    doneBusy.delete(approvalId);
+    childApprovalBusy.set(doneBusy);
   }
 }
 
@@ -454,14 +2192,29 @@ function usageLabel(event: AgentEvent): string | undefined {
   return undefined;
 }
 
-function contextLabel(event: AgentEvent): string | undefined {
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1000) return `${(tokens / 1000).toFixed(tokens >= 100_000 ? 0 : 1)}k`;
+  return String(Math.round(tokens));
+}
+
+function extractContextInfo(event: AgentEvent): { label: string; percent?: number } | undefined {
   const usage = event.usage;
   if (!usage || !("usedTokens" in usage) || typeof usage.usedTokens !== "number") return undefined;
-  const used = formatNumber(usage.usedTokens);
-  const windowTokens = "windowTokens" in usage && typeof usage.windowTokens === "number"
-    ? formatNumber(usage.windowTokens)
+  const used = formatCompactTokens(usage.usedTokens);
+  const windowNum = "windowTokens" in usage && typeof usage.windowTokens === "number" && usage.windowTokens > 0
+    ? usage.windowTokens
     : undefined;
-  return windowTokens ? `${used} / ${windowTokens}` : used;
+  if (!windowNum) return { label: used };
+  const percent = Math.min(100, Math.max(0, Math.round((usage.usedTokens / windowNum) * 100)));
+  return {
+    label: `${used}/${formatCompactTokens(windowNum)}`,
+    percent,
+  };
+}
+
+function contextLabel(event: AgentEvent): string | undefined {
+  return extractContextInfo(event)?.label;
 }
 
 interface PendingRefresh {
@@ -488,7 +2241,58 @@ function flushPendingRefresh(pending: PendingRefresh): void {
   }
 }
 
+function isApprovalRequest(req: ApprovalRequest | AdvisorRequest | undefined): req is ApprovalRequest {
+  return Boolean(req && "toolName" in req);
+}
+
+function isRunHostEvent(host: HostEvent): host is { runId: string; event: AgentEvent } {
+  return "runId" in host && typeof host.runId === "string" && "event" in host && typeof host.event === "object" && host.event !== null;
+}
+
 function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
+  if (!isRunHostEvent(host)) {
+    if ("type" in host && host.type === "dispatcher_update") {
+      const disp = host as DispatcherEvent;
+      if (disp.dispatcherSessionId && disp.notice) {
+        botSessionId.set(disp.dispatcherSessionId);
+        const current = liveDispatcherNotices();
+        const prev = current[disp.dispatcherSessionId] ?? [];
+        if (!prev.some((item) => item.notice.noticeId === disp.notice.noticeId)) {
+          liveDispatcherNotices.set({
+            ...current,
+            [disp.dispatcherSessionId]: [
+              ...prev.slice(-199),
+              { timestamp: disp.timestamp, notice: disp.notice },
+            ],
+          });
+        }
+        queueRefresh(pending, disp.dispatcherSessionId, true);
+        queueRefresh(pending, disp.notice.childSessionId, true);
+        const active = activeSessionId();
+        if (disp.notice.kind === "approval_requested" && active !== disp.notice.childSessionId) {
+          showToast(`Approval needed · ${disp.notice.title}`, {
+            tone: "danger",
+            actionLabel: "Open Bot",
+            onAction: () => void openBotSession(),
+          });
+        } else if (
+          (disp.notice.kind === "completed" || disp.notice.kind === "failed") &&
+          active !== disp.dispatcherSessionId &&
+          active !== disp.notice.childSessionId
+        ) {
+          showToast(
+            `${disp.notice.kind === "failed" ? "Failed" : "Completed"} · ${disp.notice.title}`,
+            {
+              tone: disp.notice.kind === "failed" ? "danger" : "primary",
+              actionLabel: "Open",
+              onAction: () => void selectSession(disp.notice.childSessionId),
+            },
+          );
+        }
+      }
+    }
+    return;
+  }
   const event = host.event;
   const sessionId = event.sessionId;
   if (!sessionId) return;
@@ -496,15 +2300,21 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   if (!isDelta) updateSummary(sessionId, { updatedAt: event.timestamp });
 
   if (event.type === "run_started") {
+    const prevRun = runFor(sessionId);
     updateRun(sessionId, {
       runId: host.runId,
       status: "running",
       streamingText: "",
       streamingReasoning: "",
+      streamingSettling: false,
+      streamingGenerationId: undefined,
+      streamingMessageIndex: undefined,
+      streamingBaselineMessages: snapshots()[sessionId]?.messages.length ?? prevRun.streamingBaselineMessages ?? 0,
       pendingApproval: undefined,
       currentTool: undefined,
+      currentToolTarget: undefined,
       toolPreviewStats: undefined,
-      activity: "Run started",
+      activity: "Thinking…",
       error: undefined,
       model: event.model,
       permission: event.permission,
@@ -520,23 +2330,62 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
     return;
   }
 
-  if (event.type === "generation_finished" || event.type === "retry_reset") {
+  if (event.type === "generation_started") {
+    const current = runFor(sessionId);
+    const keepSettlingUntilDelta = Boolean(
+      current.streamingSettling && (current.streamingText || current.streamingReasoning),
+    );
+    updateRun(sessionId, {
+      streamingGenerationId: event.generationId,
+      streamingMessageIndex: event.messageIndex,
+      streamingBaselineMessages: snapshots()[sessionId]?.messages.length ?? current.streamingBaselineMessages ?? 0,
+      ...(keepSettlingUntilDelta
+        ? {}
+        : {
+            streamingText: "",
+            streamingReasoning: "",
+            streamingSettling: false,
+          }),
+      lastEventAt: event.timestamp,
+    });
+    return;
+  }
+
+  if (event.type === "retry_reset") {
     updateRun(sessionId, {
       streamingText: "",
       streamingReasoning: "",
+      streamingSettling: false,
       currentTool: undefined,
+      currentToolTarget: undefined,
       toolPreviewStats: undefined,
       lastEventAt: event.timestamp,
     });
-    if (event.type === "generation_finished") queueRefresh(pending, sessionId);
+    return;
+  }
+
+  if (event.type === "generation_finished") {
+    // Keep streamed text/reasoning visible until refreshSession atomically commits the persisted snapshot.
+    const current = runFor(sessionId);
+    const hasStreamed = Boolean(current.streamingText.trim() || current.streamingReasoning.trim());
+    updateRun(sessionId, {
+      ...(hasStreamed ? { streamingSettling: true } : { streamingText: "", streamingReasoning: "", streamingSettling: false }),
+      currentTool: undefined,
+      currentToolTarget: undefined,
+      toolPreviewStats: undefined,
+      lastEventAt: event.timestamp,
+    });
+    queueRefresh(pending, sessionId);
     return;
   }
 
   if (event.type === "text_delta" && event.text) {
     const current = runFor(sessionId);
+    const isFreshStream = current.streamingSettling === true;
     updateRun(sessionId, {
       status: current.status === "awaiting_approval" ? current.status : "running",
-      streamingText: appendLimited(current.streamingText, event.text, 131072),
+      streamingText: isFreshStream ? event.text : appendLimited(current.streamingText, event.text, 131072),
+      ...(isFreshStream ? { streamingReasoning: "", streamingSettling: false } : {}),
       activity: undefined,
       lastEventAt: event.timestamp,
     });
@@ -545,10 +2394,65 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
 
   if (event.type === "reasoning_delta" && event.text) {
     const current = runFor(sessionId);
+    const isFreshStream = current.streamingSettling === true;
     updateRun(sessionId, {
-      streamingReasoning: appendLimited(current.streamingReasoning, event.text, 32768),
+      streamingReasoning: isFreshStream ? event.text : appendLimited(current.streamingReasoning, event.text, 32768),
+      ...(isFreshStream ? { streamingText: "", streamingSettling: false } : {}),
       lastEventAt: event.timestamp,
     });
+    return;
+  }
+
+  if (event.type === "plan_updated" && event.plan) {
+    updateRun(sessionId, { plan: event.plan, lastEventAt: event.timestamp });
+    const snapshot = snapshots()[sessionId];
+    if (snapshot) putSnapshot({ ...snapshot, plan: event.plan });
+    return;
+  }
+
+  if (event.type === "agent_update" && event.childSessionId) {
+    const current = subAgentStates();
+    const prev = current[event.childSessionId];
+    subAgentStates.set({
+      ...current,
+      [event.childSessionId]: {
+        childSessionId: event.childSessionId,
+        parentSessionId: sessionId,
+        status: (event.status as SessionStatus | undefined) ?? prev?.status ?? "running",
+        model: event.model ?? prev?.model,
+        summary: event.summary ?? prev?.summary,
+        currentTool: event.currentTool
+          ? (event.currentTool.target ? `${event.currentTool.name} · ${event.currentTool.target}` : event.currentTool.name)
+          : undefined,
+        progressText: prev?.progressText,
+        updatedAt: event.timestamp,
+      },
+    });
+    queueRefresh(pending, sessionId, true);
+    return;
+  }
+
+  if (event.type === "agent_progress" && event.childSessionId) {
+    const current = subAgentStates();
+    const prev = current[event.childSessionId];
+    subAgentStates.set({
+      ...current,
+      [event.childSessionId]: {
+        childSessionId: event.childSessionId,
+        parentSessionId: sessionId,
+        status: prev?.status ?? "running",
+        model: prev?.model,
+        summary: prev?.summary,
+        currentTool: prev?.currentTool,
+        progressText: event.text,
+        updatedAt: event.timestamp,
+      },
+    });
+    return;
+  }
+
+  if (event.type === "advisor_update") {
+    queueRefresh(pending, sessionId);
     return;
   }
 
@@ -569,6 +2473,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   if (event.type === "tool_preview_reset") {
     updateRun(sessionId, {
       currentTool: undefined,
+      currentToolTarget: undefined,
       toolPreviewStats: undefined,
       activity: undefined,
       lastEventAt: event.timestamp,
@@ -577,12 +2482,17 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   }
 
   if (event.type === "tool_started") {
+    const info = event.call ? extractToolActivity(event.call) : undefined;
+    const current = runFor(sessionId);
+    const hasStreamed = Boolean(current.streamingText.trim() || current.streamingReasoning.trim());
     updateRun(sessionId, {
-      streamingText: "",
-      streamingReasoning: "",
-      currentTool: event.call?.function.name ?? "tool",
+      ...(hasStreamed ? { streamingSettling: true } : {}),
+      currentTool: info?.name ?? event.call?.function.name ?? "tool",
+      currentToolTarget: info?.target || undefined,
       toolPreviewStats: undefined,
-      activity: event.call ? `Running ${event.call.function.name}` : "Running tool",
+      activity: info
+        ? (info.target ? `${info.name} · ${info.target}` : `Running ${info.name}`)
+        : "Running tool",
       lastEventAt: event.timestamp,
     });
     queueRefresh(pending, sessionId);
@@ -592,6 +2502,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   if (event.type === "tool_finished") {
     updateRun(sessionId, {
       currentTool: undefined,
+      currentToolTarget: undefined,
       activity: event.result?.isError ? "Tool failed" : "Tool finished",
       lastEventAt: event.timestamp,
     });
@@ -599,7 +2510,16 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
     return;
   }
 
-  if (event.type === "approval_requested" && event.request) {
+  if (event.type === "permission_changed" && event.permission) {
+    updateRun(sessionId, {
+      permission: event.permission,
+      activity: `Mode: ${permissionLabel(event.permission)}`,
+      lastEventAt: event.timestamp,
+    });
+    return;
+  }
+
+  if (event.type === "approval_requested" && isApprovalRequest(event.request)) {
     updateRun(sessionId, {
       status: "awaiting_approval",
       pendingApproval: event.request,
@@ -635,7 +2555,12 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   }
 
   if (event.type === "context_usage") {
-    updateRun(sessionId, { contextLabel: contextLabel(event), lastEventAt: event.timestamp });
+    const ctx = extractContextInfo(event);
+    updateRun(sessionId, {
+      contextLabel: ctx?.label ?? contextLabel(event),
+      contextPercent: ctx?.percent,
+      lastEventAt: event.timestamp,
+    });
     return;
   }
 
@@ -665,12 +2590,16 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   }
 
   if (event.type === "run_finished" && event.status && event.status !== "superseded") {
+    const current = runFor(sessionId);
+    const hasStreamed = Boolean(current.streamingText.trim() || current.streamingReasoning.trim());
     updateRun(sessionId, {
       status: event.status,
-      streamingText: "",
-      streamingReasoning: "",
+      ...(hasStreamed
+        ? { streamingSettling: true }
+        : { streamingText: "", streamingReasoning: "", streamingSettling: false }),
       pendingApproval: undefined,
       currentTool: undefined,
+      currentToolTarget: undefined,
       toolPreviewStats: undefined,
       activity: undefined,
       usageLabel: usageLabel(event),
@@ -710,17 +2639,20 @@ function openEventStream(cursor: number): void {
 async function reconnect(): Promise<void> {
   connectionState.set("connecting");
   try {
-    // A fresh page connection is also the recovery path for an expired replay cursor.
     const info = await client.connect();
     batch(() => {
       connectInfo.set(info);
-      workspace.set(info.workspace);
+      if (!workspace()) workspace.set(info.workspace);
       connectionState.set("online");
       lastCursor.set(info.cursor);
     });
     openEventStream(info.cursor);
+    await refreshThreadMeta();
+    await refreshProjects();
     await refreshSessions();
+    await syncHostState();
     await refreshCoreConfig();
+    void refreshSuperAgent();
   } catch (error) {
     connectionState.set("offline");
     lastError.set(errorText(error));
@@ -737,62 +2669,149 @@ function scheduleReconnect(): void {
 }
 
 export async function boot(): Promise<void> {
+  if (bootStarted && connectionState() === "online") return;
+  const authed = await checkAuthAndAutoPair();
+  if (!authed && authState().required && !authState().authenticated) {
+    return;
+  }
   if (bootStarted) return;
   bootStarted = true;
+  await hydrateFleetMeta();
   connectionState.set("connecting");
   try {
     const info = await client.connect();
     batch(() => {
       connectInfo.set(info);
-      workspace.set(info.workspace);
+      if (!workspace()) workspace.set(info.workspace);
       connectionState.set("online");
       lastCursor.set(info.cursor);
     });
     openEventStream(info.cursor);
+    connectFleetEvents();
+    await Promise.all([refreshThreadMeta(), refreshPtyState(), refreshProjects()]);
     await refreshSessions();
+    await syncHostState();
     await refreshCoreConfig();
+    void refreshSuperAgent();
   } catch (error) {
+    bootStarted = false;
     connectionState.set("offline");
     lastError.set(errorText(error));
     scheduleReconnect();
   }
 }
 
+export const activeSnapshotLoading = computed(() => {
+  const id = activeSessionId();
+  if (!id || isPtyThread(id)) return false;
+  return snapshots()[id] === undefined;
+});
+
 export const historyItems = computed<readonly TranscriptItem[]>(() => {
   const snapshot = activeSnapshot();
-  return snapshot ? buildTranscriptItems(snapshot) : [];
+  if (!snapshot) return [];
+  const extra = liveDispatcherNotices()[snapshot.id] ?? [];
+  return buildTranscriptItems(snapshot, extra);
 });
 
 export const liveReasoningItem = computed<ReasoningTranscriptItem | undefined>(() => {
-  const trimmed = activeRun().streamingReasoning.trim();
+  const run = activeRun();
+  const trimmed = run.streamingReasoning.trim();
   if (!trimmed) return undefined;
+  const sessionId = activeSessionId() ?? "live";
+  const genId = run.streamingGenerationId;
+  const id = genId
+    ? `${sessionId}:reasoning-gen:${genId}`
+    : run.streamingMessageIndex !== undefined
+      ? `${sessionId}:reasoning-${run.streamingMessageIndex}`
+      : `${sessionId}:live-reasoning`;
+  const history = historyItems();
+  // Suppress if already committed into historyItems with matching id or identical trailing reasoning.
+  if (history.some((item) => item.id === id)) return undefined;
+  const lastReasoning = [...history].reverse().find((item) => item.kind === "reasoning");
+  if (run.streamingSettling && lastReasoning?.kind === "reasoning" && lastReasoning.text.trim() === trimmed) {
+    return undefined;
+  }
   return {
-    id: "live-reasoning",
+    id,
     kind: "reasoning",
     text: clampText(trimmed, 8000),
     charCount: trimmed.length,
-    live: true,
+    live: run.streamingSettling !== true,
+    settling: run.streamingSettling === true,
+    animateEnter: true,
+    ...(genId ? { generationId: genId } : {}),
   };
 });
 
 export const liveAssistantItem = computed<AssistantTranscriptItem | undefined>(() => {
   const run = activeRun();
-  if (!run.streamingText.trim()) return undefined;
+  const trimmed = run.streamingText.trim();
+  if (!trimmed) return undefined;
+  const sessionId = activeSessionId() ?? "live";
+  const genId = run.streamingGenerationId;
+  const id = genId
+    ? `${sessionId}:assistant-gen:${genId}`
+    : run.streamingMessageIndex !== undefined
+      ? `${sessionId}:assistant-${run.streamingMessageIndex}`
+      : `${sessionId}:live-assistant`;
+  const history = historyItems();
+  // Suppress if already committed into historyItems with matching id or identical trailing assistant message.
+  if (history.some((item) => item.id === id)) return undefined;
+  const lastAssistant = [...history].reverse().find((item) => item.kind === "assistant");
+  if (run.streamingSettling && lastAssistant?.kind === "assistant" && lastAssistant.text.trim() === trimmed) {
+    return undefined;
+  }
   return {
-    id: "live-assistant",
+    id,
     kind: "assistant",
     text: run.streamingText,
     model: run.model ?? activeSnapshot()?.model,
-    live: true,
+    live: run.streamingSettling !== true,
+    settling: run.streamingSettling === true,
+    animateEnter: true,
+    ...(genId ? { generationId: genId } : {}),
   };
 });
 
-export const showLiveWorking = computed(() => activeWorking() && liveAssistantItem() === undefined);
+/** Unified transcript list keeping stable keys across optimistic -> live -> persisted handoffs. */
+export const transcriptItems = computed<readonly TranscriptItem[]>(() => {
+  const items = [...historyItems()];
+  const run = activeRun();
+  const sessionId = activeSessionId() ?? "live";
+  const opt = run.optimisticUserMessage;
+  if (opt) {
+    const lastUser = [...items].reverse().find((item) => item.kind === "user");
+    const alreadyInHistory = Boolean(
+      lastUser?.kind === "user" &&
+      lastUser.text.trim() === opt.text.trim() &&
+      (activeSnapshot()?.messages.length ?? 0) > opt.baselineMessages,
+    );
+    if (!alreadyInHistory) {
+      items.push({
+        id: `${sessionId}:user-${opt.baselineMessages}`,
+        kind: "user",
+        text: opt.text,
+        ...(opt.attachments ? { attachments: opt.attachments } : {}),
+        optimistic: true,
+        animateEnter: true,
+      });
+    }
+  }
+  const reasoning = liveReasoningItem();
+  if (reasoning) items.push(reasoning);
+  const assistant = liveAssistantItem();
+  if (assistant) items.push(assistant);
+  return items;
+});
+
+export const showLiveWorking = computed(() =>
+  activeWorking() &&
+  (liveAssistantItem() === undefined || activeRun().currentTool !== undefined),
+);
 
 export const hasTranscriptContent = computed(() =>
-  historyItems().length > 0 ||
-  liveReasoningItem() !== undefined ||
-  liveAssistantItem() !== undefined ||
+  transcriptItems().length > 0 ||
   showLiveWorking()
 );
 

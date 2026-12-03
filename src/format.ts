@@ -66,6 +66,15 @@ export function statusLabel(status: string | undefined): string {
   }
 }
 
+export function permissionLabel(permission: string | undefined): string {
+  switch (permission) {
+    case "unrestricted": return "Auto";
+    case "workspace": return "Ask";
+    case "readonly": return "Read only";
+    default: return "Ask";
+  }
+}
+
 export function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);

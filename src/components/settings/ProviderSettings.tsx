@@ -73,72 +73,74 @@ function SourceCard(props: { source: PublicProviderSource }) {
   return (
     <Surface
       variant={selected() ? "bordered" : "soft"}
-      class={`group gap-3 p-6 ${active() && selected() ? "border-primary" : ""}`}
+      class={`group gap-1.5 px-3.5 py-2.5 ${active() && selected() ? "border-primary/60 bg-primary-soft/20" : ""}`}
     >
-      <Button
-        variant="ghost"
-        class="w-full items-start justify-start px-0 py-0 text-left enabled:hover:bg-transparent"
-        onPress={() => void selectProviderSource(id)}
-        accessibilityLabel={`Edit provider source ${props.source.label}`}
-      >
-        <View class="min-w-0 flex-1 gap-2">
-          <View class="flex-row flex-wrap items-center gap-2">
-            <Text
-              class="text-[16px] font-semibold leading-6 text-foreground"
-              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-            >
-              {props.source.label}
-            </Text>
-            <If when={active()}>
-              <Badge tone="primary" label="Active" />
-            </If>
-            <Badge tone="neutral" label={sourceKeyLabel(props.source)} />
-          </View>
-          <Text class={textClasses.secondary} style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-            {compactEndpoint(props.source.baseUrl)} · {protocolTitle(props.source.apiMode)} · {props.source.model || "—"}
-          </Text>
-        </View>
-      </Button>
-      <View class={`flex-row flex-wrap items-center justify-end gap-2 ${isRegular() ? intentRevealClass : ""}`}>
-        <If when={catalogState()?.error !== undefined}>
-          <Text class="flex-1 text-[14px] leading-5 text-danger-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-            {catalogState()?.error}
-          </Text>
-        </If>
+      <View class="flex-row items-center justify-between gap-3">
         <Button
-          variant="outline"
-          size="sm"
-          icon="refresh"
-          label={catalogState()?.loading ? "Refreshing…" : "Refresh models"}
-          busy={catalogState()?.loading === true}
-          disabled={!canWrite() || catalogState()?.loading === true}
-          onPress={() => void refreshProviderCatalog(id, true)}
-        />
-        <If when={!active()}>
+          variant="ghost"
+          class="min-w-0 flex-1 items-start justify-start px-0 py-0 text-left enabled:hover:bg-transparent"
+          onPress={() => void selectProviderSource(id)}
+          accessibilityLabel={`Edit provider source ${props.source.label}`}
+        >
+          <View class="min-w-0 flex-1 gap-1">
+            <View class="flex-row flex-wrap items-center gap-1.5">
+              <Text
+                class="text-[12.5px] font-semibold leading-4 text-foreground"
+                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+              >
+                {props.source.label}
+              </Text>
+              <If when={active()}>
+                <Badge dot tone="primary" label="Active" />
+              </If>
+              <Badge tone="neutral" label={sourceKeyLabel(props.source)} />
+            </View>
+            <Text class={textClasses.secondary} style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+              {compactEndpoint(props.source.baseUrl)} · {protocolTitle(props.source.apiMode)} · {props.source.model || "—"}
+            </Text>
+          </View>
+        </Button>
+        <View class={`shrink-0 flex-row items-center gap-1.5 ${isRegular() ? intentRevealClass : ""}`}>
           <Button
-            variant="secondary"
-            size="sm"
-            label="Set active"
-            disabled={!canWrite()}
-            onPress={() => void activateProviderSource(id)}
+            variant="outline"
+            size="xs"
+            icon="refresh"
+            label={catalogState()?.loading ? "Refreshing…" : "Refresh models"}
+            busy={catalogState()?.loading === true}
+            disabled={!canWrite() || catalogState()?.loading === true}
+            onPress={() => void refreshProviderCatalog(id, true)}
           />
-        </If>
+          <If when={!active()}>
+            <Button
+              variant="secondary"
+              size="xs"
+              label="Set active"
+              disabled={!canWrite()}
+              onPress={() => void activateProviderSource(id)}
+            />
+          </If>
+        </View>
       </View>
+      <If when={catalogState()?.error !== undefined}>
+        <Text class="text-[11.5px] leading-4 text-danger-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+          {catalogState()?.error}
+        </Text>
+      </If>
     </Surface>
   );
 }
 
 function SourceList() {
   return (
-    <View class="gap-4">
+    <View class="gap-2">
       <If
         when={providerSources().length > 0}
         else={(
-          <Surface variant="soft" class="items-center gap-4 p-8">
+          <Surface variant="soft" class="items-center gap-3 p-4">
             <Text class={textClasses.body}>No provider sources</Text>
             <Button
               variant="primary"
-              size="sm"
+              size="xs"
               icon="plus"
               label="Add source"
               disabled={!canWrite()}
@@ -163,12 +165,12 @@ function CatalogPicker() {
   const items = () => models().map((model) => ({ value: model.id, title: model.id }));
   const selectedValue = () => items().some((item) => item.value === draft()?.model) ? draft()?.model ?? null : null;
   return (
-    <View class="gap-3">
-      <View class="flex-row items-center justify-between gap-3">
-        <Text class="text-[14px] font-medium leading-5 text-foreground">Catalog</Text>
+    <View class="gap-2">
+      <View class="flex-row items-center justify-between gap-2">
+        <Text class="text-[12px] font-medium leading-4 text-foreground">Catalog</Text>
         <Button
           variant="outline"
-          size="sm"
+          size="xs"
           icon="refresh"
           label={state()?.loading ? "Refreshing…" : "Refresh"}
           busy={state()?.loading === true}
@@ -177,7 +179,7 @@ function CatalogPicker() {
         />
       </View>
       <If when={state()?.error !== undefined}>
-        <Text class="text-[14px] leading-5 text-danger-foreground" role="alert">{state()?.error}</Text>
+        <Text class="text-[11.5px] leading-4 text-danger-foreground" role="alert">{state()?.error}</Text>
       </If>
       <If when={items().length > 0}>
         <OptionSelect
@@ -199,7 +201,6 @@ function CatalogPicker() {
 function ProviderEditor() {
   const draft = () => providerDraft();
   const disabled = () => !canWrite();
-  const isRegular = () => horizontalSizeClass() === "regular";
   const visibleProblems = () => providerValidation().length ? providerValidation() : (providerDirty() ? providerProblems() : []);
   const endpointError = () => {
     const value = draft()?.baseUrl ?? "";
@@ -217,10 +218,10 @@ function ProviderEditor() {
   ];
   return (
     <If when={draft() !== undefined}>
-      <Surface variant="soft" class="group gap-6 p-8">
-        <View class="flex-row flex-wrap items-center justify-between gap-3">
+      <Surface variant="soft" class="group gap-3.5 p-4">
+        <View class="flex-row flex-wrap items-center justify-between gap-2">
           <Text class={textClasses.title}>{draft()?.isNew ? "New source" : draft()?.label || "Source"}</Text>
-          <View class="flex-row flex-wrap gap-2">
+          <View class="flex-row flex-wrap gap-1.5">
             <If when={!draft()?.isNew}>
               <Badge tone="neutral" label={`rev ${draft()?.revision ?? 0}`} />
             </If>
@@ -232,8 +233,8 @@ function ProviderEditor() {
 
         <ValidationList errors={visibleProblems()} />
 
-        <View class="flex-row flex-wrap gap-4">
-          <View class="min-w-[220px] flex-1">
+        <View class="flex-row flex-wrap gap-3">
+          <View class="min-w-[180px] flex-1">
             <Field
               label="Preset"
               error={providerPresetState().error}
@@ -264,8 +265,8 @@ function ProviderEditor() {
           </If>
         </View>
 
-        <View class="flex-row flex-wrap gap-4">
-          <View class="min-w-[220px] flex-1">
+        <View class="flex-row flex-wrap gap-3">
+          <View class="min-w-[180px] flex-1">
             <Field label="Name">
               <SettingsInput
                 value={draft()?.label ?? ""}
@@ -354,37 +355,36 @@ function ProviderEditor() {
           </If>
         </View>
 
-        <View class="flex-row flex-wrap items-center justify-between gap-4 pt-2">
-          <SaveStatusLine status={providerStatus()} idleText={providerDirty() ? "Unsaved changes" : ""} />
-          <View class="flex-row flex-wrap items-center justify-end gap-3">
-            <View class={`flex-row gap-3 ${isRegular() ? intentRevealClass : ""}`}>
-              <If when={!draft()?.isNew}>
-                <Button
-                  variant="danger"
-                  size="sm"
-                  icon="trash"
-                  label="Delete"
-                  disabled={!canWrite()}
-                  onPress={() => void removeProviderSource(draft()?.id ?? "")}
-                />
-              </If>
+        <View class="flex-row flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-3">
+          <View class="flex-row flex-wrap items-center gap-2">
+            <If when={!draft()?.isNew}>
               <Button
-                variant="outline"
-                size="sm"
-                label="Reset"
-                disabled={!providerDirty() || disabled()}
-                onPress={resetProviderDraft}
+                variant="danger"
+                size="xs"
+                icon="trash"
+                label="Delete"
+                disabled={!canWrite()}
+                onPress={() => void removeProviderSource(draft()?.id ?? "")}
               />
-            </View>
+            </If>
             <Button
-              variant="primary"
-              size="md"
-              label={providerStatus().state === "saving" ? "Saving…" : "Save"}
-              busy={providerStatus().state === "saving"}
-              disabled={!canSave()}
-              onPress={() => void saveProviderSource()}
+              variant="outline"
+              size="xs"
+              label="Reset"
+              disabled={!providerDirty() || disabled()}
+              onPress={resetProviderDraft}
             />
+            <SaveStatusLine status={providerStatus()} idleText={providerDirty() ? "Unsaved changes" : ""} />
           </View>
+          <Button
+            variant="primary"
+            size="sm"
+            icon="check"
+            label={providerStatus().state === "saving" ? "Saving…" : "Save changes"}
+            busy={providerStatus().state === "saving"}
+            disabled={!canSave()}
+            onPress={() => void saveProviderSource()}
+          />
         </View>
       </Surface>
     </If>
@@ -393,11 +393,11 @@ function ProviderEditor() {
 
 export function ProviderSettings() {
   return (
-    <View class="gap-12">
+    <View class="gap-6">
       <If when={coreSettings()?.environmentOverride === true}>
-        <Surface variant="soft" class="flex-row items-center gap-3 p-4" role="alert">
-          <Icon name="alert" tone="accent" />
-          <Text class="flex-1 text-[14px] leading-5 text-foreground">
+        <Surface variant="soft" class="flex-row items-center gap-2 p-3" role="alert">
+          <Icon name="alert" size="xs" tone="accent" />
+          <Text class="flex-1 text-[12px] leading-4 text-foreground">
             FORGE_* environment override is active.
           </Text>
         </Surface>
@@ -409,7 +409,7 @@ export function ProviderSettings() {
           <If when={providerSources().length > 0}>
             <Button
               variant="secondary"
-              size="sm"
+              size="xs"
               icon="plus"
               label="Add source"
               disabled={!canWrite()}

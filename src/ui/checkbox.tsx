@@ -9,23 +9,23 @@ export interface UiCheckboxProps extends CheckboxProps {
   children?: JSX.Element;
 }
 
-/** Styled checkbox using Reicon check glyph on a 4px grid. */
+/** Styled checkbox using Reicon check glyph on a compact 4px grid. */
 export function Checkbox(props: UiCheckboxProps) {
   const [own, rest] = split(props, ["label", "class", "children"]);
   return (
     <BaseCheckbox
       {...rest}
-      class={`flex-row items-center gap-3 rounded-(--radius) ${motionClasses.color} ${focusRingClass} ${own.class ?? ""}`}
-      indicatorClass="size-5 items-center justify-center rounded-(--radius) border border-input bg-surface-inset checked:border-primary checked:bg-primary disabled:border-border-subtle disabled:bg-control-disabled"
+      class={`flex-row items-center gap-2 rounded-(--radius) ${motionClasses.color} ${focusRingClass} ${own.class ?? ""}`}
+      indicatorClass="size-4 items-center justify-center rounded-(--radius-sm) border border-input bg-background checked:border-primary checked:bg-primary disabled:border-border-subtle disabled:bg-control-disabled"
       indicator={(
         <If when={props.checked === true}>
-          <Icon name="check" tone="inverse" />
+          <Icon name="check" size="xs" tone="inverse" />
         </If>
       )}
     >
       {own.children ?? (
         <View class="min-w-0 flex-1">
-          <Text class="text-[14px] font-medium leading-5 text-foreground">{own.label}</Text>
+          <Text class="text-[12px] font-medium leading-4 text-foreground">{own.label}</Text>
         </View>
       )}
     </BaseCheckbox>

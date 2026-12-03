@@ -1,39 +1,316 @@
 import "./src/fonts";
-import { horizontalSizeClass, mount, View } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { effect, horizontalSizeClass, keymap, mount, Notifications, Text, View } from "nsh";
+import { Button as BaseButton, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { Head } from "nsh/web";
 import { CenterHeader } from "./src/components/CenterHeader";
+import { CommandPalette } from "./src/components/CommandPalette";
 import { Composer } from "./src/components/Composer";
+import { RenameThreadDialog, WorkspaceBrowserDialog } from "./src/components/Dialogs";
 import { Inspector } from "./src/components/Inspector";
+import { NewThreadDialog } from "./src/components/NewThreadDialog";
+import { PairingScreen } from "./src/components/PairingScreen";
+import { ProjectDialog } from "./src/components/ProjectDialog";
+import { QuickOpenDialog } from "./src/components/QuickOpenDialog";
 import { SettingsScreen } from "./src/components/Settings";
+import { ShortcutsDialog } from "./src/components/ShortcutsDialog";
 import { Sidebar } from "./src/components/Sidebar";
+import { TerminalDock } from "./src/components/terminal/TerminalDock";
+import { ToastHost } from "./src/components/ToastHost";
 import { Transcript } from "./src/components/Transcript";
-import { boot, settingsOpen, sidebarOpen } from "./src/store";
+import {
+  authChecked,
+  authState,
+  gitPulseTick,
+  panesForThread,
+  spawnThreadPane,
+  stageMode,
+  terminalDockSize,
+  togglePaneZoom,
+} from "./src/pty-store";
+import { refreshGitForActive, refreshGitSummaryBatch } from "./src/review-store";
+import {
+  activeAttention,
+  activeSessionId,
+  activeSnapshot,
+  activeThreadMeta,
+  backgroundSubmitAndNew,
+  boot,
+  commandPaletteOpen,
+  dismissAllBlockedNotices,
+  fleetCounts,
+  inspectorOpen,
+  isPtyThread,
+  jumpToNextBlocked,
+  openNewThreadDialog,
+  quickOpenDialogOpen,
+  reviewWidth,
+  setReviewWidth,
+  setSidebarWidth,
+  settingsOpen,
+  settleSession,
+  shortcutsDialogOpen,
+  sidebarCollapsed,
+  sidebarOpen,
+  sidebarWidth,
+  stepAdjacentThread,
+  threadMetaFor,
+  visibleSessions,
+  workspace,
+} from "./src/store";
+import { Button } from "./src/ui/button";
+
+function CenterStage() {
+  const isCompact = () => horizontalSizeClass() !== "regular";
+  const effectiveStage = () => {
+    if (isPtyThread(activeSessionId())) return "terminal";
+    const mode = stageMode();
+    if (isCompact() && mode === "split") return "terminal";
+    return mode;
+  };
+  const activeDismissableBlocked = () =>
+    activeAttention()?.state === "blocked" && activeAttention()?.dismissable === true;
+
+  return (
+    <View class="h-full min-w-0 flex-1 bg-background">
+      <CenterHeader />
+      <If when={isCompact() && fleetCounts().blocked > 0}>
+        <View class="flex-row items-center justify-between gap-2 border-b border-warning-border bg-warning-soft px-2.5 py-1.5">
+          <BaseButton
+            onPress={() => void jumpToNextBlocked()}
+            accessibilityLabel="Jump to next item needing attention"
+            class="min-w-0 flex-1 flex-row items-center gap-2"
+          >
+            <View class="size-1.5 shrink-0 rounded-full bg-warning" />
+            <Text class="min-w-0 flex-1 text-[12px] font-semibold leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+              {fleetCounts().blocked} needs attention
+            </Text>
+          </BaseButton>
+          <View class="shrink-0 flex-row items-center gap-1">
+            <If when={activeDismissableBlocked()}>
+              <Button
+                variant="secondary"
+                size="xs"
+                label={fleetCounts().blocked > 1 ? "Clear all" : "Dismiss"}
+                onPress={() => {
+                  if (fleetCounts().blocked > 1) {
+                    dismissAllBlockedNotices();
+                  } else {
+                    const id = activeSessionId();
+                    if (id) settleSession(id);
+                  }
+                }}
+              />
+            </If>
+            <Button
+              variant="ghost"
+              size="xs"
+              label={fleetCounts().blocked === 1 && activeDismissableBlocked() ? "Done" : "Next →"}
+              onPress={() => void jumpToNextBlocked()}
+            />
+          </View>
+        </View>
+      </If>
+      <If when={effectiveStage() === "chat"}>
+        <View class="min-h-0 flex-1">
+          <Transcript />
+          <Composer />
+        </View>
+      </If>
+      <If when={effectiveStage() === "terminal"}>
+        <View class="min-h-0 flex-1">
+          <TerminalDock full />
+        </View>
+      </If>
+      <If when={effectiveStage() === "split"}>
+        <ResizablePanelGroup
+          axis="vertical"
+          class="min-h-0 flex-1"
+          handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
+        >
+          <ResizablePanel minSize={180}>
+            <View class="h-full min-h-0 flex-1">
+              <Transcript />
+              <Composer />
+            </View>
+          </ResizablePanel>
+          <ResizablePanel
+            fixed
+            size={terminalDockSize()}
+            minSize={150}
+            maxSize={560}
+            onResize={(event) => terminalDockSize.set(Math.round(event.size))}
+          >
+            <TerminalDock />
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </If>
+    </View>
+  );
+}
 
 function Workbench() {
   const isRegular = () => horizontalSizeClass() === "regular";
+
+  const currentCwd = () =>
+    activeSnapshot()?.workspace ||
+    activeThreadMeta()?.worktreePath ||
+    activeThreadMeta()?.workspace ||
+    workspace();
+
+  const toggleTerminalDock = () => {
+    const mode = stageMode();
+    if (mode === "chat") {
+      stageMode.set("split");
+      const tid = activeSessionId();
+      if (panesForThread(tid).length === 0) {
+        void spawnThreadPane({
+          threadId: tid,
+          workspace: activeThreadMeta()?.repoRoot || currentCwd(),
+          cwd: currentCwd(),
+          preset: "shell",
+          openMode: "split",
+        });
+      }
+    } else {
+      stageMode.set("chat");
+    }
+  };
+
+  // Auto-refresh active Git diff & sidebar thread diff badges whenever a PTY finishes work or sessions update.
+  effect(() => {
+    const tick = gitPulseTick();
+    if (tick > 0) void refreshGitForActive();
+  });
+
+  effect(() => {
+    gitPulseTick();
+    const list = visibleSessions();
+    if (list.length === 0) return;
+    const paths = list
+      .filter((s) => threadMetaFor(s.id)?.isolation !== "scratch")
+      .map((s) => threadMetaFor(s.id)?.worktreePath || s.workspace)
+      .filter((p): p is string => Boolean(p));
+    if (paths.length > 0) void refreshGitSummaryBatch(paths);
+  });
+
+  keymap.bind({
+    "mod+k": () => commandPaletteOpen.update((v) => !v),
+    "mod+p": () => quickOpenDialogOpen.update((v) => !v),
+    "mod+/": () => shortcutsDialogOpen.update((v) => !v),
+    "mod+[": () => stepAdjacentThread(-1),
+    "mod+]": () => stepAdjacentThread(1),
+    "mod+j": () => {
+      jumpToNextBlocked();
+    },
+    "mod+n": () => {
+      openNewThreadDialog();
+    },
+    "mod+b": () => {
+      if (isRegular()) sidebarCollapsed.update((v) => !v);
+      else sidebarOpen.update((v) => !v);
+    },
+    "mod+shift+r": () => inspectorOpen.update((v) => !v),
+    "mod+enter": () => {
+      void backgroundSubmitAndNew();
+    },
+    "mod+`": toggleTerminalDock,
+    "mod+d": () => {
+      void spawnThreadPane({
+        threadId: activeSessionId(),
+        workspace: activeThreadMeta()?.repoRoot || currentCwd(),
+        cwd: currentCwd(),
+        preset: "shell",
+        asSplit: "horizontal",
+      });
+    },
+    "mod+shift+d": () => {
+      void spawnThreadPane({
+        threadId: activeSessionId(),
+        workspace: activeThreadMeta()?.repoRoot || currentCwd(),
+        cwd: currentCwd(),
+        preset: "shell",
+        asSplit: "vertical",
+      });
+    },
+    "mod+shift+z": () => togglePaneZoom(),
+    "mod+1": () => {
+      if (!isPtyThread(activeSessionId())) stageMode.set("chat");
+    },
+    "mod+2": () => {
+      if (!isPtyThread(activeSessionId())) stageMode.set(isRegular() ? "split" : "terminal");
+    },
+    "mod+3": () => {
+      stageMode.set("terminal");
+    },
+  });
+
   return (
-    <View class="relative h-full w-full flex-row overflow-hidden bg-background">
-      <If when={isRegular()}>
-        <Sidebar />
+    <View class="relative h-full w-full overflow-hidden bg-background">
+      <If when={isRegular()} else={<CenterStage />}>
+        <ResizablePanelGroup
+          axis="horizontal"
+          class="h-full w-full"
+          handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
+          handleThumbClass="h-6 w-[3px] rounded-full bg-muted-foreground opacity-0 group-hover:opacity-40 transition-opacity"
+        >
+          <ResizablePanel
+            fixed
+            visible={!sidebarCollapsed()}
+            size={sidebarWidth()}
+            minSize={200}
+            maxSize={420}
+            onResize={(event) => setSidebarWidth(event.size)}
+          >
+            <Sidebar />
+          </ResizablePanel>
+
+          <ResizablePanel minSize={360}>
+            <CenterStage />
+          </ResizablePanel>
+
+          <ResizablePanel
+            fixed
+            visible={inspectorOpen()}
+            size={reviewWidth()}
+            minSize={280}
+            maxSize={640}
+            onResize={(event) => setReviewWidth(event.size)}
+          >
+            <Inspector />
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </If>
-      <View class="h-full min-w-0 flex-1 bg-background">
-        <CenterHeader />
-        <Transcript />
-        <Composer />
-      </View>
-      <If when={isRegular()}>
-        <Inspector />
-      </If>
+
       <If when={!isRegular() && sidebarOpen()}>
         <View class="absolute inset-0 z-20 flex-row">
           <Sidebar compact />
           <BaseButton
             class="flex-1 bg-black/40"
-            accessibilityLabel="Close sessions sidebar"
+            accessibilityLabel="Close sidebar"
             onPress={() => sidebarOpen.set(false)}
           />
         </View>
       </If>
+
+      <If when={!isRegular() && inspectorOpen()}>
+        <View class="absolute inset-0 z-20 flex-row">
+          <BaseButton
+            class="flex-1 bg-black/40"
+            accessibilityLabel="Close review drawer"
+            onPress={() => inspectorOpen.set(false)}
+          />
+          <Inspector compact />
+        </View>
+      </If>
+
+      <CommandPalette />
+      <QuickOpenDialog />
+      <ShortcutsDialog />
+      <NewThreadDialog />
+      <ProjectDialog />
+      <WorkspaceBrowserDialog />
+      <RenameThreadDialog />
+      <ToastHost />
     </View>
   );
 }
@@ -41,10 +318,44 @@ function Workbench() {
 function App() {
   // Components run once in NSH; boot is idempotent and owned by the store.
   queueMicrotask(() => void boot());
+  const needsPairing = () => authChecked() && authState().required && !authState().authenticated;
+
+  let prevBlocked = 0;
+  effect(() => {
+    const blocked = fleetCounts().blocked;
+    if (blocked > prevBlocked) {
+      void Notifications.permission().then((perm) => {
+        if (perm === "granted") {
+          void Notifications.show({
+            id: "forge-nsh-attention",
+            title: "Forge NSH needs attention",
+            body: `${blocked} ${blocked === 1 ? "item requires" : "items require"} your action`,
+          });
+        }
+      }).catch(() => {});
+    }
+    prevBlocked = blocked;
+  });
+
+  const pageTitle = () => {
+    const counts = fleetCounts();
+    if (counts.blocked > 0) return `(${counts.blocked}) Forge NSH`;
+    if (counts.working > 0) return `● Forge NSH`;
+    return "Forge NSH";
+  };
+
   return (
     <View class="h-full w-full overflow-hidden bg-background">
-      <If when={settingsOpen()} else={<Workbench />}>
-        <SettingsScreen />
+      <Head title={pageTitle()} />
+      <If
+        when={needsPairing()}
+        else={(
+          <If when={settingsOpen()} else={<Workbench />}>
+            <SettingsScreen />
+          </If>
+        )}
+      >
+        <PairingScreen />
       </If>
     </View>
   );

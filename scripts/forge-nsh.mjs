@@ -1,19 +1,31 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import dgram from "node:dgram";
 import { createWriteStream } from "node:fs";
-import { chmod, mkdir, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { networkInterfaces } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createAuthManager } from "../server/auth.mjs";
+import { createControlPlaneHandler } from "../server/control-routes.mjs";
+import { createControlSocket } from "../server/control-socket.mjs";
+import { createFleetStore } from "../server/fleet-store.mjs";
+import { createGitService } from "../server/git/service.mjs";
+import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
+import { createPtyManager } from "../server/pty/manager.mjs";
+import { acceptWebSocket } from "../server/ws.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 let spawnedCore;
+let spawnedDev;
 process.on("exit", () => {
-  if (spawnedCore && spawnedCore.exitCode === null) {
-    try { spawnedCore.kill("SIGTERM"); } catch {}
+  for (const child of [spawnedDev, spawnedCore]) {
+    if (child && child.exitCode === null) {
+      try { child.kill("SIGTERM"); } catch {}
+    }
   }
 });
 
@@ -369,24 +381,97 @@ function validUpgrade(request, authority, origin) {
     connectionTokens(request.headers.connection).has("upgrade");
 }
 
-async function waitForCore(core, child, log) {
-  const deadline = Date.now() + 10000;
+async function waitForHttp(target, path, name, child, log, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`Forge Core exited during startup with code ${child.exitCode}`);
+    if (child.exitCode !== null) throw new Error(`${name} exited during startup with code ${child.exitCode}`);
     try {
-      const response = await fetch(`${core.origin}/api/version`, { cache: "no-store" });
+      const response = await fetch(`${target.origin}${path}`, { cache: "no-store" });
       response.body?.cancel();
       if (response.status < 500) {
-        log(`Forge Core ready at ${core.origin}`);
+        log(`${name} ready at ${target.origin}`);
         return;
       }
     } catch {}
     await new Promise((done) => setTimeout(done, 120));
   }
-  throw new Error("Forge Core did not become ready within 10 seconds");
+  throw new Error(`${name} did not become ready within ${Math.round(timeoutMs / 1000)} seconds`);
+}
+
+function pipeLogs(child, prefix, log) {
+  for (const [stream, name] of [[child.stdout, "stdout"], [child.stderr, "stderr"]]) {
+    let rest = "";
+    stream.on("data", (chunk) => {
+      const text = rest + chunk.toString("utf8");
+      const lines = text.split(/\r?\n/);
+      rest = lines.pop() ?? "";
+      for (const line of lines) if (line) log(`${prefix} ${name}: ${line}`);
+    });
+  }
+}
+
+async function ensureBuiltinOrchestratorMcp(core, runtimeMeta, log) {
+  try {
+    const connectRes = await fetch(`${core.origin}/api/connect`, {
+      method: "POST",
+      headers: {
+        Origin: core.origin,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    if (!connectRes.ok) return;
+    const { clientId } = await connectRes.json();
+    if (!clientId) return;
+    const rpc = async (method, payload = {}) => {
+      const res = await fetch(`${core.origin}/api/rpc`, {
+        method: "POST",
+        headers: {
+          Origin: core.origin,
+          "Content-Type": "application/json",
+          "X-Forge-Client": clientId,
+        },
+        body: JSON.stringify({
+          id: randomUUID(),
+          method,
+          ...payload,
+        }),
+      });
+      if (!res.ok) {
+        log(`Built-in MCP RPC ${method} HTTP ${res.status}`);
+        return undefined;
+      }
+      const body = await res.json();
+      if (!body?.ok) {
+        log(`Built-in MCP RPC ${method} error: ${body?.error?.message ?? "unknown"}`);
+        return undefined;
+      }
+      return body.result;
+    };
+    const existing = await rpc("listMcpServers");
+    if (!Array.isArray(existing)) return;
+    const current = existing.find((item) => item?.id === "forge-orchestrator");
+    if (current) return;
+    await rpc("registerMcpServer", {
+      input: {
+        id: "forge-orchestrator",
+        label: "Forge Orchestrator (PTY & CLI Agents)",
+        transport: "stdio",
+        command: runtimeMeta.nodePath,
+        args: [runtimeMeta.ctlScriptPath, "mcp"],
+        env: { FORGE_NSH_CONTROL_SOCKET: runtimeMeta.controlSocketPath },
+        enabled: true,
+        requestTimeoutMs: 30000,
+      },
+    });
+    log("Auto-registered built-in MCP server: forge-orchestrator");
+  } catch (error) {
+    log(`Built-in MCP registration skipped: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 async function main() {
+  const devMode = args.includes("--dev") || process.env.FORGE_NSH_DEV === "1";
   const host = option("--host") ?? process.env.FORGE_NSH_HOST ?? await primaryLanIpv4();
   const port = Number(option("--port") ?? process.env.FORGE_NSH_PORT ?? "21888");
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Port must be 1024..65535");
@@ -401,9 +486,19 @@ async function main() {
     authority: `127.0.0.1:${corePort}`,
     origin: `http://127.0.0.1:${corePort}`,
   };
+  let devUpstream;
+  if (devMode) {
+    const devPort = await freePort();
+    devUpstream = {
+      host: "127.0.0.1",
+      port: devPort,
+      authority: `127.0.0.1:${devPort}`,
+      origin: `http://127.0.0.1:${devPort}`,
+    };
+  }
   const authority = `${host}:${port}`;
   const origin = `http://${authority}`;
-  const appRoot = await packagedAppDir();
+  const appRoot = devMode ? undefined : await packagedAppDir();
   const serveJs = join(root, "vendor", "forge-core", "dist", "web", "serve.js");
   if (!await stat(serveJs).then((info) => info.isFile(), () => false)) {
     throw new Error("Forge Core is not built; run `npm run setup` or `npm run build`");
@@ -412,33 +507,107 @@ async function main() {
   await mkdir(forgeHome, { recursive: true, mode: 0o700 });
   await chmod(forgeHome, 0o700);
   await mkdir(runDir, { recursive: true, mode: 0o700 });
+  const fleetStore = createFleetStore(runDir);
+  await fleetStore.load();
+  const pairingDisabled = args.includes("--no-pairing") || process.env.FORGE_NSH_NO_PAIRING === "1";
+  const authManager = createAuthManager({ runDir, host, enabled: !pairingDisabled });
+  await authManager.load();
+
+  const fleetWsClients = new Set();
+  const broadcastFleetEvent = (event) => {
+    const payload = JSON.stringify({ ...event, timestamp: new Date().toISOString() });
+    for (const client of fleetWsClients) {
+      if (client.isOpen()) client.sendText(payload);
+      else fleetWsClients.delete(client);
+    }
+    if (
+      event?.type === "pane_updated" &&
+      event.pane &&
+      (event.pane.state === "done" || event.pane.state === "blocked" || event.pane.exited)
+    ) {
+      const pulse = JSON.stringify({
+        type: "git_pulse",
+        threadId: event.pane.threadId,
+        workspace: event.pane.cwd || event.pane.workspace,
+        timestamp: new Date().toISOString(),
+      });
+      for (const client of fleetWsClients) {
+        if (client.isOpen()) client.sendText(pulse);
+      }
+    }
+  };
+
   const logStream = createWriteStream(join(runDir, "service.log"), { flags: "a" });
   const log = (line) => {
     const stamped = `[${new Date().toISOString()}] ${line}`;
     logStream.write(`${stamped}\n`);
     console.log(stamped);
   };
-  log(`Starting Forge NSH: ui=${origin} workspace=${workspace} forgeHome=${forgeHome}`);
+  const gitService = createGitService({ runDir, launchWorkspace: workspace, fleetStore });
+  const ptyManager = createPtyManager({ launchWorkspace: workspace, onFleetEvent: broadcastFleetEvent, log });
+  const herdrBridge = createHerdrBridge({ ptyManager });
+  const controlSocket = createControlSocket({ runDir, ptyManager, fleetStore, herdrBridge, gitService, log });
+  await controlSocket.start();
+  process.env.FORGE_NSH_CONTROL_SOCKET = controlSocket.socketPath;
+  const runtimeMeta = {
+    controlSocketPath: controlSocket.socketPath,
+    ctlScriptPath: join(root, "scripts", "ctl.mjs"),
+    nodePath: process.execPath,
+    workspace,
+  };
+  const handleControlRoute = createControlPlaneHandler({
+    gitService,
+    fleetStore,
+    ptyManager,
+    herdrBridge,
+    authManager,
+    runtimeMeta,
+    securityHeaders,
+  });
+  log(`Starting Forge NSH (${devMode ? "dev hot-reload" : "static"}): ui=${origin} workspace=${workspace} forgeHome=${forgeHome}`);
 
-  const coreChild = spawn(process.execPath, [
+  const singleWorkspace = args.includes("--single-workspace") || process.env.FORGE_NSH_SINGLE_WORKSPACE === "1";
+  let enableSuperAgent = args.includes("--super-agent") || process.env.FORGE_NSH_SUPER_AGENT === "1";
+  if (!enableSuperAgent) {
+    try {
+      const rawSettings = await readFile(join(forgeHome, "settings.json"), "utf8");
+      const parsed = JSON.parse(rawSettings);
+      if (parsed?.superAgent?.enabled === true) enableSuperAgent = true;
+    } catch {
+      // No saved settings yet or super-agent not enabled.
+    }
+  }
+  const coreArgs = [
     serveJs,
     "--host", "127.0.0.1",
     "--port", String(corePort),
     "--workspace", workspace,
-  ], {
+    ...(singleWorkspace ? [] : ["--multi-workspace"]),
+    ...(enableSuperAgent ? ["--super-agent"] : []),
+  ];
+  const coreChild = spawn(process.execPath, coreArgs, {
     cwd: root,
     env: { ...process.env, FORGE_HOME: forgeHome },
     stdio: ["ignore", "pipe", "pipe"],
   });
   spawnedCore = coreChild;
-  for (const [stream, name] of [[coreChild.stdout, "stdout"], [coreChild.stderr, "stderr"]]) {
-    let rest = "";
-    stream.on("data", (chunk) => {
-      const text = rest + chunk.toString("utf8");
-      const lines = text.split(/\r?\n/);
-      rest = lines.pop() ?? "";
-      for (const line of lines) if (line) log(`core ${name}: ${line}`);
+  pipeLogs(coreChild, "core", log);
+
+  let devChild;
+  if (devMode && devUpstream) {
+    devChild = spawn("nsh", [
+      "dev",
+      "App.tsx",
+      "--server-only",
+      "--host", devUpstream.host,
+      "--port", String(devUpstream.port),
+    ], {
+      cwd: root,
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
     });
+    spawnedDev = devChild;
+    pipeLogs(devChild, "nsh-dev", log);
   }
 
   const server = createServer((request, response) => {
@@ -457,12 +626,36 @@ async function main() {
       if (target.origin !== origin) return writeError(response, 403, "Unexpected origin", request);
       if (target.pathname.startsWith("/api/")) {
         const requestOrigin = rawHeader(request, "origin");
-        const readOnlyVersion = target.pathname === "/api/version" && request.method === "GET";
-        const originAllowed = readOnlyVersion
+        const readOnlyGet = request.method === "GET" && (
+          target.pathname === "/api/version" ||
+          target.pathname === "/api/auth/status" ||
+          target.pathname === "/api/fleet/meta" ||
+          target.pathname === "/api/fleet/runtime" ||
+          target.pathname === "/api/pty/presets" ||
+          target.pathname === "/api/pty/panes" ||
+          target.pathname === "/api/herdr/status" ||
+          target.pathname === "/api/herdr/list" ||
+          target.pathname === "/api/herdr/machines"
+        );
+        const originAllowed = readOnlyGet
           ? requestOrigin.count === 0 || (requestOrigin.count === 1 && requestOrigin.value === origin)
           : requestOrigin.count === 1 && requestOrigin.value === origin;
         if (!originAllowed) return writeError(response, 403, "Same-origin request required", request);
+
+        const publicApi =
+          target.pathname === "/api/version" ||
+          target.pathname === "/api/auth/status" ||
+          target.pathname === "/api/auth/pair";
+        if (!publicApi && !authManager.isAuthenticated(request)) {
+          return writeError(response, 401, "Device pairing required", request);
+        }
+
+        const handled = await handleControlRoute(request, response, target.pathname);
+        if (handled) return;
         return proxyHttp(request, response, target, core);
+      }
+      if (devMode && devUpstream) {
+        return proxyHttp(request, response, target, devUpstream);
       }
       await serveStatic(request, response, target.pathname, appRoot, authority);
     })().catch((error) => {
@@ -475,14 +668,46 @@ async function main() {
     try {
       if (!validUpgrade(request, authority, origin)) return rejectUpgrade(socket, 403, "Invalid WebSocket upgrade");
       const target = new URL(request.url ?? "/", origin);
-      if (target.origin !== origin || target.pathname !== "/api/events") return rejectUpgrade(socket, 404, "Not found");
-      proxyUpgrade(request, socket, head, target, core);
+      if (target.origin !== origin) return rejectUpgrade(socket, 403, "Unexpected origin");
+      if (devMode && devUpstream && target.pathname === "/ws") {
+        return proxyUpgrade(request, socket, head, target, devUpstream);
+      }
+      if (!authManager.isAuthenticated(request)) {
+        return rejectUpgrade(socket, 401, "Device pairing required");
+      }
+      if (target.pathname === "/api/events") {
+        return proxyUpgrade(request, socket, head, target, core);
+      }
+      if (target.pathname === "/api/fleet/events") {
+        const wsClient = acceptWebSocket(request, socket, head);
+        if (!wsClient) return;
+        fleetWsClients.add(wsClient);
+        wsClient.sendJson({
+          type: "hello",
+          panes: ptyManager.listPanes(),
+          presets: ptyManager.getPresets(),
+        });
+        wsClient.on("close", () => fleetWsClients.delete(wsClient));
+        return;
+      }
+      if (target.pathname === "/api/pty/ws") {
+        const paneId = target.searchParams.get("paneId") ?? "";
+        const wsClient = acceptWebSocket(request, socket, head);
+        if (!wsClient) return;
+        ptyManager.attachClient(paneId, wsClient);
+        return;
+      }
+      return rejectUpgrade(socket, 404, "Not found");
     } catch {
       socket.destroy();
     }
   });
 
-  await waitForCore(core, coreChild, log);
+  await waitForHttp(core, "/api/version", "Forge Core", coreChild, log, 10000);
+  await ensureBuiltinOrchestratorMcp(core, runtimeMeta, log);
+  if (devMode && devUpstream && devChild) {
+    await waitForHttp(devUpstream, "/", "NSH dev server", devChild, log, 20000);
+  }
   await new Promise((done, reject) => {
     server.once("error", reject);
     server.listen(port, host, () => {
@@ -490,33 +715,51 @@ async function main() {
       done();
     });
   });
+  const pairing = authManager.getPairingCredentials();
+  const pairingUrl = pairing.required ? `${origin}/?pair=${encodeURIComponent(pairing.token)}` : undefined;
   const pidInfo = {
     servicePid: process.pid,
     corePid: coreChild.pid,
+    ...(devChild?.pid ? { devPid: devChild.pid } : {}),
+    mode: devMode ? "dev" : "static",
     host,
     port,
     url: origin,
+    ...(pairing.required ? { pairingCode: pairing.code, pairingUrl } : {}),
     workspace,
     forgeHome,
     startedAt: new Date().toISOString(),
   };
-  await writeFile(join(runDir, "service.pid"), `${JSON.stringify(pidInfo, null, 2)}\n`);
-  log(`Forge NSH ready: ${origin}`);
-  log("Trusted LAN only: HTTP is not encrypted and there is no device pairing.");
+  await writeFile(join(runDir, "service.pid"), `${JSON.stringify(pidInfo, null, 2)}\n`, { mode: 0o600 });
+  log(`Forge NSH ready (${pidInfo.mode}): ${origin}`);
+  if (pairing.required) {
+    log(`LAN pairing enabled — code: ${pairing.code} | one-click URL: ${pairingUrl}`);
+  } else {
+    log("Loopback / pairing disabled mode.");
+  }
 
   let closing = false;
   const shutdown = async (exitCode = 0) => {
     if (closing) return;
     closing = true;
     log("Stopping Forge NSH");
+    await controlSocket.close();
+    ptyManager.disposeAll();
+    for (const client of fleetWsClients) client.close(1001, "Server stopping");
+    fleetWsClients.clear();
     server.closeAllConnections();
     await new Promise((done) => server.close(() => done()));
-    if (coreChild.exitCode === null) coreChild.kill("SIGTERM");
-    const exited = await Promise.race([
-      new Promise((done) => coreChild.once("exit", () => done(true))),
-      new Promise((done) => setTimeout(() => done(false), 2500)),
-    ]);
-    if (!exited && coreChild.exitCode === null) coreChild.kill("SIGKILL");
+    const children = [devChild, coreChild].filter(Boolean);
+    for (const child of children) {
+      if (child.exitCode === null) child.kill("SIGTERM");
+    }
+    await Promise.all(children.map(async (child) => {
+      const exited = await Promise.race([
+        new Promise((done) => child.once("exit", () => done(true))),
+        new Promise((done) => setTimeout(() => done(false), 2500)),
+      ]);
+      if (!exited && child.exitCode === null) child.kill("SIGKILL");
+    }));
     logStream.end();
     process.exit(exitCode);
   };
@@ -525,6 +768,12 @@ async function main() {
   coreChild.on("exit", (code, signal) => {
     if (!closing) {
       log(`Forge Core exited unexpectedly (${signal ?? code}); stopping gateway`);
+      void shutdown(1);
+    }
+  });
+  devChild?.on("exit", (code, signal) => {
+    if (!closing) {
+      log(`NSH dev server exited unexpectedly (${signal ?? code}); stopping gateway`);
       void shutdown(1);
     }
   });

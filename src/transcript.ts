@@ -1,18 +1,46 @@
 import { clampText, compactPath, oneLine, shortId } from "./format";
-import type { FileChangeSummary, MessageCitation, SessionSnapshot } from "./protocol";
+import type {
+  DiffPatch,
+  DispatcherNoticePayload,
+  FileChangeSummary,
+  MessageCitation,
+  SessionSnapshot,
+  ToolCall,
+} from "./protocol";
+import type { IconName } from "./ui/icon";
+
+export type ToolCategory = "read" | "write" | "command" | "web" | "agent" | "other";
 
 export interface ToolChangeItem {
   path: string;
   kind: "created" | "modified" | "deleted";
   added?: number;
   removed?: number;
+  patch?: DiffPatch;
+}
+
+export interface CommandResultSummary {
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  signal: string | null;
+  durationMs?: number;
+  timedOut?: boolean;
+  spawnFailed?: boolean;
+  previewTruncated?: boolean;
 }
 
 export interface ToolExecutionItem {
   id: string;
   name: string;
+  label: string;
+  icon: IconName;
+  category: ToolCategory;
   summary: string;
   argumentsPretty?: string;
+  command?: string;
+  cwd?: string;
+  commandResult?: CommandResultSummary;
   output?: string;
   status: "done" | "error" | "pending";
   durationMs?: number;
@@ -24,6 +52,8 @@ export interface UserTranscriptItem {
   kind: "user";
   text: string;
   attachments?: number;
+  optimistic?: boolean;
+  animateEnter?: boolean;
 }
 
 export interface AssistantTranscriptItem {
@@ -31,6 +61,9 @@ export interface AssistantTranscriptItem {
   kind: "assistant";
   text: string;
   live?: boolean;
+  settling?: boolean;
+  animateEnter?: boolean;
+  generationId?: string;
   model?: string;
   citations?: readonly MessageCitation[];
 }
@@ -41,6 +74,9 @@ export interface ReasoningTranscriptItem {
   text: string;
   charCount: number;
   live?: boolean;
+  settling?: boolean;
+  animateEnter?: boolean;
+  generationId?: string;
 }
 
 export interface ToolGroupTranscriptItem {
@@ -49,19 +85,260 @@ export interface ToolGroupTranscriptItem {
   calls: readonly ToolExecutionItem[];
 }
 
+export interface BotDispatchTranscriptItem {
+  id: string;
+  kind: "bot_dispatch";
+  targetKind: "forge" | "pty";
+  sessionId: string;
+  paneId?: string;
+  runId?: string;
+  title: string;
+  projectId?: string;
+  workspace?: string;
+  action: "created" | "continued" | "steered" | "queued" | "spawned";
+  preset?: string;
+}
+
+export interface DispatcherNoticeTranscriptItem {
+  id: string;
+  kind: "dispatcher_notice";
+  timestamp: string;
+  notice: DispatcherNoticePayload;
+  resolvedApproved?: boolean;
+}
+
 export type TranscriptItem =
   | UserTranscriptItem
   | AssistantTranscriptItem
   | ReasoningTranscriptItem
-  | ToolGroupTranscriptItem;
+  | ToolGroupTranscriptItem
+  | BotDispatchTranscriptItem
+  | DispatcherNoticeTranscriptItem;
 
 const PATH_KEYS = ["path", "file_path", "filePath", "target", "directory", "dir"] as const;
-const COMMAND_KEYS = ["command", "cmd"] as const;
+const COMMAND_KEYS = ["command", "cmd", "argv"] as const;
 const TEXT_KEYS = ["query", "pattern", "regex", "url", "prompt", "name"] as const;
+
+const TARGET_KEYS = [
+  "path",
+  "file_path",
+  "filePath",
+  "argv",
+  "command",
+  "query",
+  "pattern",
+  "url",
+  "ownership",
+  "id",
+  "task",
+  "resolution",
+  "cwd",
+  "skill",
+  "reason",
+] as const;
+
+/** Display-only best-effort masking matching Forge Core's shared tool-activity helper. */
+export function redactCommandArguments(command: readonly string[] = []): readonly string[] {
+  let redactNext = false;
+  return command.map((arg) => {
+    if (redactNext) {
+      redactNext = false;
+      return "[REDACTED]";
+    }
+    if (/^--?(?:api[-_]?key|access[-_]?token|token|password|secret|authorization)$/i.test(arg)) {
+      redactNext = true;
+      return arg;
+    }
+    return arg
+      .replace(/\b(?:sk-[\w-]{8,}|gh[pousr]_[\w]{20,}|AKIA[A-Z0-9]{16})\b/g, "[REDACTED]")
+      .replace(/((?:api[-_]?key|token|password|secret|authorization)\s*[=:]\s*)\S+/gi, "$1[REDACTED]")
+      .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+      .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[REDACTED]@");
+  });
+}
+
+export function extractToolActivity(call: ToolCall): { name: string; target: string } {
+  let target = "";
+  try {
+    const parsed: unknown = JSON.parse(call.function.arguments);
+    if (typeof parsed === "object" && parsed !== null) {
+      const args = parsed as Record<string, unknown>;
+      if (call.function.name === "run_command" && Array.isArray(args.argv)) {
+        const argv = args.argv.filter((a): a is string => typeof a === "string");
+        target = oneLine(redactCommandArguments(argv).join(" "), 80);
+      } else if (call.function.name === "command_task") {
+        const action = typeof args.action === "string" ? args.action : "";
+        const id = typeof args.id === "string" ? args.id : "";
+        const shortTaskId = id ? `#${shortId(id, 8)}` : "";
+        target = [action, shortTaskId].filter(Boolean).join(" · ");
+      } else if (call.function.name === "web_search") {
+        if (typeof args.query === "string" && args.query) {
+          target = oneLine(args.query, 80);
+        } else if (Array.isArray(args.queries) && args.queries.length) {
+          target = oneLine(args.queries.filter((q): q is string => typeof q === "string").join("; "), 80);
+        } else if (typeof args.url === "string" && args.url) {
+          target = oneLine(args.url, 80);
+        } else if (typeof args.pattern === "string" && args.pattern) {
+          target = oneLine(args.pattern, 80);
+        }
+      } else {
+        for (const key of TARGET_KEYS) {
+          const field = args[key];
+          if (typeof field === "string" && field.trim()) {
+            target = key === "path" || key === "file_path" || key === "filePath" || key === "cwd"
+              ? compactPath(field.trim(), 56)
+              : oneLine(field.trim(), 80);
+            break;
+          }
+          if (Array.isArray(field)) {
+            const parts = field.filter((a): a is string => typeof a === "string");
+            if (parts.length) {
+              target = oneLine(parts.join(" "), 80);
+              break;
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Malformed arguments still show the tool name.
+  }
+  return {
+    name: call.function.name.slice(0, 256),
+    target: target.slice(0, 256),
+  };
+}
+
+export function extractCommandActivity(call: ToolCall): { command: string; cwd: string } {
+  let command = "";
+  let cwd = "";
+  try {
+    const parsed: unknown = JSON.parse(call.function.arguments);
+    if (typeof parsed === "object" && parsed !== null) {
+      const args = parsed as Record<string, unknown>;
+      const argv = Array.isArray(args.argv)
+        ? args.argv.filter((a): a is string => typeof a === "string")
+        : typeof args.command === "string"
+          ? [args.command]
+          : [];
+      command = redactCommandArguments(argv).join(" ");
+      if (typeof args.cwd === "string") cwd = args.cwd;
+    }
+  } catch {
+    // Omit malformed command evidence.
+  }
+  return { command: command.slice(0, 4096), cwd: cwd.slice(0, 2048) };
+}
+
+export function describeTool(name: string): { label: string; category: ToolCategory; icon: IconName } {
+  switch (name) {
+    case "read_file":
+      return { label: "Read", category: "read", icon: "file" };
+    case "list_files":
+    case "list_directory":
+      return { label: "List", category: "read", icon: "folder" };
+    case "search_files":
+    case "grep":
+    case "glob":
+    case "find_files":
+      return { label: "Search", category: "read", icon: "search" };
+    case "lsp":
+      return { label: "LSP", category: "read", icon: "code" };
+    case "git_status":
+      return { label: "Git status", category: "read", icon: "git-branch" };
+    case "git_diff":
+      return { label: "Git diff", category: "read", icon: "git-branch" };
+    case "git_log":
+      return { label: "Git log", category: "read", icon: "git-branch" };
+    case "get_memory":
+    case "search_memory":
+      return { label: "Memory", category: "read", icon: "brain" };
+    case "edit_file":
+    case "patch_file":
+    case "apply_patch":
+      return { label: "Edit", category: "write", icon: "edit" };
+    case "write_file":
+      return { label: "Write", category: "write", icon: "code" };
+    case "append_file":
+      return { label: "Append", category: "write", icon: "code" };
+    case "delete_file":
+      return { label: "Delete", category: "write", icon: "trash" };
+    case "run_command":
+      return { label: "Run", category: "command", icon: "terminal" };
+    case "command_task":
+      return { label: "Task", category: "command", icon: "terminal" };
+    case "read_command_output":
+      return { label: "Output", category: "command", icon: "terminal" };
+    case "web_search":
+      return { label: "Web search", category: "web", icon: "search" };
+    case "web_fetch":
+    case "fetch_url":
+      return { label: "Fetch", category: "web", icon: "arrow-up-right" };
+    case "spawn_agent":
+    case "async_task":
+      return { label: "Agent", category: "agent", icon: "bot" };
+    case "bot_dispatch":
+      return { label: "Dispatch", category: "agent", icon: "bot" };
+    case "bot_list_projects":
+      return { label: "Projects", category: "read", icon: "layers" };
+    case "bot_list_sessions":
+      return { label: "Sessions", category: "read", icon: "inbox" };
+    case "bot_read_session":
+      return { label: "Inspect session", category: "read", icon: "info" };
+    case "bot_answer_approval":
+      return { label: "Approval", category: "agent", icon: "shield" };
+    case "bot_cancel_session":
+      return { label: "Stop session", category: "agent", icon: "close" };
+    case "bot_archive_session":
+      return { label: "Archive session", category: "agent", icon: "folder" };
+    case "update_plan":
+      return { label: "Plan", category: "agent", icon: "compass" };
+    default: {
+      if (name.startsWith("browser_")) {
+        return { label: "Browser", category: "web", icon: "compass" };
+      }
+      if (name.startsWith("mcp__")) {
+        const parts = name.slice(5).split("__").filter(Boolean);
+        return {
+          label: parts.length ? parts.join(" / ") : "MCP",
+          category: "other",
+          icon: "layers",
+        };
+      }
+      const normalized = name.replace(/_/g, " ").trim();
+      const label = normalized ? normalized.charAt(0).toUpperCase() + normalized.slice(1) : "Tool";
+      return { label, category: "other", icon: "sparkles" };
+    }
+  }
+}
+
+export function parseCommandResult(rawOutput: string | undefined): CommandResultSummary | undefined {
+  if (!rawOutput) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawOutput);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const record = parsed as Record<string, unknown>;
+  const hasCommandShape = "stdout" in record || "stderr" in record || "exit_code" in record;
+  if (!hasCommandShape) return undefined;
+  return {
+    stdout: typeof record.stdout === "string" ? clampText(record.stdout, 4000) : "",
+    stderr: typeof record.stderr === "string" ? clampText(record.stderr, 4000) : "",
+    exitCode: typeof record.exit_code === "number" ? record.exit_code : null,
+    signal: typeof record.signal === "string" ? record.signal : null,
+    ...(typeof record.duration_ms === "number" ? { durationMs: record.duration_ms } : {}),
+    ...(typeof record.timed_out === "boolean" ? { timedOut: record.timed_out } : {}),
+    ...(typeof record.spawn_failed === "boolean" ? { spawnFailed: record.spawn_failed } : {}),
+    ...(typeof record.preview_truncated === "boolean" ? { previewTruncated: record.preview_truncated } : {}),
+  };
+}
 
 export function summarizeToolArguments(name: string, rawArgs: string): { summary: string; pretty?: string } {
   const trimmed = rawArgs.trim();
-  if (!trimmed) return { summary: name };
+  if (!trimmed) return { summary: "" };
 
   let parsed: unknown;
   try {
@@ -97,7 +374,7 @@ export function summarizeToolArguments(name: string, rawArgs: string): { summary
     }
     if (Array.isArray(value) && value.length > 0) {
       const joined = value.filter((item): item is string => typeof item === "string").join(" ");
-      if (joined.trim()) return { summary: oneLine(joined.trim(), 72), pretty };
+      if (joined.trim()) return { summary: oneLine(redactCommandArguments(joined.trim().split(/\s+/)).join(" "), 72), pretty };
     }
   }
   for (const key of TEXT_KEYS) {
@@ -108,7 +385,7 @@ export function summarizeToolArguments(name: string, rawArgs: string): { summary
   }
 
   const firstKey = Object.keys(record)[0];
-  if (!firstKey) return { summary: name };
+  if (!firstKey) return { summary: "" };
   const firstValue = record[firstKey];
   const compactValue = typeof firstValue === "string"
     ? oneLine(firstValue, 48)
@@ -141,6 +418,7 @@ function mapChanges(changes: readonly FileChangeSummary[] | undefined): readonly
     kind: change.kind,
     ...(typeof change.patch?.added === "number" ? { added: change.patch.added } : {}),
     ...(typeof change.patch?.removed === "number" ? { removed: change.patch.removed } : {}),
+    ...(change.patch ? { patch: change.patch } : {}),
   }));
 }
 
@@ -151,7 +429,68 @@ interface ToolEventMeta {
   changes?: readonly FileChangeSummary[];
 }
 
-export function buildTranscriptItems(snapshot: SessionSnapshot): readonly TranscriptItem[] {
+function parseBotDispatchCard(
+  call: ToolCall,
+  rawOutput: string | undefined,
+): BotDispatchTranscriptItem | undefined {
+  if (!rawOutput) return undefined;
+  const name = call.function.name;
+  const isForgeDispatch = name === "bot_dispatch";
+  const isPaneSpawn = name === "forge_pane_spawn" || name.endsWith("__forge_pane_spawn");
+  if (!isForgeDispatch && !isPaneSpawn) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawOutput);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const record = parsed as Record<string, unknown>;
+  if (isForgeDispatch) {
+    const sessionId = typeof record.sessionId === "string" ? record.sessionId : undefined;
+    if (!sessionId) return undefined;
+    const action = record.action === "continued" || record.action === "steered" || record.action === "queued"
+      ? record.action
+      : "created";
+    return {
+      id: `dispatch:${call.id}`,
+      kind: "bot_dispatch",
+      targetKind: "forge",
+      sessionId,
+      ...(typeof record.runId === "string" ? { runId: record.runId } : {}),
+      title: typeof record.title === "string" && record.title ? record.title : shortId(sessionId),
+      ...(typeof record.projectId === "string" ? { projectId: record.projectId } : {}),
+      ...(typeof record.workspace === "string" ? { workspace: record.workspace } : {}),
+      action,
+    };
+  }
+  const pane = record.pane && typeof record.pane === "object" && !Array.isArray(record.pane)
+    ? (record.pane as Record<string, unknown>)
+    : undefined;
+  const threadId = typeof record.threadId === "string"
+    ? record.threadId
+    : (typeof pane?.threadId === "string" ? pane.threadId : undefined);
+  const paneId = typeof pane?.id === "string" ? pane.id : undefined;
+  if (!threadId && !paneId) return undefined;
+  return {
+    id: `dispatch:${call.id}`,
+    kind: "bot_dispatch",
+    targetKind: "pty",
+    sessionId: threadId || `pty-${paneId}`,
+    ...(paneId ? { paneId } : {}),
+    title: typeof pane?.title === "string" && pane.title
+      ? pane.title
+      : (typeof pane?.preset === "string" ? pane.preset : "CLI Terminal"),
+    ...(typeof pane?.cwd === "string" ? { workspace: pane.cwd } : {}),
+    ...(typeof pane?.preset === "string" ? { preset: pane.preset } : {}),
+    action: "spawned",
+  };
+}
+
+export function buildTranscriptItems(
+  snapshot: SessionSnapshot,
+  extraNotices: readonly { timestamp: string; notice: DispatcherNoticePayload }[] = [],
+): readonly TranscriptItem[] {
   const toolMessages = new Map<string, { index: number; content: string }>();
   for (const [index, message] of snapshot.messages.entries()) {
     if (message.role === "tool") {
@@ -160,6 +499,21 @@ export function buildTranscriptItems(snapshot: SessionSnapshot): readonly Transc
   }
 
   const eventMeta = new Map<string, ToolEventMeta>();
+  const rawNotices: Array<{ timestamp: string; notice: DispatcherNoticePayload }> = [];
+  const seenNoticeIds = new Set<string>();
+  const resolvedApprovals = new Map<string, boolean>();
+
+  const ingestNotice = (timestamp: string, notice: DispatcherNoticePayload) => {
+    if (seenNoticeIds.has(notice.noticeId)) return;
+    seenNoticeIds.add(notice.noticeId);
+    if (notice.kind === "approval_resolved" && notice.approvalId && notice.approved !== undefined) {
+      resolvedApprovals.set(notice.approvalId, notice.approved);
+      return;
+    }
+    if (notice.kind === "dispatched") return;
+    rawNotices.push({ timestamp, notice });
+  };
+
   for (const event of snapshot.events) {
     if (event.type === "tool_started" && event.call?.id) {
       const ts = Date.parse(event.timestamp);
@@ -177,13 +531,41 @@ export function buildTranscriptItems(snapshot: SessionSnapshot): readonly Transc
         isError: event.result?.isError === true,
         ...(event.result?.changes ? { changes: event.result.changes } : {}),
       });
+    } else if (event.type === "dispatcher_notice" && event.notice) {
+      ingestNotice(event.timestamp, event.notice);
     }
+  }
+  for (const extra of extraNotices) {
+    ingestNotice(extra.timestamp, extra.notice);
+  }
+
+  const noticesByIndex = new Map<number, DispatcherNoticeTranscriptItem[]>();
+  for (const entry of rawNotices) {
+    const idx = entry.notice.messageIndex !== undefined
+      ? Math.max(0, Math.min(snapshot.messages.length, entry.notice.messageIndex))
+      : snapshot.messages.length;
+    const approvalId = entry.notice.approval?.id;
+    const resolvedApproved = approvalId !== undefined ? resolvedApprovals.get(approvalId) : undefined;
+    const bucket = noticesByIndex.get(idx) ?? [];
+    bucket.push({
+      id: `notice:${entry.notice.noticeId}`,
+      kind: "dispatcher_notice",
+      timestamp: entry.timestamp,
+      notice: entry.notice,
+      ...(resolvedApproved !== undefined ? { resolvedApproved } : {}),
+    });
+    noticesByIndex.set(idx, bucket);
   }
 
   const pairedToolIndices = new Set<number>();
   const items: TranscriptItem[] = [];
+  const flushNoticesAt = (messageIndex: number) => {
+    const list = noticesByIndex.get(messageIndex);
+    if (list?.length) items.push(...list);
+  };
 
   for (const [index, message] of snapshot.messages.entries()) {
+    flushNoticesAt(index);
     if (message.role === "system") continue;
 
     if (message.role === "user") {
@@ -198,73 +580,120 @@ export function buildTranscriptItems(snapshot: SessionSnapshot): readonly Transc
 
     if (message.role === "assistant") {
       const reasoning = message.reasoning?.trim();
+      const content = message.content?.trim();
+      const genId = message.generationId;
       if (reasoning) {
         items.push({
-          id: `${snapshot.id}:reasoning-${index}`,
+          id: genId ? `${snapshot.id}:reasoning-gen:${genId}` : `${snapshot.id}:reasoning-${index}`,
           kind: "reasoning",
           text: clampText(reasoning, 8000),
           charCount: reasoning.length,
+          ...(genId ? { generationId: genId } : {}),
         });
       }
-      if (message.content?.trim()) {
+      if (content) {
         items.push({
-          id: `${snapshot.id}:assistant-${index}`,
+          id: genId ? `${snapshot.id}:assistant-gen:${genId}` : `${snapshot.id}:assistant-${index}`,
           kind: "assistant",
-          text: message.content,
+          text: message.content ?? content,
           model: snapshot.model,
+          ...(genId ? { generationId: genId } : {}),
           ...(message.citations?.length ? { citations: message.citations } : {}),
         });
       }
       if (message.tool_calls?.length) {
+        const dispatchCards: BotDispatchTranscriptItem[] = [];
         const calls: ToolExecutionItem[] = message.tool_calls.map((call) => {
           const resultMessage = toolMessages.get(call.id);
           if (resultMessage) pairedToolIndices.add(resultMessage.index);
           const meta = eventMeta.get(call.id);
-          const { summary, pretty } = summarizeToolArguments(call.function.name, call.function.arguments);
+          const descriptor = describeTool(call.function.name);
+          const activity = extractToolActivity(call);
+          const { summary: argSummary, pretty } = summarizeToolArguments(call.function.name, call.function.arguments);
+          const summary = activity.target || argSummary;
+          const cmd = descriptor.category === "command" ? extractCommandActivity(call) : undefined;
+          const commandResult = descriptor.category === "command"
+            ? parseCommandResult(resultMessage?.content)
+            : undefined;
           const durationMs =
             meta?.startedAt !== undefined && meta?.finishedAt !== undefined && meta.finishedAt >= meta.startedAt
               ? meta.finishedAt - meta.startedAt
-              : undefined;
+              : commandResult?.durationMs;
           const status: ToolExecutionItem["status"] = meta?.isError
             ? "error"
             : resultMessage !== undefined || meta?.finishedAt !== undefined
               ? "done"
               : "pending";
+          if (status === "done") {
+            const card = parseBotDispatchCard(call, resultMessage?.content);
+            if (card) dispatchCards.push(card);
+          }
           return {
             id: call.id,
             name: call.function.name,
+            label: descriptor.label,
+            icon: descriptor.icon,
+            category: descriptor.category,
             summary,
             ...(pretty ? { argumentsPretty: pretty } : {}),
+            ...(cmd?.command ? { command: cmd.command } : {}),
+            ...(cmd?.cwd ? { cwd: cmd.cwd } : {}),
+            ...(commandResult ? { commandResult } : {}),
             ...(resultMessage ? { output: clampText(resultMessage.content, 4000) } : {}),
             status,
             ...(durationMs !== undefined ? { durationMs } : {}),
             ...(meta?.changes ? { changes: mapChanges(meta.changes) } : {}),
           };
         });
-        items.push({
-          id: `${snapshot.id}:tools-${index}`,
-          kind: "tool_group",
-          calls,
-        });
+
+        // Coalesce consecutive tool-only assistant steps into one continuous Forge-web activity trace.
+        const previous = items[items.length - 1];
+        if (!reasoning && !content && previous?.kind === "tool_group" && dispatchCards.length === 0) {
+          items[items.length - 1] = {
+            ...previous,
+            calls: [...previous.calls, ...calls],
+          };
+        } else {
+          items.push({
+            id: `${snapshot.id}:tools-${index}`,
+            kind: "tool_group",
+            calls,
+          });
+        }
+        if (dispatchCards.length > 0) {
+          items.push(...dispatchCards);
+        }
       }
       continue;
     }
 
     if (pairedToolIndices.has(index)) continue;
-    items.push({
-      id: `${snapshot.id}:tool-orphan-${index}`,
-      kind: "tool_group",
-      calls: [
-        {
-          id: message.tool_call_id,
-          name: "tool",
-          summary: shortId(message.tool_call_id),
-          output: clampText(message.content, 4000),
-          status: "done",
-        },
-      ],
-    });
+    const orphanDescriptor = describeTool("tool");
+    const orphanItem: ToolExecutionItem = {
+      id: message.tool_call_id,
+      name: "tool",
+      label: orphanDescriptor.label,
+      icon: orphanDescriptor.icon,
+      category: orphanDescriptor.category,
+      summary: shortId(message.tool_call_id),
+      output: clampText(message.content, 4000),
+      status: "done",
+    };
+    const previous = items[items.length - 1];
+    if (previous?.kind === "tool_group") {
+      items[items.length - 1] = {
+        ...previous,
+        calls: [...previous.calls, orphanItem],
+      };
+    } else {
+      items.push({
+        id: `${snapshot.id}:tool-orphan-${index}`,
+        kind: "tool_group",
+        calls: [orphanItem],
+      });
+    }
   }
 
+  flushNoticesAt(snapshot.messages.length);
   return items;
 }

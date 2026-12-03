@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import type { Bounds, JSX, Point, ViewRef } from "nsh";
 import { Overlay } from "nsh";
 import { Button as BaseButton } from "nsh/base";
@@ -144,11 +144,64 @@ function MenuPanel(props: {
     return idx !== null ? (itemRefs[idx] ?? null) : null;
   };
 
+  const renderRows = () => (
+    <Each of={props.items} key={(item) => item.id}>
+      {(item, index) => {
+        const isOpen = () => openIndex() === index();
+        const hasChildren = () => (item().children?.length ?? 0) > 0;
+        const isHighlighted = () => hoveredIndex() === index() || isOpen();
+        return (
+          <BaseButton
+            ref={(ref) => { itemRefs[index()] = ref; }}
+            role="menuitem"
+            disabled={item().disabled}
+            selected={item().selected === true || isOpen()}
+            accessibilityLabel={item().label}
+            onMouseEnter={(event) => handleRowEnter(index(), item(), event.pagePosition)}
+            onMouseLeave={(event) => handleRowLeave(index(), event.pagePosition)}
+            onPress={() => handleRowPress(index(), item())}
+            class={`flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1.5 ${motionClasses.color} ${focusRingClass} ${
+              isHighlighted() ? "bg-surface-hover" : "bg-transparent"
+            } disabled:opacity-50`}
+          >
+            <View class="min-w-0 flex-1 flex-row items-center gap-2">
+              <If when={item().icon !== undefined}>
+                <Icon
+                  name={item().icon!}
+                  size="sm"
+                  tone={item().danger ? "danger" : item().selected ? "accent" : "muted"}
+                />
+              </If>
+              <Text
+                class={`min-w-0 flex-1 text-[12px] leading-4 ${
+                  item().danger
+                    ? "text-danger-foreground"
+                    : item().selected
+                      ? "font-semibold text-foreground"
+                      : "font-normal text-foreground"
+                }`}
+                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+              >
+                {item().label}
+              </Text>
+            </View>
+            <If when={item().selected === true && !hasChildren()}>
+              <Icon name="check" size="xs" tone="accent" />
+            </If>
+            <If when={hasChildren()}>
+              <Icon name="chevron-right" size="xs" tone="muted" />
+            </If>
+          </BaseButton>
+        );
+      }}
+    </Each>
+  );
+
   return (
     <View
       role="menu"
       accessibilityLabel={props.accessibilityLabel}
-      class="min-w-[200px] gap-1 rounded-(--radius-xl) border border-border bg-popover p-2"
+      class="min-w-[168px] max-w-[280px] gap-0.5 rounded-(--radius-lg) border border-border bg-popover p-1"
       style={{ boxShadow: elevatedShadow() }}
       onMouseEnter={() => {
         clearTimers();
@@ -164,54 +217,11 @@ function MenuPanel(props: {
         scheduleClose();
       }}
     >
-      <Each of={props.items} key={(item) => item.id}>
-        {(item, index) => {
-          const isOpen = () => openIndex() === index();
-          const hasChildren = () => (item().children?.length ?? 0) > 0;
-          const isHighlighted = () => hoveredIndex() === index() || isOpen();
-          return (
-            <BaseButton
-              ref={(ref) => { itemRefs[index()] = ref; }}
-              role="menuitem"
-              disabled={item().disabled}
-              selected={item().selected === true || isOpen()}
-              accessibilityLabel={item().label}
-              onMouseEnter={(event) => handleRowEnter(index(), item(), event.pagePosition)}
-              onMouseLeave={(event) => handleRowLeave(index(), event.pagePosition)}
-              onPress={() => handleRowPress(index(), item())}
-              class={`flex-row items-center justify-between gap-3 rounded-(--radius) px-3 py-2 ${motionClasses.color} ${focusRingClass} ${
-                isHighlighted() ? "bg-surface-hover" : "bg-transparent"
-              } disabled:opacity-50`}
-            >
-              <View class="min-w-0 flex-1 flex-row items-center gap-3">
-                <If when={item().icon !== undefined}>
-                  <Icon
-                    name={item().icon!}
-                    tone={item().danger ? "danger" : item().selected ? "accent" : "muted"}
-                  />
-                </If>
-                <Text
-                  class={`text-[14px] leading-5 ${
-                    item().danger
-                      ? "text-danger-foreground"
-                      : item().selected
-                        ? "font-semibold text-foreground"
-                        : "font-normal text-foreground"
-                  }`}
-                >
-                  {item().label}
-                </Text>
-              </View>
-              <If when={item().selected === true && !hasChildren()}>
-                <Icon name="check" tone="accent" />
-              </If>
-              <If when={hasChildren()}>
-                <Icon name="chevron-right" tone="muted" />
-              </If>
-            </BaseButton>
-          );
-        }}
-      </Each>
+      <If when={props.items.length > 8} else={renderRows()}>
+        <Scroll style={{ maxHeight: 280 }} contentClass="gap-0.5">
+          {renderRows()}
+        </Scroll>
+      </If>
 
       <If when={(activeChildItem()?.children?.length ?? 0) > 0 && activeChildRef() !== null}>
         <Overlay
@@ -251,6 +261,7 @@ export interface CascadeMenuProps {
   items: readonly CascadeMenuItem[];
   accessibilityLabel: string;
   trigger: JSX.Element;
+  triggerClass?: string;
   placement?: "top" | "bottom";
   align?: "start" | "center" | "end";
 }
@@ -267,7 +278,7 @@ export function CascadeMenu(props: CascadeMenuProps) {
         selected={open()}
         onPress={() => open.update((value) => !value)}
         accessibilityLabel={props.accessibilityLabel}
-        class={`size-9 items-center justify-center rounded-(--radius) border border-border bg-transparent hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
+        class={props.triggerClass ?? `size-7 items-center justify-center rounded-(--radius) border border-border bg-transparent hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
       >
         {props.trigger}
       </BaseButton>

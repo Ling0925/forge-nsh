@@ -2,10 +2,10 @@ import { split, Text } from "nsh";
 import type { JSX } from "nsh";
 import { Button as BaseButton, type ButtonProps } from "nsh/base";
 import { focusRingClass, motionClasses } from "../theme";
-import { Icon, type IconName, type IconTone } from "./icon";
+import { Icon, type IconName, type IconSize, type IconTone } from "./icon";
 
 export type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "danger" | "nav";
-export type ButtonSize = "sm" | "md" | "icon";
+export type ButtonSize = "xs" | "sm" | "md" | "icon";
 
 export interface UiButtonProps extends ButtonProps {
   variant?: ButtonVariant;
@@ -15,27 +15,36 @@ export interface UiButtonProps extends ButtonProps {
   children?: JSX.Element;
 }
 
-const baseClass = `group flex-row items-center justify-center gap-2 rounded-(--radius) font-medium ${motionClasses.color} ${focusRingClass} disabled:text-control-disabled-foreground`;
+const baseClass = `group flex-row items-center justify-center gap-1.5 rounded-(--radius) font-medium ${motionClasses.color} ${focusRingClass} disabled:text-control-disabled-foreground`;
 
 const variantClasses: Record<ButtonVariant, string> = {
-  primary: "bg-primary text-primary-foreground enabled:hover:bg-primary-hover enabled:active:bg-primary-active disabled:bg-control-disabled",
-  secondary: "bg-secondary text-secondary-foreground enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed disabled:bg-control-disabled",
-  outline: "border border-border bg-transparent text-foreground enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed disabled:border-border-subtle disabled:bg-transparent",
-  ghost: "bg-transparent text-muted-foreground enabled:hover:bg-surface-hover enabled:hover:text-foreground enabled:active:bg-surface-pressed",
+  primary: "border border-primary-hover/40 bg-primary text-primary-foreground enabled:hover:bg-primary-hover enabled:active:bg-primary-active disabled:border-transparent disabled:bg-control-disabled",
+  secondary: "border border-border bg-secondary text-secondary-foreground enabled:hover:border-border-strong enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed disabled:border-transparent disabled:bg-control-disabled",
+  outline: "border border-border bg-transparent text-foreground enabled:hover:border-border-strong enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed disabled:border-border-subtle disabled:bg-transparent",
+  ghost: "border border-transparent bg-transparent text-muted-foreground enabled:hover:bg-surface-hover enabled:hover:text-foreground enabled:active:bg-surface-pressed",
   danger: "border border-danger-border bg-danger-soft text-danger-foreground enabled:hover:bg-danger-hover disabled:border-border-subtle disabled:bg-control-disabled",
-  nav: "w-full items-stretch justify-start bg-transparent px-3 py-3 text-left enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed selected:bg-surface-hover selected:hover:bg-surface-hover",
+  nav: "w-full items-stretch justify-start border border-transparent bg-transparent px-2 py-1.5 text-left enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed selected:border-border-subtle selected:bg-sidebar-accent selected:hover:bg-sidebar-accent",
 };
 
 const sizeClasses: Record<ButtonSize, string> = {
-  sm: "min-h-8 px-3 py-2",
-  md: "min-h-9 px-4 py-2",
-  icon: "size-9 min-h-9 p-0",
+  xs: "min-h-6 px-2 py-0.5",
+  sm: "min-h-7 px-2.5 py-1",
+  md: "min-h-8 px-3 py-1",
+  icon: "size-7 min-h-7 p-0",
 };
 
 const labelSizeClasses: Record<ButtonSize, string> = {
-  sm: "text-[14px] leading-5",
-  md: "text-[14px] leading-5",
-  icon: "text-[14px] leading-5",
+  xs: "text-[11px] leading-4",
+  sm: "text-[12px] leading-4",
+  md: "text-[12px] leading-4",
+  icon: "text-[12px] leading-4",
+};
+
+const iconSizeMap: Record<ButtonSize, IconSize> = {
+  xs: "xs",
+  sm: "sm",
+  md: "sm",
+  icon: "sm",
 };
 
 const labelVariantClasses: Record<ButtonVariant, string> = {
@@ -63,7 +72,7 @@ function textClass(variant: ButtonVariant | undefined, size: ButtonSize | undefi
   return `font-medium ${labelSizeClasses[size ?? "md"]} ${labelVariantClasses[variant ?? "primary"]}`;
 }
 
-/** Styled button over `nsh/base`'s Button on a strict 4px grid with Reicon support. */
+/** Styled button over `nsh/base`'s Button on a compact 4px grid with Reicon support. */
 export function Button(props: UiButtonProps) {
   const [own, rest] = split(props, ["variant", "size", "label", "icon", "class", "children"]);
   const variant = () => own.variant ?? "primary";
@@ -74,7 +83,7 @@ export function Button(props: UiButtonProps) {
       class={`${baseClass} ${sizeClass(size())} ${variantClasses[variant()]} ${own.class ?? ""}`}
     >
       <If when={own.icon !== undefined}>
-        <Icon name={own.icon!} tone={iconToneFor(variant(), rest.disabled)} />
+        <Icon name={own.icon!} size={iconSizeMap[size()]} tone={iconToneFor(variant(), rest.disabled)} />
       </If>
       {own.label !== undefined
         ? <Text class={textClass(variant(), size())}>{own.label}</Text>

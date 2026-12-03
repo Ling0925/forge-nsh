@@ -7,8 +7,12 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "build": "node scripts/build.mjs",
+    "dev": "node scripts/forge-nsh.mjs --dev",
     "start": "node scripts/start.mjs",
+    "start:dev": "node scripts/start.mjs --dev",
     "stop": "node scripts/stop.mjs",
+    "ctl": "node scripts/ctl.mjs",
+    "test": "node --test scripts/test-unit.mjs",
     "smoke": "node scripts/smoke.mjs",
     "check": "nsh check"
   },
