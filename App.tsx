@@ -58,6 +58,7 @@ import {
   visibleSessions,
   workspace,
 } from "./src/store";
+import { focusRingClass, motionClasses } from "./src/theme";
 import { Button } from "./src/ui/button";
 
 function CenterStage() {
@@ -72,7 +73,7 @@ function CenterStage() {
     activeAttention()?.state === "blocked" && activeAttention()?.dismissable === true;
 
   return (
-    <View class="h-full min-w-0 flex-1 bg-background">
+    <View class="relative h-full min-w-0 flex-1 bg-background">
       <CenterHeader />
       <If when={isCompact() && fleetCounts().blocked > 0}>
         <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-3 py-2">
@@ -144,6 +145,18 @@ function CenterStage() {
             <TerminalDock />
           </ResizablePanel>
         </ResizablePanelGroup>
+      </If>
+      <If when={!isCompact() && !inspectorOpen()}>
+        <View class="pointer-events-none absolute bottom-0 right-0 top-11 z-10 justify-center">
+          <BaseButton
+            onPress={() => inspectorOpen.set(true)}
+            accessibilityLabel="展开审阅抽屉"
+            tooltip="展开审阅抽屉 (⌘⇧R)"
+            class={`group pointer-events-auto h-14 w-5 items-center justify-center rounded-l-(--radius) hover:bg-surface-hover/60 ${motionClasses.color} ${focusRingClass}`}
+          >
+            <View class="h-8 w-[3px] rounded-full bg-border-strong transition-colors group-hover:bg-foreground/70" />
+          </BaseButton>
+        </View>
       </If>
     </View>
   );
@@ -293,7 +306,7 @@ function Workbench() {
             fixed
             visible={inspectorOpen()}
             size={reviewWidth()}
-            minSize={280}
+            minSize={360}
             maxSize={640}
             onResize={(event) => setReviewWidth(event.size)}
           >

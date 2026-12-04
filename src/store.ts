@@ -167,6 +167,7 @@ export interface RunUiState {
   streamingSettling?: boolean;
   optimisticUserMessage?: {
     text: string;
+    timestamp?: string;
     attachments?: number;
     baselineMessages: number;
   };
@@ -357,7 +358,7 @@ export const sidebarCollapsed = signal(false);
 export const inspectorOpen = signal(false);
 export const reviewTab = signal<ReviewTab>("changes");
 export const sidebarWidth = signal(252);
-export const reviewWidth = signal(340);
+export const reviewWidth = signal(400);
 export const navHistory = signal<NavHistoryState>(createNavHistory());
 export const explicitEmptyWorkbench = signal(false);
 export const activeCarouselCardKey = signal<string | undefined>(undefined);
@@ -434,8 +435,11 @@ async function hydrateFleetMeta(): Promise<void> {
       if (typeof parsed.sidebarWidth === "number" && Number.isFinite(parsed.sidebarWidth)) {
         sidebarWidth.set(Math.max(220, Math.min(340, Math.round(parsed.sidebarWidth))));
       }
-      if (typeof parsed.reviewWidth === "number" && parsed.reviewWidth >= 260 && parsed.reviewWidth <= 640) {
-        reviewWidth.set(parsed.reviewWidth);
+      if (typeof parsed.reviewWidth === "number" && Number.isFinite(parsed.reviewWidth)) {
+        const normalizedReviewWidth = parsed.reviewWidth < 360
+          ? 400
+          : Math.min(640, Math.round(parsed.reviewWidth));
+        reviewWidth.set(normalizedReviewWidth);
       }
     });
   } catch {
@@ -450,7 +454,7 @@ export function setSidebarWidth(size: number): void {
 }
 
 export function setReviewWidth(size: number): void {
-  const clamped = Math.max(260, Math.min(640, Math.round(size)));
+  const clamped = Math.max(360, Math.min(640, Math.round(size)));
   reviewWidth.set(clamped);
   persistFleetMeta();
 }
@@ -2518,6 +2522,7 @@ export async function sendPrompt(): Promise<void> {
       streamingBaselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
       optimisticUserMessage: {
         text: prompt || "(image attachment)",
+        timestamp: new Date().toISOString(),
         ...(images.length > 0 ? { attachments: images.length } : {}),
         baselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
       },
@@ -2636,6 +2641,7 @@ export async function sendDirectPrompt(rawPrompt: string): Promise<boolean> {
       streamingBaselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
       optimisticUserMessage: {
         text: prompt,
+        timestamp: new Date().toISOString(),
         baselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
       },
     });
@@ -3632,6 +3638,7 @@ export const liveAssistantItem = computed<AssistantTranscriptItem | undefined>((
     id,
     kind: "assistant",
     text: rawText,
+    ...(run.lastEventAt ? { timestamp: run.lastEventAt } : {}),
     model: run.model ?? activeSnapshot()?.model,
     live: run.streamingSettling !== true,
     settling: run.streamingSettling === true,
@@ -3658,6 +3665,7 @@ export const transcriptItems = computed<readonly TranscriptItem[]>(() => {
         id: `${sessionId}:user-${opt.baselineMessages}`,
         kind: "user",
         text: opt.text,
+        ...(opt.timestamp ? { timestamp: opt.timestamp } : {}),
         ...(opt.attachments ? { attachments: opt.attachments } : {}),
         optimistic: true,
         animateEnter: true,

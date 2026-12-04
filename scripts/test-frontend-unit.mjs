@@ -1,10 +1,27 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      context.parentURL?.includes("/src/") &&
+      specifier.startsWith(".") &&
+      !specifier.endsWith(".ts") &&
+      !specifier.endsWith(".tsx") &&
+      !specifier.endsWith(".js") &&
+      !specifier.endsWith(".mjs")
+    ) {
+      return nextResolve(`${specifier}.ts`, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
 
 function parseHexRgb(hex) {
   assert.match(hex, /^#[0-9a-fA-F]{6}$/, `Expected 6-digit hex color, got ${hex}`);
@@ -1100,3 +1117,126 @@ describe("CenterHeader & Composer M2 minimal redesign", () => {
     assert.match(composerSrc, /上下文/);
   });
 });
+
+describe("Transcript layout, timestamps, turn duration dividers, and Inspector drawer (M2)", () => {
+  it("formats turn durations cleanly without 60s rounding overflow", async () => {
+    const mod = await import("../src/transcript.ts");
+    assert.equal(mod.formatDuration(593_000), "9m 53s");
+    assert.equal(mod.formatDuration(119_800), "2m 0s");
+    assert.equal(mod.formatDuration(45_000), "45s");
+    assert.equal(mod.formatDuration(500), "500ms");
+  });
+
+  it("propagates timestamps, retryPrompt, and turn_divider items across completed and running turns", async () => {
+    const mod = await import("../src/transcript.ts");
+    const t1Start = "2026-12-04T09:25:07.000Z";
+    const t1Gen = "2026-12-04T09:35:00.000Z";
+    const t1End = "2026-12-04T09:35:00.000Z";
+    const t2Start = "2026-12-04T09:36:10.000Z";
+
+    const snapshot = {
+      version: 1,
+      id: "sess-1",
+      title: "Multi-turn",
+      workspace: "/tmp/ws",
+      model: "test-model",
+      createdAt: t1Start,
+      updatedAt: t2Start,
+      status: "running",
+      messages: [
+        { role: "user", content: "First prompt" },
+        { role: "assistant", content: "First reply", generationId: "g1" },
+        { role: "user", content: "Second prompt" },
+        { role: "assistant", content: "Partial second reply", generationId: "g2" },
+      ],
+      events: [
+        { type: "run_started", sessionId: "sess-1", timestamp: t1Start, messageIndex: 0, model: "test-model", permission: "workspace" },
+        { type: "generation_finished", sessionId: "sess-1", timestamp: t1Gen, generationId: "g1", status: "completed" },
+        { type: "run_finished", sessionId: "sess-1", timestamp: t1End, status: "completed", turns: 1, toolCalls: 0 },
+        { type: "run_started", sessionId: "sess-1", timestamp: t2Start, messageIndex: 2, model: "test-model", permission: "workspace" },
+      ],
+    };
+
+    const items = mod.buildTranscriptItems(snapshot);
+    assert.equal(items.length, 5);
+    assert.equal(items[0].kind, "user");
+    assert.equal(items[0].timestamp, t1Start);
+
+    assert.equal(items[1].kind, "assistant");
+    assert.equal(items[1].timestamp, t1Gen);
+    assert.equal(items[1].retryPrompt, "First prompt");
+
+    assert.equal(items[2].kind, "turn_divider");
+    assert.equal(items[2].durationMs, 593_000);
+
+    assert.equal(items[3].kind, "user");
+    assert.equal(items[3].timestamp, t2Start);
+
+    // Second turn is still running with no run_finished yet -> no premature turn_divider
+    assert.equal(items[4].kind, "assistant");
+    assert.equal(items[4].retryPrompt, "Second prompt");
+  });
+
+  it("falls back to tool duration sum for turn_divider when run_finished is absent and preserves offset IDs", async () => {
+    const mod = await import("../src/transcript.ts");
+    const snapshot = {
+      version: 1,
+      id: "sess-2",
+      title: "Tool fallback",
+      workspace: "/tmp/ws",
+      model: "test-model",
+      createdAt: "2026-12-04T10:00:00.000Z",
+      updatedAt: "2026-12-04T10:00:05.000Z",
+      status: "completed",
+      transcript: {
+        messageOffset: 4,
+        eventOffset: 0,
+        messageEnd: 7,
+        eventEnd: 2,
+        totalMessages: 7,
+        firstTurn: 3,
+        hasMore: true,
+      },
+      messages: [
+        { role: "user", content: "Run check" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [{ id: "call-1", type: "function", function: { name: "run_command", arguments: '{"command":"ls"}' } }],
+        },
+        { role: "tool", tool_call_id: "call-1", content: '{"stdout":"ok","exit_code":0,"duration_ms":2400}' },
+        { role: "assistant", content: "All good." },
+      ],
+      events: [],
+    };
+
+    const items = mod.buildTranscriptItems(snapshot);
+    assert.equal(items[0].id, "sess-2:user-4");
+    assert.equal(items[1].id, "sess-2:tools-5");
+    assert.equal(items[2].id, "sess-2:assistant-7");
+    assert.equal(items[3].kind, "turn_divider");
+    assert.equal(items[3].id, "sess-2:turn-divider-4");
+    assert.equal(items[3].durationMs, 2400);
+  });
+
+  it("enforces Inspector collapsed default, >= 400px default width, >= 360px clamp/upgrade, right-edge handle, and named tabs", async () => {
+    const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+    assert.match(storeSrc, /export const inspectorOpen = signal\(false\);/);
+    assert.match(storeSrc, /export const reviewWidth = signal\(400\);/);
+    assert.match(storeSrc, /parsed\.reviewWidth < 360[\s\S]{0,80}\?\s*400/);
+    assert.match(storeSrc, /setReviewWidth[\s\S]{0,120}Math\.max\(360,/);
+
+    const appSrc = await readFile(join(REPO_ROOT, "App.tsx"), "utf8");
+    assert.match(appSrc, /visible=\{inspectorOpen\(\)\}[\s\S]{0,120}minSize=\{360\}/);
+    assert.match(appSrc, /!inspectorOpen\(\)[\s\S]{0,240}accessibilityLabel="展开审阅抽屉"/);
+
+    const inspectorSrc = await readFile(join(REPO_ROOT, "src/components/Inspector.tsx"), "utf8");
+    assert.match(inspectorSrc, /<Tab[\s\S]{0,160}accessibilityLabel=\{tabCountLabel\(tab\.id\)\}/);
+    assert.match(inspectorSrc, /minHeight:\s*44/);
+
+    const transcriptSrc = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
+    assert.match(transcriptSrc, /id:\s*`trace:\$\{traceBuffer\[0\]!\.id\}`/);
+    assert.match(transcriptSrc, /pointer-events-none absolute inset-x-0 bottom-3 items-center[\s\S]{0,400}rounded-full[\s\S]{0,400}name="arrow-down"/);
+  });
+});
+

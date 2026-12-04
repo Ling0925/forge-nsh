@@ -1,4 +1,4 @@
-import { Clipboard, effect, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Tab, Tabs } from "nsh/base";
 import { workspaceDisplayName } from "../fleet";
 import { compactPath, formatDateTime, formatNumber, formatTime, permissionLabel, shortId, statusLabel } from "../format";
@@ -369,7 +369,7 @@ function InfoTab() {
 }
 
 const REVIEW_TABS: readonly { id: ReviewTab; label: string; icon: IconName }[] = [
-  { id: "changes", label: "变更", icon: "git-branch" },
+  { id: "changes", label: "变更", icon: "diff" },
   { id: "files", label: "文件", icon: "folder" },
   { id: "agents", label: "代理", icon: "bot" },
   { id: "info", label: "信息", icon: "info" },
@@ -380,6 +380,8 @@ export function Inspector(props: { compact?: boolean }) {
     activeSessionId();
     resetFilesForSession();
   });
+
+  const isRegular = () => horizontalSizeClass() === "regular";
 
   const tabCountLabel = (id: ReviewTab): string => {
     if (id === "changes") {
@@ -399,25 +401,26 @@ export function Inspector(props: { compact?: boolean }) {
 
   return (
     <View class={props.compact ? "h-full w-[92%] max-w-[400px] border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
-      <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle px-3 py-2" style={{ minHeight: 52 }}>
-        <Scroll horizontal class="min-w-0 flex-1" contentClass="flex-row items-center">
+      <View class="h-11 shrink-0 flex-row items-center justify-between gap-1.5 border-b border-border-subtle px-2.5" style={{ minHeight: 44 }}>
+        <View class="min-w-0 flex-1 flex-row items-center">
           <Tabs
             orientation="horizontal"
             accessibilityLabel="审阅标签页"
-            class="flex-row items-center gap-1"
-            indicatorClass="bottom-0 h-[2px] bg-primary"
+            class="w-full flex-row items-center gap-0.5"
+            indicatorClass="bottom-0 h-[2px] bg-foreground"
           >
             {REVIEW_TABS.map((tab) => {
               const active = () => reviewTab() === tab.id;
               return (
                 <Tab
                   selected={active()}
+                  accessibilityLabel={tabCountLabel(tab.id)}
                   onPress={() => reviewTab.set(tab.id)}
-                  class={`shrink-0 flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
+                  class={`shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1.5 min-h-8 ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
                 >
-                  <Icon name={tab.icon} size="xs" tone={active() ? "accent" : "muted"} />
+                  <Icon name={tab.icon} size="xs" tone={active() ? "default" : "muted"} />
                   <Text
-                    class={`text-[13px] leading-4 ${
+                    class={`text-[12.5px] leading-4 ${
                       active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
                     }`}
                   >
@@ -427,10 +430,11 @@ export function Inspector(props: { compact?: boolean }) {
               );
             })}
           </Tabs>
-        </Scroll>
+        </View>
         <Button
           variant="ghost"
           size="icon"
+          class={isRegular() ? "size-8 min-h-8 shrink-0" : "size-9 min-h-9 shrink-0"}
           onPress={() => inspectorOpen.set(false)}
           accessibilityLabel="关闭审阅抽屉"
         >

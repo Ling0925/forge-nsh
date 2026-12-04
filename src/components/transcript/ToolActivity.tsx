@@ -77,8 +77,8 @@ function groupSummary(calls: readonly ToolExecutionItem[]) {
 
 function statusDotClass(status: ToolExecutionItem["status"]): string {
   if (status === "error") return "bg-danger";
-  if (status === "pending") return "bg-primary animate-pulse motion-reduce:animate-none";
-  return "bg-success";
+  if (status === "pending") return "bg-foreground animate-pulse motion-reduce:animate-none";
+  return "bg-muted-foreground";
 }
 
 function DiffHunkView(props: { hunk: DiffHunk }) {
@@ -324,34 +324,34 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
           selected={expanded()}
           disabled={!hasDetails()}
           onPress={() => expanded.update((value) => !value)}
-          accessibilityLabel={`Toggle ${props.call.name} details`}
-          class={`w-full flex-row items-center gap-2 px-2.5 py-1 ${motionClasses.color} ${focusRingClass} ${
+          accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
+          class={`w-full flex-row items-center gap-2 px-3 py-1.5 ${motionClasses.color} ${focusRingClass} ${
             isError() ? "enabled:hover:bg-danger-soft/60" : "enabled:hover:bg-surface-hover"
           }`}
-          style={{ minHeight: 26 }}
+          style={{ minHeight: 32 }}
         >
           <View class={`size-1.5 shrink-0 rounded-full ${statusDotClass(props.call.status)}`} />
           <Icon name={props.call.icon} size="xs" tone={isError() ? "danger" : "muted"} />
-          <Text class={`text-[11.5px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-foreground"}`}>
+          <Text class={`text-[12px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-foreground"}`}>
             {props.call.label}
           </Text>
           <Text
-            class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-muted-foreground"
+            class="min-w-0 flex-1 font-mono text-[11.5px] leading-4 text-muted-foreground"
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
           >
             {props.call.summary}
           </Text>
           <If when={totals() !== undefined}>
             <View class="flex-row items-center gap-1.5">
-              <Text class="font-mono text-[11px] leading-4 text-success-foreground">+{totals()?.added ?? 0}</Text>
-              <Text class="font-mono text-[11px] leading-4 text-danger-foreground">-{totals()?.removed ?? 0}</Text>
+              <Text class="font-mono text-[11.5px] leading-4 text-foreground">+{totals()?.added ?? 0}</Text>
+              <Text class="font-mono text-[11.5px] leading-4 text-danger-foreground">-{totals()?.removed ?? 0}</Text>
             </View>
           </If>
           <If when={exitCode() !== undefined && exitCode() !== null && exitCode() !== 0}>
-            <Badge tone="danger" label={`exit ${exitCode()}`} />
+            <Badge tone="danger" label={`退出 ${exitCode()}`} />
           </If>
           <If when={duration() !== undefined}>
-            <Text class="font-mono text-[11px] leading-4 text-dim-foreground">{duration()}</Text>
+            <Text class="font-mono text-[11.5px] leading-4 text-dim-foreground">{duration()}</Text>
           </If>
           <If when={hasDetails()}>
             <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
@@ -366,25 +366,24 @@ export function ToolGroupRow(props: { item: ToolGroupTranscriptItem; embedded?: 
   const isSingle = () => props.item.calls.length === 1;
   const stats = () => groupSummary(props.item.calls);
   const groupOpen = signal(
-    props.item.calls.length <= 4 ||
     props.item.calls.some((call) => call.status === "pending" || call.status === "error"),
   );
   const dotClass = () => stats().errors > 0
     ? "bg-danger"
     : stats().pending > 0
-      ? "bg-primary animate-pulse motion-reduce:animate-none"
-      : "bg-success";
+      ? "bg-foreground animate-pulse motion-reduce:animate-none"
+      : "bg-muted-foreground";
 
   return (
     <View
       class={props.embedded
-        ? `overflow-hidden ${motionClasses.color} ${stats().pending > 0 ? "bg-primary-soft/20" : "bg-transparent"}`
-        : `overflow-hidden rounded-(--radius-lg) border bg-surface-soft/75 ${motionClasses.color} ${
+        ? `overflow-hidden ${motionClasses.color} bg-transparent`
+        : `overflow-hidden rounded-(--radius-lg) border bg-surface-soft ${motionClasses.color} ${
             stats().errors > 0
-              ? "border-danger/30"
+              ? "border-danger-border"
               : stats().pending > 0
-                ? "border-primary/35"
-                : "border-border-subtle/80"
+                ? "border-border-strong"
+                : "border-border-subtle"
           }`}
     >
       <If
@@ -405,31 +404,32 @@ export function ToolGroupRow(props: { item: ToolGroupTranscriptItem; embedded?: 
           <BaseButton
             selected={groupOpen()}
             onPress={() => groupOpen.update((value) => !value)}
-            accessibilityLabel={`Toggle ${props.item.calls.length} tool steps`}
-            class={`w-full flex-row items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+            accessibilityLabel={`展开或收起 ${props.item.calls.length} 个工具步骤`}
+            class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+            style={{ minHeight: 32 }}
           >
             <View class="min-w-0 flex-1 flex-row items-center gap-2">
               <View class={`size-1.5 shrink-0 rounded-full ${dotClass()}`} />
-              <Icon name="layers" size="xs" tone={stats().pending > 0 ? "accent" : "muted"} />
-              <Text class="text-[11.5px] font-medium leading-4 text-foreground">
-                {props.item.calls.length} steps
-                {stats().errors > 0 ? ` · ${stats().errors} failed` : ""}
+              <Icon name="layers" size="xs" tone="muted" />
+              <Text class="text-[12px] font-medium leading-4 text-foreground">
+                {props.item.calls.length} 个步骤
+                {stats().errors > 0 ? ` · ${stats().errors} 项失败` : ""}
               </Text>
               <If when={stats().fileCount > 0}>
-                <Text class="text-[11px] leading-4 text-muted-foreground">
-                  {stats().fileCount} {stats().fileCount === 1 ? "file" : "files"}
+                <Text class="text-[12px] leading-4 text-muted-foreground">
+                  {stats().fileCount} 个文件
                 </Text>
               </If>
             </View>
             <View class="flex-row items-center gap-2">
               <If when={stats().hasDiff}>
                 <View class="flex-row items-center gap-1.5">
-                  <Text class="font-mono text-[11px] leading-4 text-success-foreground">+{stats().added}</Text>
-                  <Text class="font-mono text-[11px] leading-4 text-danger-foreground">-{stats().removed}</Text>
+                  <Text class="font-mono text-[11.5px] leading-4 text-foreground">+{stats().added}</Text>
+                  <Text class="font-mono text-[11.5px] leading-4 text-danger-foreground">-{stats().removed}</Text>
                 </View>
               </If>
               <If when={stats().duration !== undefined}>
-                <Text class="font-mono text-[11px] leading-4 text-dim-foreground">{stats().duration}</Text>
+                <Text class="font-mono text-[11.5px] leading-4 text-dim-foreground">{stats().duration}</Text>
               </If>
               <Icon name={groupOpen() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
             </View>
@@ -451,27 +451,27 @@ export function LiveToolRow() {
       return `+${stats.linesAdded ?? 0} -${stats.linesRemoved ?? 0}`;
     }
     if (stats.argsChars !== undefined && stats.argsChars > 0) {
-      return `${stats.argsChars} chars`;
+      return `${stats.argsChars} 字符`;
     }
     return undefined;
   };
   const isPreparing = () => run().toolPreviewStats !== undefined;
   return (
     <View
-      class={`flex-row items-center gap-2 rounded-(--radius-lg) border border-primary/35 bg-primary-soft/30 px-2.5 py-1.5 ${motionClasses.color}`}
-      style={{ minHeight: 28 }}
+      class={`flex-row items-center gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-1.5 ${motionClasses.color}`}
+      style={{ minHeight: 32 }}
     >
-      <View class="size-1.5 shrink-0 rounded-full bg-primary animate-pulse motion-reduce:animate-none" />
-      <Icon name={descriptor().icon} size="xs" tone="accent" />
-      <Text class="text-[11.5px] font-medium leading-4 text-foreground">{descriptor().label}</Text>
+      <View class="size-1.5 shrink-0 rounded-full bg-foreground animate-pulse motion-reduce:animate-none" />
+      <Icon name={descriptor().icon} size="xs" tone="muted" />
+      <Text class="text-[12px] font-medium leading-4 text-foreground">{descriptor().label}</Text>
       <Text
-        class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-muted-foreground"
+        class="min-w-0 flex-1 font-mono text-[11.5px] leading-4 text-muted-foreground"
         style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
       >
-        {run().currentToolTarget ?? (isPreparing() ? "Preparing…" : "Running…")}
+        {run().currentToolTarget ?? (isPreparing() ? "准备中…" : "执行中…")}
       </Text>
       <If when={previewBadge() !== undefined}>
-        <Text class="font-mono text-[11px] leading-4 text-dim-foreground">{previewBadge()}</Text>
+        <Text class="font-mono text-[11.5px] leading-4 text-dim-foreground">{previewBadge()}</Text>
       </If>
     </View>
   );

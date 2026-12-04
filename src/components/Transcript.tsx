@@ -39,6 +39,7 @@ import {
   AssistantMessageRow,
   LiveWorkingRow,
   ReasoningDisclosure,
+  TurnDividerRow,
   UserMessageRow,
 } from "./transcript/MessageRows";
 import { ToolGroupRow } from "./transcript/ToolActivity";
@@ -169,8 +170,8 @@ function ActivityTraceBlock(props: { steps: readonly TraceStep[] }) {
     );
   return (
     <View
-      class={`overflow-hidden rounded-(--radius-lg) border-l-2 bg-surface-soft/70 pl-1 ${motionClasses.color} ${
-        hasLive() ? "border-primary" : "border-border-strong"
+      class={`overflow-hidden rounded-(--radius-lg) border bg-surface-soft ${motionClasses.color} ${
+        hasLive() ? "border-border-strong" : "border-border-subtle"
       }`}
     >
       <Each of={props.steps} key={(step) => step.id}>
@@ -191,6 +192,7 @@ function GroupedEntryRow(props: { entry: GroupedTranscriptEntry }) {
 
 function TranscriptItemRow(props: { item: TranscriptItem }) {
   if (props.item.kind === "user") return <UserMessageRow item={props.item} />;
+  if (props.item.kind === "turn_divider") return <TurnDividerRow item={props.item} />;
   if (props.item.kind === "reasoning") return <ReasoningDisclosure item={props.item} />;
   if (props.item.kind === "tool_group") return <ToolGroupRow item={props.item} />;
   if (props.item.kind === "bot_dispatch") return <BotDispatchCard item={props.item} />;
@@ -271,19 +273,19 @@ function SubAgentsStrip() {
       <View class="mx-auto w-full max-w-[780px] px-4 pt-2">
         <BaseButton
           onPress={() => openReview("agents")}
-          accessibilityLabel="Inspect sub-agents"
+          accessibilityLabel="查看子代理"
           class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
           <View class="flex-row items-center gap-2">
             <View
               class={`size-1.5 rounded-full ${
-                runningCount() > 0 ? "bg-primary animate-pulse motion-reduce:animate-none" : "bg-muted-foreground"
+                runningCount() > 0 ? "bg-foreground animate-pulse motion-reduce:animate-none" : "bg-muted-foreground"
               }`}
             />
-            <Icon name="bot" size="xs" tone={runningCount() > 0 ? "accent" : "muted"} />
+            <Icon name="bot" size="xs" tone={runningCount() > 0 ? "default" : "muted"} />
             <Text class="text-[12px] font-medium leading-4 text-foreground">
-              {agentCount()} {agentCount() === 1 ? "sub-agent" : "sub-agents"}
-              {runningCount() > 0 ? ` · ${runningCount()} active` : ""}
+              {agentCount()} 个子代理
+              {runningCount() > 0 ? ` · ${runningCount()} 个运行中` : ""}
             </Text>
           </View>
           <Icon name="chevron-right" size="xs" tone="muted" />
@@ -512,17 +514,16 @@ export function Transcript() {
         </If>
       </Scroll>
       <If when={!pinnedToBottom() && hasTranscriptContent()}>
-        <View class="absolute bottom-4 right-4">
-          <Button
-            variant="outline"
-            size="sm"
-            icon="arrow-down"
-            class="rounded-(--radius-lg) bg-surface-overlay px-3"
-            label={activeWorking() ? "查看最新输出" : "回到底部"}
-            style={{ boxShadow: elevatedShadow() }}
+        <View class="pointer-events-none absolute inset-x-0 bottom-3 items-center">
+          <BaseButton
             onPress={() => scrollToBottom(true)}
-            accessibilityLabel="滚动到最新消息"
-          />
+            accessibilityLabel={activeWorking() ? "查看最新输出" : "回到底部"}
+            tooltip={activeWorking() ? "查看最新输出" : "回到底部"}
+            class={`pointer-events-auto size-9 min-h-9 items-center justify-center rounded-full border border-border bg-surface-overlay hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
+            style={{ boxShadow: elevatedShadow() }}
+          >
+            <Icon name="arrow-down" size="sm" tone="default" />
+          </BaseButton>
         </View>
       </If>
     </View>

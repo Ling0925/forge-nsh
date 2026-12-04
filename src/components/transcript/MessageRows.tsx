@@ -1,14 +1,29 @@
 import { Clipboard, createMotion, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Collapsible, TextView } from "nsh/base";
-import { oneLine } from "../../format";
+import { formatTime, oneLine } from "../../format";
 import type { MessageCitation } from "../../protocol";
-import { activeRun, activeStatus, isBotSessionActive, showLiveWorking } from "../../store";
+import {
+  activeRun,
+  activeSessionId,
+  activeStatus,
+  activeWorking,
+  connectionState,
+  forkSession,
+  isBotSessionActive,
+  isBusy,
+  isPtyThread,
+  retryLastTurn,
+  sendDirectPrompt,
+  showLiveWorking,
+} from "../../store";
 import { focusRingClass, intentRevealClass, markdownClasses, motionClasses, textClasses } from "../../theme";
 import { showToast } from "../../toast";
 import {
   type AssistantTranscriptItem,
   formatCharCount,
+  formatDuration,
   type ReasoningTranscriptItem,
+  type TurnDividerTranscriptItem,
   type UserTranscriptItem,
 } from "../../transcript";
 import { Badge } from "../../ui/badge";
@@ -148,6 +163,7 @@ function citationLabel(citation: MessageCitation): string {
 }
 
 export function CopyButton(props: { text: string; accessibilityLabel?: string }) {
+  const isRegular = () => horizontalSizeClass() === "regular";
   const copied = signal(false);
   let timer: number | undefined;
   const copy = () => {
@@ -166,12 +182,13 @@ export function CopyButton(props: { text: string; accessibilityLabel?: string })
   return (
     <Button
       variant="ghost"
-      size="xs"
-      class="min-h-6 px-1.5 py-0.5"
+      size="icon"
+      class={isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"}
       onPress={copy}
-      accessibilityLabel={props.accessibilityLabel ?? "Copy text"}
+      tooltip={copied() ? "已复制" : (props.accessibilityLabel ?? "复制")}
+      accessibilityLabel={props.accessibilityLabel ?? "复制文本"}
     >
-      <Icon name={copied() ? "check" : "copy"} size="xs" tone={copied() ? "accent" : "muted"} />
+      <Icon name={copied() ? "check" : "copy"} size="xs" tone={copied() ? "default" : "muted"} />
     </Button>
   );
 }
@@ -182,7 +199,7 @@ export function UserMessageRow(props: { item: UserTranscriptItem }) {
   return (
     <View class="group items-end gap-1" style={enterMotion?.style}>
       <View
-        class={`${isRegular() ? "max-w-[82%]" : "max-w-[92%]"} gap-2 rounded-(--radius-xl) bg-surface-soft px-4 py-3 ${motionClasses.color}`}
+        class={`${isRegular() ? "max-w-[78%]" : "max-w-[88%]"} gap-2 rounded-(--radius-xl) bg-surface-raised px-4 py-2.5 ${motionClasses.color}`}
       >
         <View selectable>
           <Text class="text-[14px] leading-6 text-foreground selection:bg-selection">
@@ -193,7 +210,12 @@ export function UserMessageRow(props: { item: UserTranscriptItem }) {
           <Badge tone="neutral" label={`${props.item.attachments} 个附件`} />
         </If>
       </View>
-      <View class={`min-h-7 flex-row items-center justify-end ${isRegular() ? intentRevealClass : ""}`}>
+      <View class={`min-h-8 flex-row items-center justify-end gap-1.5 ${isRegular() ? intentRevealClass : ""}`}>
+        <If when={props.item.timestamp !== undefined}>
+          <Text class="font-mono text-[12px] leading-4 text-dim-foreground">
+            {formatTime(props.item.timestamp)}
+          </Text>
+        </If>
         <CopyButton text={props.item.text} accessibilityLabel="复制提问" />
       </View>
     </View>
@@ -209,40 +231,11 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
     () => props.item.text,
     () => props.item.live === true,
   );
+  const actionBtnClass = () => (isRegular() ? "size-8 min-h-8" : "size-9 min-h-9");
 
   return (
     <View class="group gap-2" style={enterMotion?.style}>
-      <View class="min-h-7 flex-row items-center justify-between gap-2">
-        <View class="min-w-0 flex-1 flex-row items-center gap-2">
-          <Icon
-            name={isBot() ? "bot" : "sparkles"}
-            size="sm"
-            tone={isLive() || isBot() ? "accent" : "muted"}
-          />
-          <Text class="shrink-0 text-[13px] font-semibold leading-5 text-foreground">
-            {isBot() ? "调度中心" : "Forge"}
-          </Text>
-          <If when={props.item.model !== undefined && props.item.model.length > 0}>
-            <Text class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-              {props.item.model}
-            </Text>
-          </If>
-          <If when={isLive()}>
-            <Badge dot tone="primary" label="生成中" />
-          </If>
-        </View>
-        <View class={`min-h-7 shrink-0 ${isRegular() ? intentRevealClass : ""}`}>
-          <If when={!isLive()}>
-            <CopyButton text={props.item.text} accessibilityLabel="复制回复" />
-          </If>
-        </View>
-      </View>
-
-      <View
-        class={`${isRegular() ? "ml-2.5 pl-3.5" : "ml-1.5 pl-3"} border-l-2 ${motionClasses.color} ${
-          isLive() ? "border-primary/50" : "border-transparent"
-        }`}
-      >
+      <View class="w-full">
         <TextView
           markdown={displayedText()}
           options={{ streaming: isLive() }}
@@ -277,7 +270,7 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
                   class={`flex-row items-center gap-1 rounded-(--radius) border border-border-subtle bg-surface-soft px-2 py-1 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
                 >
                   <Icon name="arrow-up-right" size="xs" tone="accent" />
-                  <Text class="text-[11px] leading-4 text-foreground" style={{ numberOfLines: 1 }}>
+                  <Text class="text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1 }}>
                     {citationLabel(citation())}
                   </Text>
                 </BaseButton>
@@ -286,7 +279,74 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
           </View>
         </If>
       </View>
+
+      <View class="min-h-8 flex-row items-center gap-2">
+        <If when={props.item.timestamp !== undefined}>
+          <Text class="font-mono text-[12px] leading-4 text-dim-foreground">
+            {formatTime(props.item.timestamp)}
+          </Text>
+        </If>
+        <If when={isLive()}>
+          <View class="flex-row items-center gap-1.5">
+            <ThinkingDots />
+            <Text class="text-[12px] leading-4 text-dim-foreground">生成中…</Text>
+          </View>
+        </If>
+        <If when={!isLive()}>
+          <View class={`flex-row items-center gap-0.5 ${isRegular() ? intentRevealClass : ""}`}>
+            <CopyButton text={props.item.text} accessibilityLabel="复制回复" />
+            <If when={!isBot() && activeSessionId() !== undefined}>
+              <Button
+                variant="ghost"
+                size="icon"
+                class={actionBtnClass()}
+                disabled={activeWorking() || isBusy("send") || connectionState() !== "online"}
+                onPress={() => {
+                  const prompt = props.item.retryPrompt?.trim();
+                  if (prompt) void sendDirectPrompt(prompt);
+                  else void retryLastTurn();
+                }}
+                accessibilityLabel="重试此轮回复"
+                tooltip="重试"
+              >
+                <Icon name="refresh" size="xs" tone="muted" />
+              </Button>
+            </If>
+            <If when={activeSessionId() !== undefined && !isPtyThread(activeSessionId())}>
+              <Button
+                variant="ghost"
+                size="icon"
+                class={actionBtnClass()}
+                disabled={isBusy("sessionOp") || connectionState() !== "online"}
+                onPress={() => {
+                  const id = activeSessionId();
+                  if (id) void forkSession(id);
+                }}
+                accessibilityLabel="从当前会话创建分支"
+                tooltip="分支会话"
+              >
+                <Icon name="git-branch" size="xs" tone="muted" />
+              </Button>
+            </If>
+          </View>
+        </If>
+      </View>
     </View>
+  );
+}
+
+export function TurnDividerRow(props: { item: TurnDividerTranscriptItem }) {
+  const label = () => formatDuration(props.item.durationMs);
+  return (
+    <If when={label() !== undefined}>
+      <View class="w-full flex-row items-center gap-3 py-1">
+        <View class="h-px flex-1 bg-border-subtle" />
+        <Text class="shrink-0 font-mono text-[12px] leading-4 text-dim-foreground">
+          {`耗时 ${label()}`}
+        </Text>
+        <View class="h-px flex-1 bg-border-subtle" />
+      </View>
+    </If>
   );
 }
 
@@ -301,10 +361,8 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
   return (
     <View
       class={props.embedded
-        ? `overflow-hidden ${motionClasses.color} ${isLive() ? "bg-primary-soft/25" : "bg-transparent"}`
-        : `overflow-hidden rounded-(--radius-lg) border ${motionClasses.color} ${
-            isLive() ? "border-primary/35 bg-primary-soft/30" : "border-border-subtle/75 bg-surface-soft/60"
-          }`}
+        ? `overflow-hidden ${motionClasses.color} bg-transparent`
+        : `overflow-hidden rounded-(--radius-lg) border border-border-subtle bg-surface-soft ${motionClasses.color}`}
       style={enterMotion?.style}
     >
       <Collapsible
@@ -323,19 +381,19 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
         <BaseButton
           selected={open()}
           onPress={() => open.update((value) => !value)}
-          accessibilityLabel={isLive() ? "Toggle live thinking" : "Toggle thought process"}
-          class={`w-full flex-row items-center justify-between gap-2 px-2.5 py-1 hover:bg-surface-hover/80 ${motionClasses.color} ${focusRingClass}`}
-          style={{ minHeight: 26 }}
+          accessibilityLabel={isLive() ? "展开或收起实时思考" : "展开或收起思考过程"}
+          class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+          style={{ minHeight: 32 }}
         >
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            <Icon name="brain" size="xs" tone={isLive() ? "accent" : "muted"} />
+            <Icon name="brain" size="xs" tone="muted" />
             <If when={isLive()}>
-              <View class="size-1.5 rounded-full bg-primary animate-pulse motion-reduce:animate-none" />
+              <View class="size-1.5 rounded-full bg-foreground animate-pulse motion-reduce:animate-none" />
             </If>
-            <Text class={`text-[11.5px] leading-4 ${isLive() ? "font-medium text-foreground" : "font-medium text-muted-foreground"}`}>
-              {isLive() ? "Thinking…" : "Thought process"}
+            <Text class={`text-[12px] leading-4 ${isLive() ? "font-medium text-foreground" : "font-medium text-muted-foreground"}`}>
+              {isLive() ? "正在思考…" : "思考过程"}
             </Text>
-            <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">{formatCharCount(props.item.charCount)}</Text>
+            <Text class="font-mono text-[12px] leading-4 text-dim-foreground">{formatCharCount(props.item.charCount)}</Text>
           </View>
           <Icon name={open() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
         </BaseButton>
@@ -361,17 +419,17 @@ function LiveWorkingContent() {
       <If
         when={run().currentTool !== undefined}
         else={(
-          <View class={`w-fit flex-row items-center gap-2 rounded-(--radius-lg) border px-3 py-1.5 ${motionClasses.color} ${
-            isApproval() ? "border-warning/40 bg-warning-soft" : "border-primary/25 bg-surface-soft"
+          <View class={`w-fit flex-row items-center gap-2 rounded-(--radius-lg) border px-3 py-1.5 bg-surface-soft ${motionClasses.color} ${
+            isApproval() ? "border-border-strong" : "border-border-subtle"
           }`}>
             <Icon
               name={isApproval() ? "shield" : "brain"}
               size="xs"
-              tone={isApproval() ? "warning" : "accent"}
+              tone={isApproval() ? "default" : "muted"}
             />
             <ThinkingDots tone={isApproval() ? "warning" : "primary"} />
-            <Text class="text-[11.5px] font-medium leading-4 text-foreground">
-              {run().activity ?? (isApproval() ? "Approval required" : "Thinking…")}
+            <Text class="text-[12px] font-medium leading-4 text-foreground">
+              {run().activity ?? (isApproval() ? "等待确认" : "正在思考…")}
             </Text>
           </View>
         )}

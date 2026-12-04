@@ -51,6 +51,7 @@ export interface UserTranscriptItem {
   id: string;
   kind: "user";
   text: string;
+  timestamp?: string;
   attachments?: number;
   optimistic?: boolean;
   animateEnter?: boolean;
@@ -60,12 +61,20 @@ export interface AssistantTranscriptItem {
   id: string;
   kind: "assistant";
   text: string;
+  timestamp?: string;
+  retryPrompt?: string;
   live?: boolean;
   settling?: boolean;
   animateEnter?: boolean;
   generationId?: string;
   model?: string;
   citations?: readonly MessageCitation[];
+}
+
+export interface TurnDividerTranscriptItem {
+  id: string;
+  kind: "turn_divider";
+  durationMs: number;
 }
 
 export interface ReasoningTranscriptItem {
@@ -110,6 +119,7 @@ export interface DispatcherNoticeTranscriptItem {
 export type TranscriptItem =
   | UserTranscriptItem
   | AssistantTranscriptItem
+  | TurnDividerTranscriptItem
   | ReasoningTranscriptItem
   | ToolGroupTranscriptItem
   | BotDispatchTranscriptItem
@@ -430,8 +440,9 @@ export function formatDuration(ms: number | undefined): string | undefined {
   if (ms < 1000) return `${Math.round(ms)}ms`;
   const totalSeconds = ms / 1000;
   if (totalSeconds < 60) return `${totalSeconds.toFixed(1).replace(/\.0$/, "")}s`;
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = Math.round(totalSeconds % 60);
+  const roundedSeconds = Math.round(totalSeconds);
+  const minutes = Math.floor(roundedSeconds / 60);
+  const seconds = roundedSeconds % 60;
   return `${minutes}m ${seconds}s`;
 }
 
@@ -516,6 +527,53 @@ function parseBotDispatchCard(
   };
 }
 
+function validTimestampString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return Number.isFinite(Date.parse(trimmed)) ? trimmed : undefined;
+}
+
+function parseTimestampMs(iso: string | undefined): number | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+interface TurnBoundaryMeta {
+  startTimestamp?: string;
+  finishTimestamp?: string;
+}
+
+interface ActiveTurnState {
+  startAbsIndex: number;
+  startIso?: string;
+  startMs?: number;
+  finishIso?: string;
+  finishMs?: number;
+  userPrompt?: string;
+  toolDurationMs: number;
+  lastActivityIso?: string;
+  lastActivityMs?: number;
+  hasOutput: boolean;
+}
+
+function computeTurnDurationMs(turn: ActiveTurnState, nextTurnStartMs?: number): number | undefined {
+  if (turn.startMs !== undefined && turn.finishMs !== undefined && turn.finishMs > turn.startMs) {
+    return turn.finishMs - turn.startMs;
+  }
+  if (turn.startMs !== undefined && turn.lastActivityMs !== undefined && turn.lastActivityMs > turn.startMs) {
+    return turn.lastActivityMs - turn.startMs;
+  }
+  if (turn.toolDurationMs > 0) {
+    return turn.toolDurationMs;
+  }
+  if (turn.startMs !== undefined && nextTurnStartMs !== undefined && nextTurnStartMs > turn.startMs) {
+    return nextTurnStartMs - turn.startMs;
+  }
+  return undefined;
+}
+
 export function buildTranscriptItems(
   snapshot: SessionSnapshot,
   extraNotices: readonly { timestamp: string; notice: DispatcherNoticePayload }[] = [],
@@ -527,7 +585,11 @@ export function buildTranscriptItems(
     }
   }
 
+  const messageOffset = snapshot.transcript?.messageOffset ?? 0;
   const eventMeta = new Map<string, ToolEventMeta>();
+  const generationTimestamps = new Map<string, string>();
+  const stepTimestampsByLocalIndex = new Map<number, string>();
+  const runStarts: Array<{ eventIndex: number; timestamp: string; messageIndex?: number }> = [];
   const rawNotices: Array<{ timestamp: string; notice: DispatcherNoticePayload }> = [];
   const seenNoticeIds = new Set<string>();
   const resolvedApprovals = new Map<string, boolean>();
@@ -543,8 +605,29 @@ export function buildTranscriptItems(
     rawNotices.push({ timestamp, notice });
   };
 
-  for (const event of snapshot.events) {
-    if (event.type === "tool_started" && event.call?.id) {
+  for (const [eventIndex, event] of snapshot.events.entries()) {
+    if (event.type === "run_started") {
+      const ts = validTimestampString(event.timestamp);
+      if (ts) {
+        runStarts.push({ eventIndex, timestamp: ts, messageIndex: event.messageIndex });
+      }
+    } else if (event.type === "generation_started" && event.generationId) {
+      const ts = validTimestampString(event.timestamp);
+      if (ts && !generationTimestamps.has(event.generationId)) {
+        generationTimestamps.set(event.generationId, ts);
+      }
+    } else if (event.type === "generation_finished" && event.generationId) {
+      const ts = validTimestampString(event.timestamp);
+      if (ts) {
+        generationTimestamps.set(event.generationId, ts);
+      }
+    } else if (event.type === "step_finished" && typeof event.messageIndex === "number") {
+      const ts = validTimestampString(event.timestamp);
+      const localIdx = event.messageIndex - messageOffset - 1;
+      if (ts && localIdx >= 0) {
+        stepTimestampsByLocalIndex.set(localIdx, ts);
+      }
+    } else if (event.type === "tool_started" && event.call?.id) {
       const ts = Date.parse(event.timestamp);
       const prev = eventMeta.get(event.call.id) ?? {};
       eventMeta.set(event.call.id, {
@@ -568,7 +651,54 @@ export function buildTranscriptItems(
     ingestNotice(extra.timestamp, extra.notice);
   }
 
-  const messageOffset = snapshot.transcript?.messageOffset ?? 0;
+  // Pair each `run_started` / `run_finished` turn slice with its local user message index.
+  const turnBoundaryByLocalUserIndex = new Map<number, TurnBoundaryMeta>();
+  const firstExplicitAnchor =
+    (runStarts.find((start) => start.messageIndex !== undefined)?.messageIndex ?? messageOffset + snapshot.messages.length) -
+    messageOffset;
+  const legacyUserIndices: number[] = [];
+  for (const [index, message] of snapshot.messages.entries()) {
+    if (message.role === "user" && index < firstExplicitAnchor) {
+      const origin = (message as { origin?: string }).origin;
+      if (origin !== "agent_reconciliation") {
+        legacyUserIndices.push(index);
+      }
+    }
+  }
+  const legacyStarts = runStarts.filter((start) => start.messageIndex === undefined);
+  const attachTurnBoundary = (localUserIdx: number, startIdxInStarts: number) => {
+    const start = runStarts[startIdxInStarts];
+    if (!start || localUserIdx < 0 || localUserIdx >= snapshot.messages.length) return;
+    const nextStartEventIndex = runStarts[startIdxInStarts + 1]?.eventIndex ?? snapshot.events.length;
+    let finishTs: string | undefined;
+    for (let i = start.eventIndex + 1; i < nextStartEventIndex; i += 1) {
+      const ev = snapshot.events[i];
+      if (ev?.type === "run_finished") {
+        finishTs = validTimestampString(ev.timestamp);
+      }
+    }
+    turnBoundaryByLocalUserIndex.set(localUserIdx, {
+      startTimestamp: start.timestamp,
+      ...(finishTs ? { finishTimestamp: finishTs } : {}),
+    });
+  };
+  if (legacyUserIndices.length === legacyStarts.length) {
+    let legacyOrdinal = 0;
+    for (let i = 0; i < runStarts.length; i += 1) {
+      if (runStarts[i]!.messageIndex === undefined) {
+        const localUserIdx = legacyUserIndices[legacyOrdinal];
+        if (localUserIdx !== undefined) attachTurnBoundary(localUserIdx, i);
+        legacyOrdinal += 1;
+      }
+    }
+  }
+  for (let i = 0; i < runStarts.length; i += 1) {
+    const start = runStarts[i]!;
+    if (start.messageIndex !== undefined) {
+      attachTurnBoundary(start.messageIndex - messageOffset, i);
+    }
+  }
+
   const noticesByIndex = new Map<number, DispatcherNoticeTranscriptItem[]>();
   for (const entry of rawNotices) {
     if (entry.notice.messageIndex !== undefined && entry.notice.messageIndex < messageOffset) {
@@ -592,9 +722,29 @@ export function buildTranscriptItems(
 
   const pairedToolIndices = new Set<number>();
   const items: TranscriptItem[] = [];
+  let activeTurn: ActiveTurnState | undefined;
   const flushNoticesAt = (messageIndex: number) => {
     const list = noticesByIndex.get(messageIndex);
     if (list?.length) items.push(...list);
+  };
+  const recordTurnActivity = (iso: string | undefined, ms?: number) => {
+    if (!activeTurn) return;
+    const resolvedMs = ms ?? parseTimestampMs(iso);
+    if (resolvedMs !== undefined && (activeTurn.lastActivityMs === undefined || resolvedMs >= activeTurn.lastActivityMs)) {
+      activeTurn.lastActivityMs = resolvedMs;
+      activeTurn.lastActivityIso = iso ?? new Date(resolvedMs).toISOString();
+    }
+  };
+  const flushTurnDivider = (nextTurnStartMs?: number) => {
+    if (!activeTurn || !activeTurn.hasOutput) return;
+    const durationMs = computeTurnDurationMs(activeTurn, nextTurnStartMs);
+    if (durationMs !== undefined && durationMs > 0) {
+      items.push({
+        id: `${snapshot.id}:turn-divider-${activeTurn.startAbsIndex}`,
+        kind: "turn_divider",
+        durationMs,
+      });
+    }
   };
 
   for (const [index, message] of snapshot.messages.entries()) {
@@ -603,10 +753,29 @@ export function buildTranscriptItems(
     if (message.role === "system") continue;
 
     if (message.role === "user") {
+      const msgTs = validTimestampString((message as { timestamp?: unknown }).timestamp);
+      const boundary = turnBoundaryByLocalUserIndex.get(index);
+      const userTimestamp = msgTs ?? boundary?.startTimestamp;
+      const userMs = parseTimestampMs(userTimestamp);
+
+      flushTurnDivider(userMs);
+
+      activeTurn = {
+        startAbsIndex: absIndex,
+        startIso: userTimestamp,
+        startMs: userMs,
+        finishIso: boundary?.finishTimestamp,
+        finishMs: parseTimestampMs(boundary?.finishTimestamp),
+        userPrompt: message.content.trim() || undefined,
+        toolDurationMs: 0,
+        hasOutput: false,
+      };
+
       items.push({
         id: `${snapshot.id}:user-${absIndex}`,
         kind: "user",
         text: message.content,
+        ...(userTimestamp ? { timestamp: userTimestamp } : {}),
         ...(message.images?.length ? { attachments: message.images.length } : {}),
       });
       continue;
@@ -616,7 +785,16 @@ export function buildTranscriptItems(
       const reasoning = message.reasoning?.trim();
       const content = message.content?.trim();
       const genId = message.generationId;
+      const msgTs = validTimestampString((message as { timestamp?: unknown }).timestamp);
+      const genTs = genId ? generationTimestamps.get(genId) : undefined;
+      const stepTs = stepTimestampsByLocalIndex.get(index);
+      const explicitAssistantTs = msgTs ?? genTs ?? stepTs;
+      if (explicitAssistantTs) {
+        recordTurnActivity(explicitAssistantTs);
+      }
+
       if (reasoning) {
+        if (activeTurn) activeTurn.hasOutput = true;
         items.push({
           id: genId ? `${snapshot.id}:reasoning-gen:${genId}` : `${snapshot.id}:reasoning-${absIndex}`,
           kind: "reasoning",
@@ -626,16 +804,22 @@ export function buildTranscriptItems(
         });
       }
       if (content) {
+        if (activeTurn) activeTurn.hasOutput = true;
+        const assistantTimestamp =
+          explicitAssistantTs ?? activeTurn?.finishIso ?? activeTurn?.lastActivityIso ?? activeTurn?.startIso;
         items.push({
           id: genId ? `${snapshot.id}:assistant-gen:${genId}` : `${snapshot.id}:assistant-${absIndex}`,
           kind: "assistant",
           text: message.content ?? content,
+          ...(assistantTimestamp ? { timestamp: assistantTimestamp } : {}),
+          ...(activeTurn?.userPrompt ? { retryPrompt: activeTurn.userPrompt } : {}),
           model: snapshot.model,
           ...(genId ? { generationId: genId } : {}),
           ...(message.citations?.length ? { citations: message.citations } : {}),
         });
       }
       if (message.tool_calls?.length) {
+        if (activeTurn) activeTurn.hasOutput = true;
         const dispatchCards: BotDispatchTranscriptItem[] = [];
         const calls: ToolExecutionItem[] = message.tool_calls.map((call) => {
           const resultMessage = toolMessages.get(call.id);
@@ -653,6 +837,12 @@ export function buildTranscriptItems(
             meta?.startedAt !== undefined && meta?.finishedAt !== undefined && meta.finishedAt >= meta.startedAt
               ? meta.finishedAt - meta.startedAt
               : commandResult?.durationMs;
+          if (activeTurn && durationMs !== undefined && Number.isFinite(durationMs) && durationMs > 0) {
+            activeTurn.toolDurationMs += durationMs;
+          }
+          if (meta?.finishedAt !== undefined) {
+            recordTurnActivity(undefined, meta.finishedAt);
+          }
           const status: ToolExecutionItem["status"] = meta?.isError
             ? "error"
             : resultMessage !== undefined || meta?.finishedAt !== undefined
@@ -702,6 +892,7 @@ export function buildTranscriptItems(
     }
 
     if (pairedToolIndices.has(index)) continue;
+    if (activeTurn) activeTurn.hasOutput = true;
     const orphanDescriptor = describeTool("tool");
     const orphanItem: ToolExecutionItem = {
       id: message.tool_call_id,
@@ -729,5 +920,12 @@ export function buildTranscriptItems(
   }
 
   flushNoticesAt(snapshot.messages.length);
+  if (
+    activeTurn &&
+    activeTurn.hasOutput &&
+    (activeTurn.finishIso !== undefined || (snapshot.status !== "running" && snapshot.status !== "awaiting_approval"))
+  ) {
+    flushTurnDivider();
+  }
   return items;
 }
