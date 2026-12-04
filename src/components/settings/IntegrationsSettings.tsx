@@ -72,7 +72,7 @@ export function IntegrationsSettings() {
         </Text>
       </If>
       <If when={integrationsNotice() !== undefined}>
-        <Text class="text-[12px] leading-4 text-primary">
+        <Text class="text-[12px] leading-4 text-accent-text">
           {integrationsNotice()}
         </Text>
       </If>

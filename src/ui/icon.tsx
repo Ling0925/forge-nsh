@@ -107,7 +107,7 @@ function toneColor(tone: IconTone): string {
     case "muted":
       return token("muted-foreground");
     case "accent":
-      return token("primary");
+      return token("accent-text");
     case "inverse":
       return token("primary-foreground");
     case "background":
@@ -117,7 +117,7 @@ function toneColor(tone: IconTone): string {
     case "success":
       return token("foreground");
     case "warning":
-      return token("primary");
+      return token("accent-text");
     case "disabled":
       return token("control-disabled-foreground");
     default:

@@ -348,11 +348,11 @@ export function CenterHeader() {
                     class={`shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                   >
                     <Icon name="layers" size="xs" tone="accent" />
-                    <Text class="text-[13px] font-semibold leading-5 text-primary">
+                    <Text class="text-[13px] font-semibold leading-5 text-accent-text">
                       {activeProject()!.name}
                     </Text>
                     <If when={activeProject()!.additionalFolders.length > 0}>
-                      <Text class="font-mono text-[11px] leading-4 text-primary">
+                      <Text class="font-mono text-[11px] leading-4 text-accent-text">
                         +{activeProject()!.additionalFolders.length}
                       </Text>
                     </If>
@@ -364,7 +364,7 @@ export function CenterHeader() {
           >
             <View class="shrink-0 flex-row items-center gap-1.5 rounded-(--radius) bg-primary-soft px-2.5 py-1">
               <Icon name="bot" size="xs" tone="accent" />
-              <Text class="text-[12px] font-semibold leading-4 text-primary">
+              <Text class="text-[12px] font-semibold leading-4 text-accent-text">
                 {botCounts().total > 0 ? `调度中心 · ${botCounts().total}` : "调度中心"}
               </Text>
             </View>

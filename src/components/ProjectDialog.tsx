@@ -415,7 +415,7 @@ export function ProjectDialog() {
                           active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                         }`}
                       >
-                        <Text class={`text-[11px] leading-4 ${active() ? "font-semibold text-primary" : "text-muted-foreground"}`}>
+                        <Text class={`text-[11px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-muted-foreground"}`}>
                           {workspaceDisplayName(ws())}
                         </Text>
                       </BaseButton>

@@ -70,7 +70,7 @@ type FactTone = "default" | "muted" | "accent" | "danger";
 const factToneClasses: Record<FactTone, string> = {
   default: "text-foreground",
   muted: "text-muted-foreground",
-  accent: "text-primary",
+  accent: "text-accent-text",
   danger: "text-danger-foreground",
 };
 
@@ -254,7 +254,7 @@ function InfoTab() {
         <Section title="Project">
           <If when={activeProject() !== undefined}>
             <View class="flex-row items-center justify-between gap-2 pb-0.5">
-              <Text class="min-w-0 flex-1 text-[12px] font-semibold leading-4 text-primary" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+              <Text class="min-w-0 flex-1 text-[12px] font-semibold leading-4 text-accent-text" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                 {activeProject()!.name}
               </Text>
               <Button

@@ -218,7 +218,7 @@ export function NewThreadDialog() {
                       }`}
                     >
                       <Icon name={preset().isAgent ? "sparkles" : "terminal"} size="xs" tone={active() ? "accent" : "muted"} />
-                      <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-primary" : "text-foreground"}`}>
+                      <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-foreground"}`}>
                         {preset().label}
                       </Text>
                     </BaseButton>
@@ -251,7 +251,7 @@ export function NewThreadDialog() {
                           targetMachine() === m().id ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                         }`}
                       >
-                        <Text class={`font-mono text-[11px] leading-4 ${targetMachine() === m().id ? "font-semibold text-primary" : "text-foreground"}`}>
+                        <Text class={`font-mono text-[11px] leading-4 ${targetMachine() === m().id ? "font-semibold text-accent-text" : "text-foreground"}`}>
                           {m().id}
                         </Text>
                       </BaseButton>
@@ -317,11 +317,11 @@ export function NewThreadDialog() {
                       active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                     }`}
                   >
-                    <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-primary" : "text-foreground"}`}>
+                    <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-foreground"}`}>
                       {proj().name}
                     </Text>
                     <If when={proj().additionalFolders.length > 0}>
-                      <Text class={`font-mono text-[10.5px] leading-4 ${active() ? "text-primary" : "text-muted-foreground"}`}>
+                      <Text class={`font-mono text-[10.5px] leading-4 ${active() ? "text-accent-text" : "text-muted-foreground"}`}>
                         +{proj().additionalFolders.length}
                       </Text>
                     </If>
@@ -402,7 +402,7 @@ export function NewThreadDialog() {
                         active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                       }`}
                     >
-                      <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-primary" : "text-foreground"}`}>
+                      <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-foreground"}`}>
                         {workspaceDisplayName(ws())}
                       </Text>
                     </BaseButton>
@@ -477,7 +477,7 @@ export function NewThreadDialog() {
                       <If when={checked()}>
                         <Icon name="check" size="xs" tone="accent" />
                       </If>
-                      <Text class={`font-mono text-[11px] leading-4 ${checked() ? "font-semibold text-primary" : "text-foreground"}`}>
+                      <Text class={`font-mono text-[11px] leading-4 ${checked() ? "font-semibold text-accent-text" : "text-foreground"}`}>
                         {model()}
                       </Text>
                     </BaseButton>

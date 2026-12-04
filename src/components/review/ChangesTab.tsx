@@ -399,7 +399,7 @@ export function ChangesTab() {
                     selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                   }`}
                 >
-                  <Text class="shrink-0 font-mono text-[10.5px] leading-4 text-primary">
+                  <Text class="shrink-0 font-mono text-[10.5px] leading-4 text-accent-text">
                     {commit().shortHash}
                   </Text>
                   <Text

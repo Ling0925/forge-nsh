@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -160,6 +160,62 @@ describe("nsh.json monochrome palette & WCAG AA contrast", () => {
 
     const composerSrc = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
     assert.match(composerSrc, /variant="monochrome"[\s\S]{0,120}label=\{submitLabel\(\)\}/);
+  });
+
+  it("uses AA-safe accent-text (>= 4.5:1) on primary-soft in both themes with zero bare text-primary in src/", async () => {
+    const raw = await readFile(join(REPO_ROOT, "nsh.json"), "utf8");
+    const config = JSON.parse(raw);
+    const { light, dark } = config.theme.cssVars;
+
+    assert.equal(dark.primary, "#2563eb");
+    assert.equal(dark["primary-hover"], "#1d4ed8");
+    assert.equal(dark["accent-text"], "#60a5fa");
+    assert.equal(dark["dim-foreground"], "#91919a");
+    assert.equal(light.primary, "#2563eb");
+    assert.equal(light["primary-hover"], "#1d4ed8");
+    assert.equal(light["accent-text"], "#1d4ed8");
+    assert.equal(light["dim-foreground"], "#63636a");
+
+    for (const [mode, palette] of [["dark", dark], ["light", light]]) {
+      const ratio = contrastRatio(palette["accent-text"], palette["primary-soft"]);
+      assert.ok(
+        ratio >= 4.5,
+        `${mode}.accent-text (${palette["accent-text"]}) on ${mode}.primary-soft (${palette["primary-soft"]}) contrast ${ratio.toFixed(2)}:1 is below WCAG AA 4.5:1`,
+      );
+    }
+
+    async function collectSourceFiles(dir) {
+      const entries = await readdir(dir, { withFileTypes: true });
+      const files = [];
+      for (const entry of entries) {
+        const fullPath = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...await collectSourceFiles(fullPath));
+        } else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) {
+          files.push(fullPath);
+        }
+      }
+      return files;
+    }
+
+    const srcFiles = await collectSourceFiles(join(REPO_ROOT, "src"));
+    const offenders = [];
+    for (const file of srcFiles) {
+      const content = await readFile(file, "utf8");
+      if (/\btext-primary(?!-foreground)\b/.test(content)) {
+        offenders.push(file.slice(REPO_ROOT.length + 1));
+      }
+    }
+    assert.deepEqual(offenders, [], `Found bare text-primary classes in: ${offenders.join(", ")}`);
+
+    const newThreadSrc = await readFile(join(REPO_ROOT, "src/components/NewThreadDialog.tsx"), "utf8");
+    assert.match(newThreadSrc, /bg-primary-soft[\s\S]{0,400}text-accent-text/);
+
+    const centerHeaderSrc = await readFile(join(REPO_ROOT, "src/components/CenterHeader.tsx"), "utf8");
+    assert.match(centerHeaderSrc, /bg-primary-soft[\s\S]{0,200}text-accent-text/);
+
+    const iconSrc = await readFile(join(REPO_ROOT, "src/ui/icon.tsx"), "utf8");
+    assert.match(iconSrc, /case "accent":\s*return token\("accent-text"\)/);
   });
 });
 

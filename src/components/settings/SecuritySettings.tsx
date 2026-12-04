@@ -106,7 +106,7 @@ export function SecuritySettings() {
         </Text>
       </If>
       <If when={notice() !== undefined}>
-        <Text class="text-[12px] leading-4 text-primary">
+        <Text class="text-[12px] leading-4 text-accent-text">
           {notice()}
         </Text>
       </If>
