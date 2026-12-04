@@ -35,6 +35,7 @@ export function createControlPlaneHandler({
   authManager,
   runtimeMeta,
   securityHeaders,
+  getFleetCursor = () => 0,
 }) {
   function sendJson(response, status, payload, extraHeaders = {}) {
     const body = JSON.stringify(payload);
@@ -113,10 +114,16 @@ export function createControlPlaneHandler({
       if (isFleet) {
         if (pathname === "/api/fleet/meta" && request.method === "GET") {
           sendJson(response, 200, {
-            threads: fleetStore.getAll(),
+            ...fleetStore.getState(),
             panes: ptyManager.listPanes(),
             presets: ptyManager.getPresets(),
+            cursor: getFleetCursor(),
           });
+          return true;
+        }
+        if (pathname === "/api/fleet/state/patch" && request.method === "POST") {
+          const state = await fleetStore.patchState(await readJsonBody(request));
+          sendJson(response, 200, { ok: true, ...state });
           return true;
         }
         if (pathname === "/api/fleet/runtime" && request.method === "GET") {
@@ -321,6 +328,7 @@ export function createControlPlaneHandler({
       const status = typeof error?.statusCode === "number" ? error.statusCode : 400;
       sendJson(response, status, {
         error: error instanceof Error ? error.message : String(error),
+        ...(status === 409 && error.conflict ? { conflict: error.conflict } : {}),
       }, status === 429 && error.retryAfter ? { "Retry-After": String(error.retryAfter) } : {});
       return true;
     }

@@ -16,6 +16,7 @@ import { createConnection } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { paneWaitTimeoutMs } from "../server/control-socket.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const defaultSocket = process.env.FORGE_NSH_CONTROL_SOCKET || join(root, ".forge-nsh", "control.sock");
@@ -30,17 +31,21 @@ function callControl(method, params = {}, socketPath = defaultSocket) {
     const finish = (err, val) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       conn.destroy();
       if (err) rejectPromise(err);
       else resolvePromise(val);
     };
+    const timeoutMs = method === "panes.wait" ? paneWaitTimeoutMs(params.timeoutMs) + 10000 : 30000;
+    const timer = setTimeout(() => finish(new Error(`Control RPC ${method} timed out after ${timeoutMs}ms`)), timeoutMs);
 
+    conn.setEncoding("utf8");
     conn.on("error", (err) => finish(new Error(`Cannot connect to Forge NSH control socket (${socketPath}): ${err.message}`)));
     conn.on("connect", () => {
       conn.write(`${JSON.stringify({ id, method, params })}\n`);
     });
     conn.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
+      buf += chunk;
       const idx = buf.indexOf("\n");
       if (idx < 0) return;
       const line = buf.slice(0, idx);
@@ -52,7 +57,7 @@ function callControl(method, params = {}, socketPath = defaultSocket) {
         finish(new Error("Malformed control response"));
       }
     });
-    conn.on("end", () => finish(new Error("Control socket closed unexpectedly")));
+    conn.on("close", () => finish(new Error("Control socket closed unexpectedly")));
   });
 }
 
@@ -151,11 +156,27 @@ const MCP_TOOLS = [
   },
 ];
 
-async function runMcpServer() {
+const CONTROL_METHODS = new Map(Object.entries({
+  forge_pane_list: "panes.list",
+  forge_pane_spawn: "panes.spawn",
+  forge_pane_send: "panes.send",
+  forge_pane_read: "panes.read",
+  forge_pane_wait: "panes.wait",
+  forge_pane_restart: "panes.restart",
+  forge_pane_kill: "panes.kill",
+  forge_git_status: "git.status",
+  herdr_list: "herdr.list",
+  herdr_machines: "herdr.machines",
+}));
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+async function runMcpServer(socketPath) {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const send = (obj) => {
     process.stdout.write(`${JSON.stringify(obj)}\n`);
   };
+  const fail = (id, code, message) => send({ jsonrpc: "2.0", id, error: { code, message } });
 
   for await (const line of rl) {
     if (!line.trim()) continue;
@@ -163,70 +184,55 @@ async function runMcpServer() {
     try {
       req = JSON.parse(line);
     } catch {
+      fail(null, -32700, "Parse error");
       continue;
     }
-    const id = req.id;
-    const method = req.method;
-    if (method === "notifications/initialized" || id === undefined) continue;
-
-    try {
-      if (method === "initialize") {
-        send({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            protocolVersion: req.params?.protocolVersion || "2025-06-18",
-            capabilities: { tools: {} },
-            serverInfo: { name: "forge-nsh-orchestrator", version: "0.1.0" },
-          },
+    if (!isObject(req) || req.jsonrpc !== "2.0" || typeof req.method !== "string" ||
+        (Object.hasOwn(req, "id") && req.id !== null && typeof req.id !== "string" && !Number.isFinite(req.id))) {
+      fail(null, -32600, "Invalid Request");
+      continue;
+    }
+    const { id, method, params } = req;
+    if (id === undefined) continue;
+    if (params !== undefined && !isObject(params) && !Array.isArray(params)) {
+      fail(id, -32602, "Invalid params");
+      continue;
+    }
+    const succeed = (result) => send({ jsonrpc: "2.0", id, result });
+    switch (method) {
+      case "initialize":
+        succeed({
+          protocolVersion: params?.protocolVersion || "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "forge-nsh-orchestrator", version: "0.1.0" },
         });
-        continue;
+        break;
+      case "ping":
+        succeed({});
+        break;
+      case "tools/list":
+        succeed({ tools: MCP_TOOLS });
+        break;
+      case "tools/call": {
+        const ctlMethod = CONTROL_METHODS.get(params?.name);
+        const args = params?.arguments === undefined ? {} : params.arguments;
+        if (!isObject(params) || !ctlMethod || !isObject(args)) {
+          fail(id, -32602, "Invalid tool name or arguments");
+          break;
+        }
+        try {
+          const data = await callControl(ctlMethod, args, socketPath);
+          succeed({ content: [{ type: "text", text: JSON.stringify(data, null, 2) }] });
+        } catch (error) {
+          succeed({
+            isError: true,
+            content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+          });
+        }
+        break;
       }
-      if (method === "ping") {
-        send({ jsonrpc: "2.0", id, result: {} });
-        continue;
-      }
-      if (method === "tools/list") {
-        send({ jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } });
-        continue;
-      }
-      if (method === "tools/call") {
-        const name = req.params?.name;
-        const args = req.params?.arguments ?? {};
-        const methodMap = {
-          forge_pane_list: "panes.list",
-          forge_pane_spawn: "panes.spawn",
-          forge_pane_send: "panes.send",
-          forge_pane_read: "panes.read",
-          forge_pane_wait: "panes.wait",
-          forge_pane_restart: "panes.restart",
-          forge_pane_kill: "panes.kill",
-          forge_git_status: "git.status",
-          herdr_list: "herdr.list",
-          herdr_machines: "herdr.machines",
-        };
-        const ctlMethod = methodMap[name];
-        if (!ctlMethod) throw new Error(`Unknown tool: ${name}`);
-        const data = await callControl(ctlMethod, args);
-        send({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
-          },
-        });
-        continue;
-      }
-      send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
-    } catch (error) {
-      send({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          isError: true,
-          content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
-        },
-      });
+      default:
+        fail(id, -32601, `Method not found: ${method}`);
     }
   }
 }
@@ -238,13 +244,28 @@ function flagValue(args, name) {
 
 async function main() {
   const args = process.argv.slice(2);
+  let socketPath = defaultSocket;
+  for (let i = 0; i < args.length;) {
+    if (args[i] === "--") {
+      args.splice(i, 1);
+      break;
+    }
+    if (args[i] === "--socket") {
+      const path = args[i + 1];
+      if (!path || path === "--") throw new Error("--socket requires a path");
+      socketPath = path;
+      args.splice(i, 2);
+    } else {
+      i += 1;
+    }
+  }
   const cmd = args[0];
   const sub = args[1];
-  const socketPath = flagValue(args, "--socket") ?? defaultSocket;
 
   if (!cmd || cmd === "--help" || cmd === "-h") {
     console.log([
       "forge-nsh ctl — Agent-to-Agent Orchestration CLI & MCP Server",
+      "Global option: --socket PATH",
       "",
       "Commands:",
       "  pane ls [--json]",
@@ -262,7 +283,7 @@ async function main() {
   }
 
   if (cmd === "mcp") {
-    await runMcpServer();
+    await runMcpServer(socketPath);
     return;
   }
 

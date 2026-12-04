@@ -425,63 +425,84 @@ function pipeLogs(child, prefix, log) {
   }
 }
 
-async function ensureBuiltinOrchestratorMcp(core, runtimeMeta, log) {
-  try {
-    const connectRes = await fetch(`${core.origin}/api/connect`, {
-      method: "POST",
-      headers: {
-        Origin: core.origin,
-        "Content-Type": "application/json",
-      },
-      body: "{}",
+function createCoreRpc(core) {
+  let connecting;
+  const headers = { Origin: core.origin, "Content-Type": "application/json" };
+  const connect = async () => {
+    const response = await fetch(`${core.origin}/api/connect`, {
+      method: "POST", headers, body: "{}", signal: AbortSignal.timeout(5000),
     });
-    if (!connectRes.ok) return;
-    const { clientId } = await connectRes.json();
-    if (!clientId) return;
-    const rpc = async (method, payload = {}) => {
-      const res = await fetch(`${core.origin}/api/rpc`, {
-        method: "POST",
-        headers: {
-          Origin: core.origin,
-          "Content-Type": "application/json",
-          "X-Forge-Client": clientId,
-        },
-        body: JSON.stringify({
-          id: randomUUID(),
-          method,
-          ...payload,
-        }),
+    if (!response.ok) throw new Error(`Core connect HTTP ${response.status}`);
+    const { clientId } = await response.json();
+    if (!clientId) throw new Error("Core connect did not return a client ID");
+    return clientId;
+  };
+  return async function rpc(method, payload = {}) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const pending = connecting ??= connect().catch((error) => {
+        connecting = undefined;
+        throw error;
       });
-      if (!res.ok) {
-        log(`Built-in MCP RPC ${method} HTTP ${res.status}`);
-        return undefined;
+      const clientId = await pending;
+      const response = await fetch(`${core.origin}/api/rpc`, {
+        method: "POST",
+        headers: { ...headers, "X-Forge-Client": clientId },
+        body: JSON.stringify({ id: randomUUID(), method, ...payload }),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (response.status === 410 && attempt === 0) {
+        if (connecting === pending) connecting = undefined;
+        await response.body?.cancel();
+        continue;
       }
-      const body = await res.json();
-      if (!body?.ok) {
-        log(`Built-in MCP RPC ${method} error: ${body?.error?.message ?? "unknown"}`);
-        return undefined;
-      }
+      if (!response.ok) throw new Error(`Core RPC ${method} HTTP ${response.status}`);
+      const body = await response.json();
+      if (!body?.ok) throw new Error(`Core RPC ${method}: ${body?.error?.message ?? "unknown error"}`);
       return body.result;
-    };
+    }
+  };
+}
+
+async function ensureBuiltinOrchestratorMcp(rpc, runtimeMeta, forgeHome, log) {
+  try {
+    const id = "forge-orchestrator";
+    const args = [runtimeMeta.ctlScriptPath, "mcp"];
+    const socketPath = runtimeMeta.controlSocketPath;
     const existing = await rpc("listMcpServers");
-    if (!Array.isArray(existing)) return;
-    const current = existing.find((item) => item?.id === "forge-orchestrator");
-    if (current) return;
+    const current = existing.find((item) => item.id === id);
+    if (current) {
+      const matchingArgs = current.command === runtimeMeta.nodePath &&
+        current.args.length === args.length && current.args.every((arg, i) => arg === args[i]);
+      if (matchingArgs) {
+        // Core deliberately redacts env from listMcpServers. Inspect just the
+        // built-in socket value in the private catalog; mutate via Core RPC.
+        let registeredSocket;
+        try {
+          const catalog = JSON.parse(await readFile(join(forgeHome, "mcp", "servers.json"), "utf8"));
+          registeredSocket = catalog.servers.find((item) => item.id === id)?.env?.FORGE_NSH_CONTROL_SOCKET;
+        } catch {
+          throw new Error("Could not read the built-in MCP socket from the Forge Core catalog");
+        }
+        if (registeredSocket === socketPath) return;
+      }
+      // Core rejects duplicate IDs and has no update RPC.
+      await rpc("removeMcpServer", { serverId: id });
+    }
     await rpc("registerMcpServer", {
       input: {
-        id: "forge-orchestrator",
-        label: "Forge Orchestrator (PTY & CLI Agents)",
+        id,
+        label: current?.label ?? "Forge Orchestrator (PTY & CLI Agents)",
         transport: "stdio",
         command: runtimeMeta.nodePath,
-        args: [runtimeMeta.ctlScriptPath, "mcp"],
-        env: { FORGE_NSH_CONTROL_SOCKET: runtimeMeta.controlSocketPath },
-        enabled: true,
-        requestTimeoutMs: 30000,
+        args,
+        env: { FORGE_NSH_CONTROL_SOCKET: socketPath },
+        enabled: current?.enabled ?? true,
+        requestTimeoutMs: current?.requestTimeoutMs ?? 30000,
       },
     });
-    log("Auto-registered built-in MCP server: forge-orchestrator");
+    log(`${current ? "Updated" : "Auto-registered"} built-in MCP server: ${id}`);
   } catch (error) {
-    log(`Built-in MCP registration skipped: ${error instanceof Error ? error.message : String(error)}`);
+    log(`Built-in MCP registration failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -528,7 +549,7 @@ async function main() {
   await mkdir(runDir, { recursive: true, mode: 0o700 });
   workspace = await realpath(workspace);
   runDir = await realpath(runDir);
-  const fleetStore = createFleetStore(runDir);
+  const fleetStore = createFleetStore(runDir, { onChange: sendFleetEvent });
   await fleetStore.load();
   const getAllowedRoots = createAllowedRoots({ runDir, launchWorkspace: workspace, fleetStore });
   const pairingDisabled = args.includes("--no-pairing") || process.env.FORGE_NSH_NO_PAIRING === "1";
@@ -552,13 +573,20 @@ async function main() {
 
   const fleetWsClients = new Set();
   const pendingGitPulses = new Map();
-  const sendFleetEvent = (event) => {
-    const payload = JSON.stringify({ ...event, timestamp: new Date().toISOString() });
+  const fleetHistory = new Array(128);
+  // Seed each gateway's cursor window from startup time to distinguish it
+  // from the preceding process's in-memory history on reconnect.
+  const initialFleetCursor = Date.now() * 1024;
+  let fleetCursor = initialFleetCursor;
+  function sendFleetEvent(event) {
+    const cursor = ++fleetCursor;
+    const payload = JSON.stringify({ ...event, cursor, timestamp: new Date().toISOString() });
+    fleetHistory[cursor % fleetHistory.length] = payload;
     for (const client of fleetWsClients) {
       if (client.isOpen()) client.sendText(payload);
       else fleetWsClients.delete(client);
     }
-  };
+  }
   const broadcastFleetEvent = (event) => {
     sendFleetEvent(event);
     const pane = event.pane;
@@ -585,8 +613,22 @@ async function main() {
     logStream.write(`${stamped}\n`);
     console.log(stamped);
   };
-  const gitService = createGitService({ runDir, launchWorkspace: workspace, fleetStore, getAllowedRoots });
   const ptyManager = createPtyManager({ launchWorkspace: workspace, getAllowedRoots, onFleetEvent: broadcastFleetEvent, log });
+  const coreRpc = createCoreRpc(core);
+  const gitService = createGitService({
+    runDir, launchWorkspace: workspace, fleetStore, ptyManager, getAllowedRoots,
+    async getActiveSessionIds() {
+      try {
+        const { runs } = await coreRpc("getHostState");
+        return runs.filter(({ status }) => status === "running" || status === "awaiting_approval")
+          .map(({ sessionId }) => sessionId);
+      } catch {
+        throw Object.assign(new Error("暂时无法确认 Forge 线程的运行状态，请重试。"), {
+          statusCode: 503,
+        });
+      }
+    },
+  });
   const [herdrBridge] = await Promise.all([createHerdrBridge({ ptyManager }), ptyManager.ready]);
   const controlSocket = createControlSocket({ runDir, ptyManager, fleetStore, herdrBridge, gitService, log });
   await controlSocket.start();
@@ -605,6 +647,7 @@ async function main() {
     authManager,
     runtimeMeta,
     securityHeaders,
+    getFleetCursor: () => fleetCursor,
   });
   log(`Starting Forge NSH (${devMode ? "dev hot-reload" : "static"}): ui=${origin} workspace=${workspace} forgeHome=${forgeHome}`);
 
@@ -727,11 +770,22 @@ async function main() {
         trackUpgrade(request, socket, wsClient.close);
         fleetWsClients.add(wsClient);
         wsClient.on("close", () => fleetWsClients.delete(wsClient));
-        wsClient.sendJson({
-          type: "hello",
-          panes: ptyManager.listPanes(),
-          presets: ptyManager.getPresets(),
-        });
+        const requested = target.searchParams.get("cursor");
+        const cursor = requested && /^\d+$/.test(requested) ? Number(requested) : NaN;
+        const oldest = Math.max(initialFleetCursor, fleetCursor - fleetHistory.length);
+        if (Number.isSafeInteger(cursor) && cursor >= oldest && cursor <= fleetCursor) {
+          for (let next = cursor + 1; next <= fleetCursor; next += 1) {
+            wsClient.sendText(fleetHistory[next % fleetHistory.length]);
+          }
+        } else {
+          wsClient.sendJson({
+            type: "hello",
+            cursor: fleetCursor,
+            panes: ptyManager.listPanes(),
+            presets: ptyManager.getPresets(),
+            ...fleetStore.getState(),
+          });
+        }
         return;
       }
       if (target.pathname === "/api/pty/ws") {
@@ -749,7 +803,7 @@ async function main() {
   });
 
   await waitForHttp(core, "/api/version", "Forge Core", coreChild, log, 10000);
-  await ensureBuiltinOrchestratorMcp(core, runtimeMeta, log);
+  await ensureBuiltinOrchestratorMcp(coreRpc, runtimeMeta, forgeHome, log);
   if (devMode && devUpstream && devChild) {
     await waitForHttp(devUpstream, "/", "NSH dev server", devChild, log, 20000);
   }

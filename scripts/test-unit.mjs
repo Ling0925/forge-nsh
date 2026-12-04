@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { acceptWebSocket } from "../server/ws.mjs";
 import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
+import { createControlSocket } from "../server/control-socket.mjs";
 import { createAllowedRoots, createFleetStore } from "../server/fleet-store.mjs";
 import { createGitService } from "../server/git/service.mjs";
 import { createPaneDetector } from "../server/pty/detector.mjs";
@@ -26,8 +31,8 @@ function cookieRequest(pairing) {
 }
 
 async function callControl(handler, path, body, remoteAddress) {
-  const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
-    method: "POST", headers: {}, socket: { remoteAddress },
+  const request = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), {
+    method: body === undefined ? "GET" : "POST", headers: {}, socket: { remoteAddress },
   });
   const response = {
     writeHead(status, headers) { Object.assign(this, { status, headers }); },
@@ -329,35 +334,54 @@ describe("AuthManager pairing, rotation, HTTPS cookie & device revocation", () =
   });
 });
 
-describe("FleetStore persistence and branch collision lock", () => {
-  it("persists thread metadata and detects active checkout lock", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "forge-fleet-"));
-    try {
-      const store = createFleetStore(dir);
-      await store.load();
-      await store.upsertThread("sess-1", {
-        kind: "forge",
-        isolation: "shared",
-        workspace: "/tmp/demo-repo",
-        pinned: true,
-      });
-      assert.equal(store.getThread("sess-1")?.pinned, true);
-
-      const lockHit = store.findRunningCheckoutLock("/tmp/demo-repo", ["sess-1"]);
-      assert.equal(lockHit?.sessionId, "sess-1");
-      const lockMiss = store.findRunningCheckoutLock("/tmp/demo-repo", ["sess-other"]);
-      assert.equal(lockMiss, undefined);
-
-      // Reload from disk in fresh instance
-      const store2 = createFleetStore(dir);
-      await store2.load();
-      assert.equal(store2.getThread("sess-1")?.pinned, true);
-
-      await store2.deleteThread("sess-1");
-      assert.equal(store2.getThread("sess-1"), undefined);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+describe("FleetStore persistence and notifications", () => {
+  it("reads the legacy file, serializes concurrent mutations and broadcasts each committed view", async (t) => {
+    const dir = await tempDirectory(t, "fleet");
+    const file = join(dir, "fleet-meta.json");
+    await writeFile(file, '{"version":1,"threads":{"old":{"pinned":true}}}');
+    const events = [];
+    const store = createFleetStore(dir, { onChange: (event) => events.push(event) });
+    await store.load();
+    assert.deepEqual(store.getState(), {
+      threads: { old: { pinned: true } }, settled: {}, snoozed: {}, allowedWorkspaces: [],
+    });
+    const alias = join(dir, "alias");
+    await symlink(dir, alias);
+    const handler = createControlPlaneHandler({
+      fleetStore: store, ptyManager: { listPanes: () => [], getPresets: () => ["shell"] },
+      getFleetCursor: () => events.length, securityHeaders: () => ({}),
+    });
+    const patch = (body) => callControl(handler, "/api/fleet/state/patch", body);
+    const stamp = "2026-12-04T08:00:00.000Z";
+    const [first, thread] = await Promise.all([
+      store.patchState({ settled: { old: stamp }, snoozed: { old: 123, kept: 456 } }),
+      store.upsertThread("sess-1", { kind: "forge", isolation: "shared", workspace: alias, pinned: true }),
+    ]);
+    assert.deepEqual(first.settled, { old: stamp });
+    const second = await patch({ settled: { "sess-1": stamp }, removeSettled: ["old"], removeSnoozed: ["old"] });
+    assert.equal(second.status, 200);
+    assert.deepEqual(second.body.snoozed, { kept: 456 });
+    assert.equal((await patch({ snoozed: { bad: "not a number" } })).status, 400);
+    assert.equal(store.findRunningCheckoutLock(dir, ["sess-1"])?.sessionId, "sess-1");
+    assert.equal(store.findRunningCheckoutLock(dir, ["other"]), undefined);
+    const allowed = await store.addAllowedWorkspace(alias);
+    await store.addAllowedWorkspace(dir);
+    await store.deleteThread("old");
+    await store.deleteThread("missing");
+    const synced = { settled: { "sess-1": stamp }, snoozed: { kept: 456 }, allowedWorkspaces: [allowed] };
+    assert.deepEqual(events, [
+      { type: "fleet_state_updated", settled: { old: stamp }, snoozed: { old: 123, kept: 456 }, allowedWorkspaces: [] },
+      { type: "thread_updated", thread },
+      { type: "fleet_state_updated", ...synced, allowedWorkspaces: [] },
+      { type: "fleet_state_updated", ...synced },
+      { type: "thread_deleted", sessionId: "old" },
+    ]);
+    const state = { threads: { "sess-1": thread }, ...synced };
+    assert.deepEqual((await callControl(handler, "/api/fleet/meta")).body, { ...state, cursor: 5, panes: [], presets: ["shell"] });
+    assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { version: 1, ...state });
+    const reloaded = createFleetStore(dir);
+    await reloaded.load();
+    assert.deepEqual(reloaded.getState(), state);
   });
 });
 
@@ -484,6 +508,244 @@ async function workspaceFixture(t, { repo = false } = {}) {
   }
   return { ...config, getAllowedRoots, gitService, outside, head };
 }
+
+describe("Branch collision guardrail", () => {
+  it("blocks all destructive operations from a nested path until the real PTY stops working or force is explicit", { timeout: 8000 }, async (t) => {
+    const config = await workspaceFixture(t, { repo: true });
+    const { launchWorkspace: path, outside, fleetStore } = config;
+    const nested = join(path, "nested");
+    await mkdir(nested);
+    git(path, "branch", "other");
+    await writeFile(join(path, "tracked.txt"), "local changes\n");
+    await symlink(nested, join(path, "alias"));
+    const events = new EventEmitter();
+    const ptyManager = createPtyManager({
+      ...config,
+      onFleetEvent: ({ pane }) => {
+        if (pane?.state === "working") events.emit("working");
+        if (pane?.exited) events.emit("exited");
+      },
+    });
+    t.after(() => ptyManager.disposeAll());
+    const working = once(events, "working");
+    const pane = await ptyManager.spawnPane({
+      cwd: join(path, "alias"), argv: ["python3", "-c", "input()"], title: "Long-running agent",
+    });
+    await working;
+
+    let active = [];
+    const gitService = createGitService({
+      ...config, ptyManager, getActiveSessionIds: async () => active,
+    });
+    const handler = createControlPlaneHandler({ gitService, securityHeaders: () => ({}) });
+    const post = (operation, input) => callControl(handler, `/api/git/${operation}`, { path: nested, ...input });
+    for (const [name, input] of [
+      ["checkout", { branch: "other" }],
+      ["branch/create", { branch: "new" }],
+      ["pull", {}],
+      ["stash", { action: "push" }],
+      ["stash", { action: "pop" }],
+      ["discard", { filePath: "tracked.txt", force: "true" }],
+    ]) {
+      const response = await post(name, input);
+      assert.equal(response.status, 409, name);
+      assert.match(response.body.error, /Long-running agent/);
+      assert.deepEqual(response.body.conflict, { kind: "pty", paneId: pane.id, title: pane.title, cwd: nested, checkoutRoot: path });
+    }
+    assert.equal((await post("stash", { action: "list" })).status, 200);
+    assert.equal(git(path, "branch", "--show-current"), "main");
+    assert.equal(await readFile(join(path, "tracked.txt"), "utf8"), "local changes\n");
+    assert.equal((await post("discard", { filePath: "tracked.txt", force: true })).status, 200);
+    assert.equal(await readFile(join(path, "tracked.txt"), "utf8"), "initial\n");
+
+    // A different worktree of the same repository is independent.
+    const worktree = await gitService.createWorktree({ repoPath: path, baseRef: "main", branchName: "isolated" });
+    assert.equal((await post("branch/create", { path: worktree.workspacePath, branch: "isolated-next" })).status, 200);
+    const exit = once(events, "exited");
+    ptyManager.writeInput(pane.id, "\n");
+    await exit;
+    assert.equal((await post("checkout", { branch: "other" })).status, 200);
+
+    // Gateway-supplied live Forge state is authoritative over IDs in the HTTP body.
+    await fleetStore.upsertThread("live-forge", { kind: "forge", workspace: path });
+    await fleetStore.upsertThread("other-forge", { kind: "forge", workspace: outside });
+    active = ["live-forge", "other-forge"];
+    const locked = await post("checkout", { branch: "main", activeSessionIds: [] });
+    assert.equal(locked.status, 409);
+    assert.equal(locked.body.conflict.sessionId, "live-forge");
+    active = ["other-forge"];
+    assert.equal((await post("checkout", { branch: "main", activeSessionIds: ["live-forge"] })).status, 200);
+  });
+});
+
+async function controlConnection(t, path) {
+  const conn = createConnection(path);
+  t.after(() => conn.destroy());
+  const responses = new EventEmitter();
+  const reader = createInterface({ input: conn });
+  reader.on("line", (line) => {
+    const response = JSON.parse(line);
+    responses.emit(String(response.id), response);
+  });
+  await once(conn, "connect");
+  let seq = 0;
+  const call = async (method, params) => {
+    const id = String(++seq);
+    const response = once(responses, id);
+    conn.write(`${JSON.stringify({ id, method, params })}\n`);
+    const [message] = await response;
+    assert.equal(message.ok, true, message.error);
+    return message.result;
+  };
+  return { conn, call };
+}
+
+describe("Local orchestration via control.sock, ctl and MCP", () => {
+  it("creates a PTY thread and waits on real pane events, removing subscriptions on timeout and disconnect", { timeout: 7000 }, async (t) => {
+    const { runDir, launchWorkspace } = await workspaceFixture(t);
+    const fleetEvents = [];
+    const fleetStore = createFleetStore(runDir, { onChange: (event) => fleetEvents.push(event) });
+    const ptyManager = createPtyManager({ launchWorkspace });
+    t.after(() => ptyManager.disposeAll());
+    const listeners = new Set();
+    const unsubscribed = new EventEmitter();
+    const control = createControlSocket({
+      runDir, fleetStore,
+      ptyManager: {
+        ...ptyManager,
+        subscribePane(id, listener) {
+          listeners.add(listener);
+          const unsubscribe = ptyManager.subscribePane(id, listener);
+          return () => {
+            unsubscribe();
+            listeners.delete(listener);
+            unsubscribed.emit("removed");
+          };
+        },
+      },
+    });
+    await control.start();
+    t.after(() => control.close());
+    assert.equal((await lstat(control.socketPath)).mode & 0o777, 0o600);
+    const client = await controlConnection(t, control.socketPath);
+    const spawn = () => client.call("panes.spawn", {
+      cwd: launchWorkspace, title: "独立终端",
+      argv: ["python3", "-c", "print('result=' + input(), flush=True)"],
+    });
+    const { pane, threadId } = await spawn();
+    assert.match(threadId, /^pty:[0-9a-f]{8}$/);
+    assert.equal(pane.threadId, threadId);
+    const thread = fleetStore.getThread(threadId);
+    assert.deepEqual(thread, {
+      sessionId: threadId, kind: "pty", preset: "custom", isolation: "shared",
+      workspace: pane.cwd, title: pane.title, createdAt: pane.createdAt, updatedAt: thread.updatedAt,
+    });
+    assert.deepEqual(fleetEvents, [{ type: "thread_updated", thread }]);
+
+    const waiting = client.call("panes.wait", { paneId: pane.id, states: ["done"], timeoutMs: 3000 });
+    await client.call("ping"); // Same socket, so the wait is registered by this reply.
+    assert.equal(listeners.size, 1);
+    await client.call("panes.send", { paneId: pane.id, data: "完成🙂\n" });
+    const result = await waiting;
+    assert.equal(result.matched, true);
+    assert.equal(result.pane.exited, true);
+    assert.match(result.tail, /result=完成🙂/);
+    assert.equal(listeners.size, 0);
+    assert.equal((await client.call("panes.wait", { paneId: pane.id })).pane.exited, true);
+    assert.equal(listeners.size, 0);
+
+    const { pane: running } = await spawn();
+    const timeout = await client.call("panes.wait", { paneId: running.id, states: ["blocked"], timeoutMs: 500 });
+    assert.equal(timeout.timedOut, true);
+    assert.equal(timeout.matched, false);
+    assert.equal(listeners.size, 0);
+
+    const gone = await controlConnection(t, control.socketPath);
+    gone.conn.write(`${JSON.stringify({ id: "gone", method: "panes.wait", params: { paneId: running.id } })}\n`);
+    await gone.call("ping");
+    assert.equal(listeners.size, 1);
+    const cleanup = once(unsubscribed, "removed");
+    gone.conn.destroy();
+    await cleanup;
+    assert.equal(listeners.size, 0);
+
+    const removing = client.call("panes.wait", { paneId: running.id });
+    await client.call("ping");
+    await client.call("panes.kill", { paneId: running.id });
+    assert.deepEqual(await removing, { pane: null, matched: true, reason: "removed" });
+    assert.equal(listeners.size, 0);
+  });
+
+  it("enforces the request byte cap and preserves UTF-8 when a character spans socket chunks", { timeout: 5000 }, async (t) => {
+    const runDir = await tempDirectory(t, "control-bytes");
+    const controls = [];
+    const control = createControlSocket({
+      runDir, ptyManager: { writeInput: (...args) => { controls.push(args); return true; } },
+    });
+    await control.start();
+    t.after(() => control.close());
+    const client = await controlConnection(t, control.socketPath);
+    const raw = Buffer.from('{"id":"send","method":"panes.send","params":{"paneId":"p","data":"中"}}\n');
+    const split = raw.indexOf(Buffer.from("中")) + 1;
+    client.conn.write(raw.subarray(0, split));
+    await new Promise((done) => setImmediate(done));
+    client.conn.write(raw.subarray(split));
+    await client.call("ping");
+    assert.deepEqual(controls, [["p", "中"]]);
+    for (const newline of ["", "\n"]) {
+      const oversized = await controlConnection(t, control.socketPath);
+      const closed = once(oversized.conn, "close");
+      oversized.conn.write("中".repeat(349526) + newline); // 1 MiB + 2 bytes before the delimiter.
+      await closed;
+    }
+    assert.equal((await client.call("ping")).ok, true);
+  });
+
+  it("strips the global socket flag from pane input and separates JSON-RPC errors from tool errors", { timeout: 5000 }, async (t) => {
+    const runDir = await tempDirectory(t, "control-cli");
+    const input = [];
+    const control = createControlSocket({
+      runDir, ptyManager: {
+        listPanes: () => [{ id: "pane" }],
+        writeInput: (id, data) => { input.push({ id, data }); return true; },
+      },
+    });
+    await control.start();
+    t.after(() => control.close());
+    const run = (args) => promisify(execFile)(process.execPath, [
+      fileURLToPath(new URL("./ctl.mjs", import.meta.url)), ...args,
+    ]);
+    await run(["pane", "send", "pane", "hello", "--socket", control.socketPath, "中文"]);
+    await run(["--socket", control.socketPath, "pane", "send", "pane", "--", "--socket", "literal"]);
+    assert.deepEqual(input, [{ id: "pane", data: "hello 中文\n" }, { id: "pane", data: "--socket literal\n" }]);
+
+    const lines = [
+      "{",
+      "null",
+      { jsonrpc: "1.0", id: 1, method: "ping" },
+      { jsonrpc: "2.0", id: false, method: "ping" },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: "unknown", method: "unknown" },
+      { jsonrpc: "2.0", id: "params", method: "tools/call", params: { name: "constructor" } },
+      { jsonrpc: "2.0", id: "business", method: "tools/call", params: { name: "forge_pane_read", arguments: { paneId: "missing" } } },
+      { jsonrpc: "2.0", id: "success", method: "tools/call", params: { name: "forge_pane_list" } },
+    ];
+    const mcp = run(["mcp", "--socket", control.socketPath]);
+    mcp.child.stdin.end(lines.map((line) => typeof line === "string" ? line : JSON.stringify(line)).join("\n") + "\n");
+    const replies = (await mcp).stdout.trim().split("\n").map(JSON.parse);
+    assert.deepEqual(replies.slice(0, 6).map(({ jsonrpc, id, error, result }) => [jsonrpc, id, error.code, result]), [
+      ["2.0", null, -32700, undefined], ["2.0", null, -32600, undefined],
+      ["2.0", null, -32600, undefined], ["2.0", null, -32600, undefined],
+      ["2.0", "unknown", -32601, undefined], ["2.0", "params", -32602, undefined],
+    ]);
+    assert.equal(replies.length, 8);
+    assert.equal(replies[6].id, "business");
+    assert.equal(replies[6].result.isError, true);
+    assert.equal(replies[6].error, undefined);
+    assert.equal(replies[7].id, "success");
+    assert.deepEqual(JSON.parse(replies[7].result.content[0].text), { panes: [{ id: "pane" }] });
+  });
+});
 
 describe("Git/file and PTY workspace boundary", () => {
   it("uses live persisted registration, managed roots, and legacy fleet metadata", async (t) => {

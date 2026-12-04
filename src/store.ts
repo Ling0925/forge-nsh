@@ -16,7 +16,8 @@ import { clampText, errorText, formatNumber, permissionLabel } from "./format";
 import {
   fleetAllowWorkspace,
   fleetDeleteThreadMeta,
-  fleetGetMeta,
+  fleetGetMetaFull,
+  fleetPatchState,
   fleetUpsertThreadMeta,
   gitCreateScratch,
   gitCreateWorktree,
@@ -32,6 +33,7 @@ import {
   closePane,
   connectFleetEvents,
   focusPane,
+  onFleetMetaEvent,
   paneAttentionForThread,
   panesForThread,
   ptyAttentionCounts,
@@ -64,6 +66,8 @@ import {
   requestId,
   type RunHandle,
   type SaveProjectInput,
+  type SessionPage,
+  type SessionPageRequest,
   type SessionSnapshot,
   type SessionStatus,
   type SessionSummary,
@@ -811,9 +815,46 @@ export const allWorkspaces = computed<readonly string[]>(() => {
   return ordered;
 });
 
+function summarizeGroupSessions(
+  items: SessionSummary[],
+  metaMap: Record<string, ThreadMeta>,
+): {
+  sessions: readonly SessionSummary[];
+  attention: AttentionState;
+  blockedCount: number;
+  workingCount: number;
+  doneCount: number;
+} {
+  items.sort((a, b) => {
+    const ap = metaMap[a.id]?.pinned ? 1 : 0;
+    const bp = metaMap[b.id]?.pinned ? 1 : 0;
+    if (ap !== bp) return bp - ap;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+  const states: AttentionState[] = [];
+  let blockedCount = 0;
+  let workingCount = 0;
+  let doneCount = 0;
+  for (const item of items) {
+    const att = attentionFor(item).state;
+    states.push(att);
+    if (att === "blocked") blockedCount += 1;
+    else if (att === "working") workingCount += 1;
+    else if (att === "done") doneCount += 1;
+  }
+  return {
+    sessions: items,
+    attention: rollupAttention(states),
+    blockedCount,
+    workingCount,
+    doneCount,
+  };
+}
+
 export const projectGroups = computed<readonly ProjectGroup[]>(() => {
   const list = projects();
   if (list.length === 0) return [];
+  const metaMap = threadMetaMap();
   const byProject = new Map<string, SessionSummary[]>();
   for (const project of list) {
     byProject.set(project.id, []);
@@ -823,35 +864,10 @@ export const projectGroups = computed<readonly ProjectGroup[]>(() => {
     const bucket = byProject.get(session.projectId);
     if (bucket) bucket.push(session);
   }
-  const groups: ProjectGroup[] = [];
-  for (const project of list) {
-    const items = byProject.get(project.id) ?? [];
-    items.sort((a, b) => {
-      const ap = threadMetaMap()[a.id]?.pinned ? 1 : 0;
-      const bp = threadMetaMap()[b.id]?.pinned ? 1 : 0;
-      if (ap !== bp) return bp - ap;
-      return b.updatedAt.localeCompare(a.updatedAt);
-    });
-    const states: AttentionState[] = [];
-    let blockedCount = 0;
-    let workingCount = 0;
-    let doneCount = 0;
-    for (const item of items) {
-      const att = attentionFor(item).state;
-      states.push(att);
-      if (att === "blocked") blockedCount += 1;
-      else if (att === "working") workingCount += 1;
-      else if (att === "done") doneCount += 1;
-    }
-    groups.push({
-      project,
-      sessions: items,
-      attention: rollupAttention(states),
-      blockedCount,
-      workingCount,
-      doneCount,
-    });
-  }
+  const groups: ProjectGroup[] = list.map((project) => ({
+    project,
+    ...summarizeGroupSessions(byProject.get(project.id) ?? [], metaMap),
+  }));
   groups.sort((a, b) => {
     const prio = ATTENTION_PRIORITY[a.attention] - ATTENTION_PRIORITY[b.attention];
     if (prio !== 0) return prio;
@@ -864,6 +880,7 @@ export const projectGroups = computed<readonly ProjectGroup[]>(() => {
 });
 
 export const workspaceGroups = computed<readonly WorkspaceGroup[]>(() => {
+  const metaMap = threadMetaMap();
   const knownProjectIds = new Set(projects().map((p) => p.id));
   const byWorkspace = new Map<string, SessionSummary[]>();
   for (const ws of allWorkspaces()) {
@@ -871,7 +888,7 @@ export const workspaceGroups = computed<readonly WorkspaceGroup[]>(() => {
   }
   for (const session of visibleSessions()) {
     if (isDispatcherSession(session)) continue;
-    const meta = threadMetaMap()[session.id];
+    const meta = metaMap[session.id];
     if (meta?.isolation === "scratch") continue;
     if (session.projectId && knownProjectIds.has(session.projectId)) continue;
     const key = meta?.repoRoot || meta?.workspace || session.originWorkspace || session.workspace;
@@ -881,31 +898,10 @@ export const workspaceGroups = computed<readonly WorkspaceGroup[]>(() => {
   }
   const groups: WorkspaceGroup[] = [];
   for (const [path, list] of byWorkspace.entries()) {
-    list.sort((a, b) => {
-      const ap = threadMetaMap()[a.id]?.pinned ? 1 : 0;
-      const bp = threadMetaMap()[b.id]?.pinned ? 1 : 0;
-      if (ap !== bp) return bp - ap;
-      return b.updatedAt.localeCompare(a.updatedAt);
-    });
-    const states: AttentionState[] = [];
-    let blockedCount = 0;
-    let workingCount = 0;
-    let doneCount = 0;
-    for (const item of list) {
-      const att = attentionFor(item).state;
-      states.push(att);
-      if (att === "blocked") blockedCount += 1;
-      else if (att === "working") workingCount += 1;
-      else if (att === "done") doneCount += 1;
-    }
     groups.push({
       path,
       name: workspaceDisplayName(path),
-      sessions: list,
-      attention: rollupAttention(states),
-      blockedCount,
-      workingCount,
-      doneCount,
+      ...summarizeGroupSessions(list, metaMap),
     });
   }
   groups.sort((a, b) => {
@@ -979,7 +975,7 @@ export function removeWorkspace(path: string): void {
 }
 
 export function settleSession(sessionId: string): void {
-  const summary = sessions().find((item) => item.id === sessionId);
+  const summary = sortedSessions().find((item) => item.id === sessionId);
   const nowIso = new Date().toISOString();
   const stamp = summary?.updatedAt && summary.updatedAt > nowIso
     ? summary.updatedAt
@@ -994,6 +990,7 @@ export function settleSession(sessionId: string): void {
     }
   });
   persistFleetMeta();
+  void fleetPatchState({ settled: { [sessionId]: stamp }, removeSnoozed: [sessionId] }).catch(() => {});
 }
 
 export function dismissAllBlockedNotices(): void {
@@ -1002,16 +999,20 @@ export function dismissAllBlockedNotices(): void {
   );
   if (!blocked.length) return;
   const nextSettled = { ...settledMap() };
+  const patchSettled: Record<string, string> = {};
   const nowIso = new Date().toISOString();
   batch(() => {
     for (const entry of blocked) {
       const id = entry.session.id;
-      nextSettled[id] = entry.session.updatedAt > nowIso ? entry.session.updatedAt : nowIso;
+      const stamp = entry.session.updatedAt > nowIso ? entry.session.updatedAt : nowIso;
+      nextSettled[id] = stamp;
+      patchSettled[id] = stamp;
       if (runStates()[id]?.error) updateRun(id, { error: undefined });
     }
     settledMap.set(nextSettled);
   });
   persistFleetMeta();
+  void fleetPatchState({ settled: patchSettled }).catch(() => {});
 }
 
 export function settleAllDone(): number {
@@ -1019,18 +1020,24 @@ export function settleAllDone(): number {
   if (doneEntries.length === 0) return 0;
   const nextSettled = { ...settledMap() };
   const nextSnoozed = { ...snoozedMap() };
+  const patchSettled: Record<string, string> = {};
+  const removeSnoozed: string[] = [];
   const nowIso = new Date().toISOString();
   batch(() => {
     for (const entry of doneEntries) {
       const id = entry.session.id;
-      nextSettled[id] = entry.session.updatedAt > nowIso ? entry.session.updatedAt : nowIso;
+      const stamp = entry.session.updatedAt > nowIso ? entry.session.updatedAt : nowIso;
+      nextSettled[id] = stamp;
+      patchSettled[id] = stamp;
       delete nextSnoozed[id];
+      removeSnoozed.push(id);
       if (runStates()[id]?.error) updateRun(id, { error: undefined });
     }
     settledMap.set(nextSettled);
     snoozedMap.set(nextSnoozed);
   });
   persistFleetMeta();
+  void fleetPatchState({ settled: patchSettled, removeSnoozed }).catch(() => {});
   return doneEntries.length;
 }
 
@@ -1045,8 +1052,10 @@ export function stepAdjacentThread(delta: 1 | -1): void {
 }
 
 export function snoozeSession(sessionId: string, durationMs = 30 * 60 * 1000): void {
-  snoozedMap.set({ ...snoozedMap(), [sessionId]: Date.now() + durationMs });
+  const until = Date.now() + durationMs;
+  snoozedMap.set({ ...snoozedMap(), [sessionId]: until });
   persistFleetMeta();
+  void fleetPatchState({ snoozed: { [sessionId]: until } }).catch(() => {});
 }
 
 export function jumpToNextBlocked(): boolean {
@@ -1136,6 +1145,85 @@ function visibleSession(list: readonly SessionSummary[]): SessionSummary | undef
 }
 
 const sessionRefreshSeq = new Map<string, number>();
+export const loadingEarlierSessionId = signal<string | undefined>();
+
+function snapshotTotalMessages(snapshot: SessionSnapshot | undefined): number {
+  if (!snapshot) return 0;
+  return snapshot.transcript?.totalMessages ?? snapshot.messages.length;
+}
+
+function attachPage(pageResult: SessionPage): SessionSnapshot {
+  return {
+    ...pageResult.snapshot,
+    transcript: pageResult.page,
+  };
+}
+
+async function fetchSessionPage(
+  sessionId: string,
+  page?: SessionPageRequest,
+): Promise<SessionSnapshot> {
+  try {
+    const res = await client.rpc<SessionPage>("getSessionPage", {
+      sessionId,
+      ...(page ? { page } : {}),
+    });
+    return attachPage(res);
+  } catch (error) {
+    // If a stored `from` cursor became stale (e.g., after session compaction), retry latest page.
+    if (page?.from !== undefined) {
+      const latest = await client.rpc<SessionPage>("getSessionPage", { sessionId });
+      return attachPage(latest);
+    }
+    throw error;
+  }
+}
+
+export async function loadEarlierSessionPage(targetId?: string): Promise<void> {
+  const sessionId = targetId ?? activeSessionId();
+  if (!sessionId || connectionState() !== "online") return;
+  if (loadingEarlierSessionId() === sessionId) return;
+  const current = snapshots()[sessionId];
+  const currentPage = current?.transcript;
+  if (!current || !currentPage?.hasMore || currentPage.messageOffset <= 0) return;
+
+  const before = currentPage.messageOffset;
+  loadingEarlierSessionId.set(sessionId);
+  try {
+    const earlier = await client.rpc<SessionPage>("getSessionPage", {
+      sessionId,
+      page: { before },
+    });
+    const latest = snapshots()[sessionId];
+    const latestPage = latest?.transcript;
+    if (!latest || !latestPage || latestPage.messageOffset !== before) {
+      return;
+    }
+    const merged: SessionSnapshot = {
+      ...latest,
+      messages: [...earlier.snapshot.messages, ...latest.messages],
+      events: [...earlier.snapshot.events, ...latest.events],
+      changes: [...(earlier.snapshot.changes ?? []), ...(latest.changes ?? [])],
+      transcript: {
+        messageOffset: earlier.page.messageOffset,
+        eventOffset: earlier.page.eventOffset,
+        messageEnd: latestPage.messageEnd,
+        eventEnd: latestPage.eventEnd,
+        totalMessages: Math.max(latestPage.totalMessages, earlier.page.totalMessages),
+        firstTurn: earlier.page.firstTurn,
+        hasMore: earlier.page.hasMore,
+        ...(earlier.page.usageBefore !== undefined ? { usageBefore: earlier.page.usageBefore } : {}),
+      },
+    };
+    putSnapshot(merged);
+  } catch (error) {
+    lastError.set(errorText(error));
+  } finally {
+    if (loadingEarlierSessionId() === sessionId) {
+      loadingEarlierSessionId.set(undefined);
+    }
+  }
+}
 
 export async function refreshInputQueue(sessionId: string): Promise<void> {
   if (connectionState() !== "online") return;
@@ -1151,7 +1239,10 @@ export async function refreshSession(sessionId: string): Promise<void> {
   const seq = (sessionRefreshSeq.get(sessionId) ?? 0) + 1;
   sessionRefreshSeq.set(sessionId, seq);
   try {
-    const snapshot = await client.rpc<SessionSnapshot>("getSession", { sessionId });
+    const existingOffset = snapshots()[sessionId]?.transcript?.messageOffset;
+    const pageReq: SessionPageRequest | undefined =
+      existingOffset !== undefined && existingOffset > 0 ? { from: existingOffset } : undefined;
+    const snapshot = await fetchSessionPage(sessionId, pageReq);
     if (sessionRefreshSeq.get(sessionId) !== seq) return;
     const currentRun = runFor(sessionId);
     const runPatch: Partial<RunUiState> = {};
@@ -1179,12 +1270,14 @@ export async function refreshSession(sessionId: string): Promise<void> {
       }
     }
 
+    const totalMessages = snapshotTotalMessages(snapshot);
+
     // Atomically clear optimistic/settling streaming buffers ONLY once the persisted snapshot includes them.
     if (currentRun.optimisticUserMessage) {
       const opt = currentRun.optimisticUserMessage;
       const lastUser = [...snapshot.messages].reverse().find((m) => m.role === "user");
       if (
-        snapshot.messages.length > opt.baselineMessages ||
+        totalMessages > opt.baselineMessages ||
         (lastUser && lastUser.role === "user" && lastUser.content.trim() === opt.text.trim()) ||
         !isWorkingStatus(snapshot.status)
       ) {
@@ -1203,7 +1296,7 @@ export async function refreshSession(sessionId: string): Promise<void> {
         ),
       );
       const baseline = currentRun.streamingBaselineMessages ?? -1;
-      const snapshotAdvanced = baseline >= 0 && snapshot.messages.length > baseline;
+      const snapshotAdvanced = baseline >= 0 && totalMessages > baseline;
       const runEnded = !isWorkingStatus(snapshot.status) && !isWorkingStatus(currentRun.status);
       if (hasCommittedGen || (currentRun.streamingSettling && (snapshotAdvanced || runEnded)) || runEnded) {
         clearStreamBuffers = true;
@@ -1353,8 +1446,16 @@ export async function refreshSessions(): Promise<void> {
 
 export async function refreshThreadMeta(): Promise<void> {
   try {
-    const map = await fleetGetMeta();
-    threadMetaMap.set(map);
+    const full = await fleetGetMetaFull();
+    batch(() => {
+      threadMetaMap.set(full.threads);
+      if (Object.keys(full.settled).length > 0) {
+        settledMap.set({ ...settledMap(), ...full.settled });
+      }
+      if (Object.keys(full.snoozed).length > 0) {
+        snoozedMap.set({ ...snoozedMap(), ...full.snoozed });
+      }
+    });
   } catch {
     // Control plane metadata is optional during degraded startup.
   }
@@ -1718,6 +1819,7 @@ export async function manualRefresh(): Promise<void> {
 }
 
 const draftsBySession = new Map<string, string>();
+const draftImagesBySession = new Map<string, readonly ImageAttachment[]>();
 
 export async function selectSession(sessionId: string): Promise<void> {
   const prevId = activeSessionId();
@@ -1725,6 +1827,9 @@ export async function selectSession(sessionId: string): Promise<void> {
     const draft = composerText();
     if (draft.trim().length > 0) draftsBySession.set(prevId, draft);
     else draftsBySession.delete(prevId);
+    const imgs = composerImages();
+    if (imgs.length > 0) draftImagesBySession.set(prevId, imgs);
+    else draftImagesBySession.delete(prevId);
   }
   const ptyOnly = isPtyThread(sessionId);
   const targetSummary = sortedSessions().find((item) => item.id === sessionId);
@@ -1733,7 +1838,7 @@ export async function selectSession(sessionId: string): Promise<void> {
     activeSessionId.set(sessionId);
     if (prevId !== sessionId) {
       composerText.set(draftsBySession.get(sessionId) ?? "");
-      composerImages.set([]);
+      composerImages.set(draftImagesBySession.get(sessionId) ?? []);
     }
     composerModelOverride.set(undefined);
     if (targetSummary?.workspace && threadMetaMap()[sessionId]?.isolation !== "scratch") {
@@ -2060,6 +2165,7 @@ export async function sendPrompt(): Promise<void> {
       recentPrompts.set(nextHistory);
     }
     draftsBySession.delete(sessionId);
+    draftImagesBySession.delete(sessionId);
     composerText.set("");
     composerImages.set([]);
     setBusy("send", true);
@@ -2078,11 +2184,11 @@ export async function sendPrompt(): Promise<void> {
       streamingSettling: false,
       streamingGenerationId: undefined,
       streamingMessageIndex: undefined,
-      streamingBaselineMessages: snapshots()[sessionId]?.messages.length ?? 0,
+      streamingBaselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
       optimisticUserMessage: {
         text: prompt || "(image attachment)",
         ...(images.length > 0 ? { attachments: images.length } : {}),
-        baselineMessages: snapshots()[sessionId]?.messages.length ?? 0,
+        baselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
       },
     });
   });
@@ -2196,10 +2302,10 @@ export async function sendDirectPrompt(rawPrompt: string): Promise<boolean> {
       streamingSettling: false,
       streamingGenerationId: undefined,
       streamingMessageIndex: undefined,
-      streamingBaselineMessages: snapshots()[sessionId]?.messages.length ?? 0,
+      streamingBaselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
       optimisticUserMessage: {
         text: prompt,
-        baselineMessages: snapshots()[sessionId]?.messages.length ?? 0,
+        baselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
       },
     });
   });
@@ -2261,6 +2367,7 @@ export async function steerActive(): Promise<void> {
       recentPrompts.set(nextHistory);
     }
     draftsBySession.delete(sessionId);
+    draftImagesBySession.delete(sessionId);
     composerText.set("");
     composerImages.set([]);
     setBusy("steer", true);
@@ -2298,6 +2405,7 @@ export async function enqueueActive(): Promise<void> {
       recentPrompts.set(nextHistory);
     }
     draftsBySession.delete(sessionId);
+    draftImagesBySession.delete(sessionId);
     composerText.set("");
     composerImages.set([]);
     setBusy("queue", true);
@@ -2558,8 +2666,22 @@ function isRunHostEvent(host: HostEvent): host is { runId: string; event: AgentE
   return "runId" in host && typeof host.runId === "string" && "event" in host && typeof host.event === "object" && host.event !== null;
 }
 
+let superAgentEventTimer: ReturnType<typeof setTimeout> | undefined;
+
+function scheduleSuperAgentRefresh(): void {
+  if (superAgentEventTimer !== undefined) return;
+  superAgentEventTimer = setTimeout(() => {
+    superAgentEventTimer = undefined;
+    void refreshSuperAgent();
+  }, 500);
+}
+
 function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   if (!isRunHostEvent(host)) {
+    if ("type" in host && typeof host.type === "string" && host.type.startsWith("superagent_")) {
+      scheduleSuperAgentRefresh();
+      return;
+    }
     if ("type" in host && host.type === "dispatcher_update") {
       const disp = host as DispatcherEvent;
       if (disp.dispatcherSessionId && disp.notice) {
@@ -2579,9 +2701,9 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
         queueRefresh(pending, disp.notice.childSessionId, true);
         const active = activeSessionId();
         if (disp.notice.kind === "approval_requested" && active !== disp.notice.childSessionId) {
-          showToast(`Approval needed · ${disp.notice.title}`, {
+          showToast(`待审批 · ${disp.notice.title}`, {
             tone: "danger",
-            actionLabel: "Open Bot",
+            actionLabel: "打开调度中心",
             onAction: () => void openBotSession(),
           });
         } else if (
@@ -2590,10 +2712,10 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
           active !== disp.notice.childSessionId
         ) {
           showToast(
-            `${disp.notice.kind === "failed" ? "Failed" : "Completed"} · ${disp.notice.title}`,
+            `${disp.notice.kind === "failed" ? "执行失败" : "已完成"} · ${disp.notice.title}`,
             {
               tone: disp.notice.kind === "failed" ? "danger" : "primary",
-              actionLabel: "Open",
+              actionLabel: "打开",
               onAction: () => void selectSession(disp.notice.childSessionId),
             },
           );
@@ -2618,7 +2740,9 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
       streamingSettling: false,
       streamingGenerationId: undefined,
       streamingMessageIndex: undefined,
-      streamingBaselineMessages: snapshots()[sessionId]?.messages.length ?? prevRun.streamingBaselineMessages ?? 0,
+      streamingBaselineMessages: snapshots()[sessionId]
+        ? snapshotTotalMessages(snapshots()[sessionId])
+        : (prevRun.streamingBaselineMessages ?? 0),
       pendingApproval: undefined,
       currentTool: undefined,
       currentToolTarget: undefined,
@@ -2650,7 +2774,9 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
     updateRun(sessionId, {
       streamingGenerationId: event.generationId,
       streamingMessageIndex: event.messageIndex,
-      streamingBaselineMessages: snapshots()[sessionId]?.messages.length ?? current.streamingBaselineMessages ?? 0,
+      streamingBaselineMessages: snapshots()[sessionId]
+        ? snapshotTotalMessages(snapshots()[sessionId])
+        : (current.streamingBaselineMessages ?? 0),
       ...(keepSettlingUntilDelta ? {} : { streamingSettling: false }),
       lastEventAt: event.timestamp,
     });
@@ -3020,7 +3146,41 @@ function scheduleReconnect(): void {
   }, delay);
 }
 
+let fleetSyncBound = false;
+
+function bindFleetSync(): void {
+  if (fleetSyncBound) return;
+  fleetSyncBound = true;
+  onFleetMetaEvent((event) => {
+    if (event.type === "hello") {
+      batch(() => {
+        if (event.threads) threadMetaMap.set(event.threads);
+        if (event.settled !== undefined) settledMap.set(event.settled);
+        if (event.snoozed !== undefined) snoozedMap.set(event.snoozed);
+      });
+      return;
+    }
+    if (event.type === "thread_updated") {
+      threadMetaMap.set({ ...threadMetaMap(), [event.thread.sessionId]: event.thread });
+      return;
+    }
+    if (event.type === "thread_deleted") {
+      const next = { ...threadMetaMap() };
+      delete next[event.sessionId];
+      threadMetaMap.set(next);
+      return;
+    }
+    if (event.type === "fleet_state_updated") {
+      batch(() => {
+        if (event.settled) settledMap.set(event.settled);
+        if (event.snoozed) snoozedMap.set(event.snoozed);
+      });
+    }
+  });
+}
+
 export async function boot(): Promise<void> {
+  bindFleetSync();
   if (bootStarted && connectionState() === "online") return;
   const authed = await checkAuthAndAutoPair();
   if (!authed) {
@@ -3160,7 +3320,7 @@ export const transcriptItems = computed<readonly TranscriptItem[]>(() => {
     const alreadyInHistory = Boolean(
       lastUser?.kind === "user" &&
       lastUser.text.trim() === opt.text.trim() &&
-      (activeSnapshot()?.messages.length ?? 0) > opt.baselineMessages,
+      snapshotTotalMessages(activeSnapshot()) > opt.baselineMessages,
     );
     if (!alreadyInHistory) {
       items.push({
@@ -3187,7 +3347,8 @@ export const showLiveWorking = computed(() =>
 
 export const hasTranscriptContent = computed(() =>
   transcriptItems().length > 0 ||
-  showLiveWorking()
+  showLiveWorking() ||
+  activeSnapshot()?.transcript?.hasMore === true
 );
 
 export const userTurnCount = computed(() =>

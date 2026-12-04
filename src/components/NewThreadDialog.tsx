@@ -347,25 +347,35 @@ export function NewThreadDialog() {
           </If>
         </View>
 
-        <If when={!projectLocked()}>
+        <If
+          when={!projectLocked()}
+          else={(
+            <View class="rounded-(--radius-lg) bg-surface-soft px-3 py-2">
+              <Text class={textClasses.secondary}>
+                项目线程默认在所选项目的主工作区中运行（共享项目独立记忆，不额外创建工作树）。
+              </Text>
+            </View>
+          )}
+        >
           <View class="gap-2">
-            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Isolation</Text>
-            <View class="flex-row items-center gap-1 rounded-(--radius) bg-surface-soft p-1">
+            <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">隔离方式</Text>
+            <View class="flex-row items-center gap-1 rounded-(--radius) bg-surface-inset p-1">
               {ISOLATION_OPTIONS.map((opt) => {
                 const disabled = () => opt.value === "worktree" && !repoLoading() && !canUseWorktree();
                 const active = () => isolation() === opt.value;
+                const zhLabel = opt.value === "shared" ? "共享工作区" : opt.value === "worktree" ? "独立工作树" : "临时目录";
                 return (
                   <BaseButton
                     selected={active()}
                     disabled={disabled()}
                     onPress={() => isolation.set(opt.value)}
-                    accessibilityLabel={`Isolation: ${opt.label}`}
+                    accessibilityLabel={`隔离方式：${zhLabel}`}
                     class={`flex-1 items-center justify-center rounded-(--radius-sm) px-3 py-1.5 ${motionClasses.color} ${focusRingClass} ${
                       active() ? "bg-surface-raised" : "bg-transparent enabled:hover:bg-surface-hover"
                     } disabled:opacity-40`}
                   >
-                    <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"}`}>
-                      {opt.label}
+                    <Text class={`text-[13px] leading-4 ${active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"}`}>
+                      {zhLabel}
                     </Text>
                   </BaseButton>
                 );

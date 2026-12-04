@@ -1,5 +1,7 @@
 import { batch, signal } from "nsh";
 import { errorText } from "./format";
+import { parseHttpError } from "./http-client";
+import { HttpStatusError } from "./protocol";
 import type { PtyPaneSummary } from "./pty-client";
 import { focusPane, refreshPtyState } from "./pty-store";
 import { activeSessionId, activeSnapshot, activeThreadMeta, client, connectionState, workspace } from "./store";
@@ -82,12 +84,7 @@ export const integrationsNotice = signal<string | undefined>();
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { cache: "no-store", ...init });
   if (!response.ok) {
-    let msg = `HTTP ${response.status}`;
-    try {
-      const body = await response.json() as { error?: string };
-      if (body.error) msg = body.error;
-    } catch {}
-    throw new Error(msg);
+    throw new HttpStatusError(response.status, await parseHttpError(response));
   }
   return await response.json() as T;
 }

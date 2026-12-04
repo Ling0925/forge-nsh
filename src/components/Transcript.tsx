@@ -19,6 +19,8 @@ import {
   isBotSessionActive,
   isBusy,
   liveSubAgentsForActive,
+  loadEarlierSessionPage,
+  loadingEarlierSessionId,
   openBotSession,
   openNewThreadDialog,
   openReview,
@@ -209,13 +211,13 @@ function PlanStrip() {
         <View class="rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2">
           <BaseButton
             onPress={() => expanded.update((v) => !v)}
-            accessibilityLabel="Toggle task plan"
+            accessibilityLabel="展开或收起任务计划"
             class={`w-full flex-row items-center justify-between gap-2 ${focusRingClass}`}
           >
             <View class="min-w-0 flex-1 flex-row items-center gap-2">
               <Icon name="compass" size="xs" tone="accent" />
               <Text class="text-[12px] font-semibold leading-4 text-foreground">
-                Plan {completedCount()}/{totalCount()}
+                计划 {completedCount()}/{totalCount()}
               </Text>
               <If when={currentStep() !== undefined}>
                 <Text
@@ -467,6 +469,25 @@ export function Transcript() {
         >
           <If when={hasTranscriptContent()} else={<EmptyTranscript />}>
             <View class={`mx-auto w-full max-w-[780px] ${isRegular() ? "gap-6 px-6" : "gap-4 px-4"}`}>
+              <If when={activeSnapshot()?.transcript?.hasMore === true}>
+                <View class="items-center pb-1">
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    icon="refresh"
+                    disabled={connectionState() !== "online" || loadingEarlierSessionId() === activeSessionId()}
+                    label={
+                      loadingEarlierSessionId() === activeSessionId()
+                        ? "正在加载更早对话…"
+                        : `加载更早对话（前面还有 ${activeSnapshot()?.transcript?.messageOffset ?? 0} 条记录）`
+                    }
+                    onPress={() => {
+                      pinnedToBottom.set(false);
+                      void loadEarlierSessionPage();
+                    }}
+                  />
+                </View>
+              </If>
               <Each of={groupTranscriptEntries(transcriptItems())} key={(entry) => entry.id}>
                 {(entry) => <GroupedEntryRow entry={entry()} />}
               </Each>

@@ -1,3 +1,5 @@
+import { getJson, postJson } from "./http-client";
+
 export type ThreadIsolation = "shared" | "worktree" | "scratch";
 export type ThreadKind = "forge" | "pty";
 
@@ -69,31 +71,43 @@ export interface GitDiffResult {
   totalRemoved: number;
 }
 
-async function parseError(response: Response): Promise<string> {
-  try {
-    const body = await response.json() as { error?: string };
-    if (typeof body.error === "string" && body.error) return body.error;
-  } catch {
-    // Fallback to HTTP status.
-  }
-  return `HTTP ${response.status}`;
+export interface FleetMetaSnapshot {
+  threads: Record<string, ThreadMeta>;
+  settled: Record<string, string>;
+  snoozed: Record<string, number>;
+  allowedWorkspaces: readonly string[];
+  cursor?: number;
 }
 
-async function postJson<T>(path: string, body: Record<string, unknown>): Promise<T> {
-  const response = await fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) throw new Error(await parseError(response));
-  return await response.json() as T;
+export async function fleetGetMetaFull(): Promise<FleetMetaSnapshot> {
+  const data = await getJson<{
+    threads?: Record<string, ThreadMeta>;
+    settled?: Record<string, string>;
+    snoozed?: Record<string, number>;
+    allowedWorkspaces?: string[];
+    cursor?: number;
+  }>("/api/fleet/meta");
+  return {
+    threads: data.threads ?? {},
+    settled: data.settled ?? {},
+    snoozed: data.snoozed ?? {},
+    allowedWorkspaces: Array.isArray(data.allowedWorkspaces) ? data.allowedWorkspaces : [],
+    cursor: typeof data.cursor === "number" ? data.cursor : undefined,
+  };
 }
 
 export async function fleetGetMeta(): Promise<Record<string, ThreadMeta>> {
-  const response = await fetch("/api/fleet/meta", { cache: "no-store" });
-  if (!response.ok) throw new Error(await parseError(response));
-  const data = await response.json() as { threads?: Record<string, ThreadMeta> };
-  return data.threads ?? {};
+  const full = await fleetGetMetaFull();
+  return full.threads;
+}
+
+export async function fleetPatchState(input: {
+  settled?: Record<string, string>;
+  snoozed?: Record<string, number>;
+  removeSettled?: readonly string[];
+  removeSnoozed?: readonly string[];
+}): Promise<void> {
+  await postJson("/api/fleet/state/patch", input as Record<string, unknown>);
 }
 
 export async function fleetUpsertThreadMeta(meta: ThreadMeta): Promise<ThreadMeta> {
@@ -144,7 +158,8 @@ export async function gitDiff(input: {
 export async function gitCheckout(input: {
   path: string;
   branch: string;
-  activeSessionIds: readonly string[];
+  activeSessionIds?: readonly string[];
+  force?: boolean;
 }): Promise<GitStatusInfo> {
   return postJson<GitStatusInfo>("/api/git/checkout", input);
 }
@@ -194,6 +209,7 @@ export async function gitCreatePr(input: {
 export async function gitDiscardFile(input: {
   path: string;
   filePath: string;
+  force?: boolean;
 }): Promise<GitStatusInfo> {
   return postJson<GitStatusInfo>("/api/git/discard", input);
 }
@@ -243,19 +259,21 @@ export interface GitThreadSummary {
 export async function gitCreateBranch(input: {
   path: string;
   branch: string;
-  activeSessionIds: readonly string[];
+  activeSessionIds?: readonly string[];
+  force?: boolean;
 }): Promise<GitStatusInfo> {
   return postJson<GitStatusInfo>("/api/git/branch/create", input);
 }
 
-export async function gitPull(path: string): Promise<{ output: string; status: GitStatusInfo }> {
-  return postJson("/api/git/pull", { path });
+export async function gitPull(path: string, force?: boolean): Promise<{ output: string; status: GitStatusInfo }> {
+  return postJson("/api/git/pull", force ? { path, force: true } : { path });
 }
 
 export async function gitStash(input: {
   path: string;
   action: "push" | "pop" | "list";
   message?: string;
+  force?: boolean;
 }): Promise<{ ok: boolean; output?: string; entries?: readonly string[]; status?: GitStatusInfo }> {
   return postJson("/api/git/stash", input);
 }

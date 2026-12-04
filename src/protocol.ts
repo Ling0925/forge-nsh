@@ -367,6 +367,30 @@ export interface SessionSnapshot extends SessionSummary {
   agentWorktree?: AgentWorktreeInfo;
   agentTask?: string;
   forkedFrom?: string;
+  /** Renderer-only paging metadata; present when the transcript is a window into the durable log. */
+  readonly transcript?: SessionPageInfo;
+}
+
+/** Cursor into a paged transcript; `before` and `from` are mutually exclusive execution-turn boundaries. */
+export interface SessionPageRequest {
+  readonly before?: number;
+  readonly from?: number;
+}
+
+export interface SessionPageInfo {
+  readonly messageOffset: number;
+  readonly eventOffset: number;
+  readonly messageEnd: number;
+  readonly eventEnd: number;
+  readonly totalMessages: number;
+  readonly firstTurn: number;
+  readonly hasMore: boolean;
+  readonly usageBefore?: unknown;
+}
+
+export interface SessionPage {
+  readonly snapshot: SessionSnapshot;
+  readonly page: SessionPageInfo;
 }
 
 export interface ApprovalRequest {

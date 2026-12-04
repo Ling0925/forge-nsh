@@ -1,4 +1,5 @@
 import type { AttentionState } from "./fleet";
+import { getJson, postJson } from "./http-client";
 import { pageOrigin } from "./protocol";
 
 export interface PairedDevice {
@@ -44,78 +45,38 @@ export interface PtyPaneSummary {
   updatedAt: string;
 }
 
-async function parseError(response: Response): Promise<string> {
-  try {
-    const body = await response.json() as { error?: string };
-    if (typeof body.error === "string" && body.error) return body.error;
-  } catch {
-    // Fallback below.
-  }
-  return `HTTP ${response.status}`;
-}
-
 export async function authStatus(): Promise<AuthStatus> {
-  const response = await fetch("/api/auth/status", { cache: "no-store" });
-  if (!response.ok) throw new Error(await parseError(response));
-  return await response.json() as AuthStatus;
+  return getJson<AuthStatus>("/api/auth/status");
 }
 
 export async function authPair(input: { code?: string; token?: string; label?: string }): Promise<AuthStatus> {
-  const response = await fetch("/api/auth/pair", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  if (!response.ok) throw new Error(await parseError(response));
-  const data = await response.json() as { status: AuthStatus };
+  const data = await postJson<{ status: AuthStatus }>("/api/auth/pair", input as Record<string, unknown>);
   return data.status;
 }
 
 export async function authLogout(): Promise<void> {
-  await fetch("/api/auth/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  await postJson("/api/auth/logout", {});
 }
 
 export async function authRotateCode(): Promise<{ pairingCode: string; pairingToken: string }> {
-  const response = await fetch("/api/auth/rotate", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: "{}",
-  });
-  if (!response.ok) throw new Error(await parseError(response));
-  return await response.json() as { pairingCode: string; pairingToken: string };
+  return postJson<{ pairingCode: string; pairingToken: string }>("/api/auth/rotate", {});
 }
 
 export async function authRevokeDevice(id: string): Promise<{ ok: boolean; removed: boolean }> {
-  const response = await fetch("/api/auth/devices/revoke", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id }),
-  });
-  if (!response.ok) throw new Error(await parseError(response));
-  return await response.json() as { ok: boolean; removed: boolean };
+  return postJson<{ ok: boolean; removed: boolean }>("/api/auth/devices/revoke", { id });
 }
 
 export async function authRevokeAll(): Promise<{ pairingCode: string }> {
-  const response = await fetch("/api/auth/revoke-all", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: "{}",
-  });
-  if (!response.ok) throw new Error(await parseError(response));
-  return await response.json() as { pairingCode: string };
+  return postJson<{ pairingCode: string }>("/api/auth/revoke-all", {});
 }
 
 export async function ptyListPresets(): Promise<readonly PtyPreset[]> {
-  const response = await fetch("/api/pty/presets", { cache: "no-store" });
-  if (!response.ok) throw new Error(await parseError(response));
-  const data = await response.json() as { presets?: PtyPreset[] };
+  const data = await getJson<{ presets?: PtyPreset[] }>("/api/pty/presets");
   return data.presets ?? [];
 }
 
 export async function ptyListPanes(): Promise<readonly PtyPaneSummary[]> {
-  const response = await fetch("/api/pty/panes", { cache: "no-store" });
-  if (!response.ok) throw new Error(await parseError(response));
-  const data = await response.json() as { panes?: PtyPaneSummary[] };
+  const data = await getJson<{ panes?: PtyPaneSummary[] }>("/api/pty/panes");
   return data.panes ?? [];
 }
 
@@ -130,65 +91,31 @@ export async function ptySpawnPane(input: {
   cols?: number;
   rows?: number;
 }): Promise<PtyPaneSummary> {
-  const response = await fetch("/api/pty/panes/spawn", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  if (!response.ok) throw new Error(await parseError(response));
-  const data = await response.json() as { pane: PtyPaneSummary };
+  const data = await postJson<{ pane: PtyPaneSummary }>("/api/pty/panes/spawn", input as Record<string, unknown>);
   return data.pane;
 }
 
 export async function ptySendInput(paneId: string, data: string): Promise<void> {
-  const response = await fetch("/api/pty/panes/input", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ paneId, data }),
-  });
-  if (!response.ok) throw new Error(await parseError(response));
+  await postJson("/api/pty/panes/input", { paneId, data });
 }
 
 export async function ptySettlePane(paneId: string): Promise<PtyPaneSummary> {
-  const response = await fetch("/api/pty/panes/settle", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ paneId }),
-  });
-  if (!response.ok) throw new Error(await parseError(response));
-  const data = await response.json() as { pane: PtyPaneSummary };
+  const data = await postJson<{ pane: PtyPaneSummary }>("/api/pty/panes/settle", { paneId });
   return data.pane;
 }
 
 export async function ptyRestartPane(paneId: string): Promise<PtyPaneSummary> {
-  const response = await fetch("/api/pty/panes/restart", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ paneId }),
-  });
-  if (!response.ok) throw new Error(await parseError(response));
-  const data = await response.json() as { pane: PtyPaneSummary };
+  const data = await postJson<{ pane: PtyPaneSummary }>("/api/pty/panes/restart", { paneId });
   return data.pane;
 }
 
 export async function ptyReadTail(paneId: string, lines = 120): Promise<string> {
-  const response = await fetch("/api/pty/panes/read", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ paneId, lines }),
-  });
-  if (!response.ok) throw new Error(await parseError(response));
-  const data = await response.json() as { text?: string };
+  const data = await postJson<{ text?: string }>("/api/pty/panes/read", { paneId, lines });
   return data.text ?? "";
 }
 
 export async function ptyKillPane(paneId: string): Promise<void> {
-  const response = await fetch("/api/pty/panes/kill", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ paneId }),
-  });
-  if (!response.ok) throw new Error(await parseError(response));
+  await postJson("/api/pty/panes/kill", { paneId });
 }
 
 export function wsOrigin(): string {
@@ -199,6 +126,7 @@ export function openPtyWebSocket(paneId: string): WebSocket {
   return new WebSocket(`${wsOrigin()}/api/pty/ws?paneId=${encodeURIComponent(paneId)}`);
 }
 
-export function openFleetEventsWebSocket(): WebSocket {
-  return new WebSocket(`${wsOrigin()}/api/fleet/events`);
+export function openFleetEventsWebSocket(cursor?: number): WebSocket {
+  const query = typeof cursor === "number" && cursor > 0 ? `?cursor=${encodeURIComponent(String(cursor))}` : "";
+  return new WebSocket(`${wsOrigin()}/api/fleet/events${query}`);
 }

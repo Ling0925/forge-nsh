@@ -286,7 +286,7 @@ export async function pullActiveGit(): Promise<boolean> {
   gitActionMessage.set(undefined);
   try {
     const res = await gitPull(path);
-    const msg = res.output.split("\n")[0] || "Pulled latest";
+    const msg = res.output.split("\n")[0] || "已拉取最新代码";
     gitActionMessage.set(msg);
     showToast(msg, { tone: "primary" });
     await refreshGitForActive();
@@ -309,7 +309,7 @@ export async function stashActiveGit(action: "push" | "pop", message?: string): 
   gitActionMessage.set(undefined);
   try {
     const res = await gitStash({ path, action, message });
-    const msg = res.output?.split("\n")[0] || (action === "push" ? "Stashed changes" : "Restored stash");
+    const msg = res.output?.split("\n")[0] || (action === "push" ? "已暂存工作区变更" : "已恢复最近暂存");
     gitActionMessage.set(msg);
     showToast(msg, { tone: "primary" });
     await refreshGitForActive();
@@ -459,12 +459,14 @@ export async function discardActiveGitFile(filePath: string): Promise<boolean> {
   gitActionMessage.set(undefined);
   try {
     await gitDiscardFile({ path, filePath: filePath.trim() });
-    gitActionMessage.set(`Discarded ${filePath}`);
+    gitActionMessage.set(`已丢弃更改：${filePath}`);
     if (selectedDiffPath() === filePath) selectedDiffPath.set(undefined);
     await refreshGitForActive();
     return true;
   } catch (error) {
-    gitActionError.set(errorText(error));
+    const message = errorText(error);
+    gitActionError.set(message);
+    showToast(message, { tone: "danger" });
     return false;
   } finally {
     gitActionBusy.set(false);

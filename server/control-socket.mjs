@@ -3,6 +3,12 @@ import { chmod, unlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 
+const MAX_REQUEST_BYTES = 1024 * 1024;
+
+export function paneWaitTimeoutMs(value) {
+  return Math.max(500, Math.min(600000, Number(value) || 120000));
+}
+
 /**
  * Local Unix Domain Socket (0600) for Herdr-style Agent-to-Agent orchestration.
  * Line-delimited JSON RPC:
@@ -12,35 +18,40 @@ import { join } from "node:path";
 export function createControlSocket({ runDir, ptyManager, fleetStore, herdrBridge, gitService, log }) {
   const socketPath = join(runDir, "control.sock");
   let server;
+  const connections = new Set();
 
-  async function waitForPane({ paneId, states = ["done", "blocked"], timeoutMs = 120000 }) {
+  function waitForPane({ paneId, states = ["done", "blocked"], timeoutMs }, signal) {
     const wanted = new Set(Array.isArray(states) && states.length ? states : ["done", "blocked"]);
-    const deadline = Date.now() + Math.max(500, Math.min(600000, Number(timeoutMs) || 120000));
-
-    while (Date.now() < deadline) {
-      const current = ptyManager.listPanes().find((p) => p.id === paneId);
-      if (!current) {
-        return { pane: null, matched: true, reason: "removed" };
+    const resultFor = (pane) => {
+      if (!pane) return { pane: null, matched: true, reason: "removed" };
+      if (pane.exited || wanted.has(pane.state)) {
+        return { pane, matched: true, tail: ptyManager.readTail(paneId, 60) ?? "" };
       }
-      if (current.exited || wanted.has(current.state)) {
-        return {
-          pane: current,
-          matched: true,
-          tail: ptyManager.readTail(paneId, 60) ?? "",
-        };
-      }
-      await new Promise((done) => setTimeout(done, 250));
-    }
-    const current = ptyManager.listPanes().find((p) => p.id === paneId) ?? null;
-    return {
-      pane: current,
-      matched: false,
-      timedOut: true,
-      tail: current ? (ptyManager.readTail(paneId, 60) ?? "") : "",
     };
+    const immediate = resultFor(ptyManager.getPane(paneId));
+    if (immediate || signal.aborted) return immediate;
+
+    return new Promise((resolve) => {
+      const finish = (result) => {
+        clearTimeout(timer);
+        unsubscribe();
+        signal.removeEventListener("abort", cancel);
+        resolve(result);
+      };
+      const cancel = () => finish(undefined);
+      const unsubscribe = ptyManager.subscribePane(paneId, (pane) => {
+        const result = resultFor(pane);
+        if (result) finish(result);
+      });
+      const timer = setTimeout(() => {
+        const pane = ptyManager.getPane(paneId) ?? null;
+        finish({ pane, matched: false, timedOut: true, tail: pane ? ptyManager.readTail(paneId, 60) ?? "" : "" });
+      }, paneWaitTimeoutMs(timeoutMs));
+      signal.addEventListener("abort", cancel, { once: true });
+    });
   }
 
-  async function dispatch(method, params = {}) {
+  async function dispatch(method, params, signal) {
     switch (method) {
       case "ping":
         return { ok: true, pid: process.pid, timestamp: new Date().toISOString() };
@@ -49,11 +60,12 @@ export function createControlSocket({ runDir, ptyManager, fleetStore, herdrBridg
       case "panes.presets":
         return { presets: ptyManager.getPresets() };
       case "panes.spawn": {
-        const threadId = params.threadId || `pty-${randomUUID().slice(0, 8)}`;
+        const existingThreadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
+        const threadId = existingThreadId || `pty:${randomUUID().slice(0, 8)}`;
         const pane = await ptyManager.spawnPane({ ...params, threadId });
-        if (!params.threadId && fleetStore) {
+        if (!existingThreadId && fleetStore) {
           await fleetStore.upsertThread(threadId, {
-            engine: "pty",
+            kind: "pty",
             preset: pane.preset || params.preset || "shell",
             isolation: "shared",
             workspace: pane.cwd || params.cwd || "",
@@ -79,7 +91,7 @@ export function createControlSocket({ runDir, ptyManager, fleetStore, herdrBridg
         return { pane };
       }
       case "panes.wait":
-        return await waitForPane(params);
+        return await waitForPane(params, signal);
       case "panes.restart": {
         const pane = await ptyManager.restartPane(params.paneId);
         if (!pane) throw new Error(`Pane not found: ${params.paneId}`);
@@ -108,35 +120,49 @@ export function createControlSocket({ runDir, ptyManager, fleetStore, herdrBridg
   async function start() {
     await unlink(socketPath).catch(() => {});
     server = createServer((conn) => {
-      let buf = "";
+      const controller = new AbortController();
+      connections.add(conn);
+      conn.on("error", () => {});
+      conn.once("close", () => {
+        connections.delete(conn);
+        controller.abort();
+      });
+
+      let parts = [];
+      let size = 0;
+      const reply = (msg) => {
+        if (!conn.destroyed) conn.write(`${JSON.stringify(msg)}\n`);
+      };
       conn.on("data", (chunk) => {
-        buf += chunk.toString("utf8");
-        const lines = buf.split("\n");
-        buf = lines.pop() ?? "";
-        for (const line of lines) {
+        for (let offset = 0; offset < chunk.length;) {
+          const end = chunk.indexOf(0x0a, offset);
+          const part = chunk.subarray(offset, end < 0 ? chunk.length : end);
+          size += part.length;
+          if (size > MAX_REQUEST_BYTES) {
+            conn.destroy();
+            return;
+          }
+          parts.push(part);
+          if (end < 0) return;
+          offset = end + 1;
+          const line = Buffer.concat(parts, size).toString("utf8");
+          parts = [];
+          size = 0;
           if (!line.trim()) continue;
           void (async () => {
             let req;
             try {
               req = JSON.parse(line);
             } catch {
-              conn.write(`${JSON.stringify({ id: null, ok: false, error: "Invalid JSON" })}\n`);
+              reply({ id: null, ok: false, error: "Invalid JSON" });
               return;
             }
             const id = req?.id ?? null;
             try {
-              const result = await dispatch(req.method, req.params ?? {});
-              if (!conn.destroyed) {
-                conn.write(`${JSON.stringify({ id, ok: true, result })}\n`);
-              }
+              const result = await dispatch(req?.method, req?.params ?? {}, controller.signal);
+              reply({ id, ok: true, result });
             } catch (error) {
-              if (!conn.destroyed) {
-                conn.write(`${JSON.stringify({
-                  id,
-                  ok: false,
-                  error: error instanceof Error ? error.message : String(error),
-                })}\n`);
-              }
+              reply({ id, ok: false, error: error instanceof Error ? error.message : String(error) });
             }
           })();
         }
@@ -156,7 +182,10 @@ export function createControlSocket({ runDir, ptyManager, fleetStore, herdrBridg
 
   async function close() {
     if (server) {
-      await new Promise((done) => server.close(() => done()));
+      await new Promise((done) => {
+        server.close(done);
+        for (const conn of connections) conn.destroy();
+      });
       server = undefined;
     }
     await unlink(socketPath).catch(() => {});

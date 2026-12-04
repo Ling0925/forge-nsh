@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
@@ -261,7 +262,7 @@ async function syntheticPatchForUntracked(cwd, filePath) {
 }
 
 export function createGitService({
-  runDir, launchWorkspace, fleetStore,
+  runDir, launchWorkspace, fleetStore, ptyManager, getActiveSessionIds,
   getAllowedRoots = createAllowedRoots({ runDir, launchWorkspace, fleetStore }),
 }) {
   const worktreesRoot = join(runDir, "worktrees");
@@ -319,6 +320,28 @@ export function createGitService({
     if (fileSearch && !getAllowedRoots().some((allowed) => isInside(root, allowed))) return undefined;
     assertAllowed(root);
     return root;
+  }
+
+  async function assertCheckoutUnlocked(checkoutRoot, { activeSessionIds = [], force } = {}) {
+    if (force === true) return;
+    const ids = getActiveSessionIds ? await getActiveSessionIds() : activeSessionIds;
+    const forge = fleetStore?.findRunningCheckoutLock(checkoutRoot, ids);
+    if (forge) {
+      const { sessionId, meta } = forge;
+      throw Object.assign(new Error(
+        `当前检出目录正由 Forge 线程${meta.title ? `「${meta.title}」` : ""}（${sessionId}）使用。请等待线程结束，或改用独立工作树。`,
+      ), { statusCode: 409, conflict: { kind: "forge", sessionId, title: meta.title, checkoutRoot } });
+    }
+    for (const pane of ptyManager?.listPanes() ?? []) {
+      if (pane.state !== "working" || pane.exited || !pane.cwd) continue;
+      let cwd;
+      try { cwd = realpathSync(pane.cwd); } catch { continue; }
+      if (!isInside(cwd, checkoutRoot)) continue;
+      const { id: paneId, threadId, title } = pane;
+      throw Object.assign(new Error(
+        `终端${title ? `「${title}」` : ""}（${paneId}）正在 ${cwd} 中运行。请等待终端完成，或改用独立工作树。`,
+      ), { statusCode: 409, conflict: { kind: "pty", paneId, threadId, title, cwd, checkoutRoot } });
+    }
   }
 
   async function ensureManagedDirectory(path) {
@@ -587,19 +610,13 @@ export function createGitService({
     };
   }
 
-  async function checkout({ path: inputPath, branch, activeSessionIds = [] }) {
+  async function checkout({ path: inputPath, branch, activeSessionIds, force }) {
     assertSafeGitRef(branch, "branch name");
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
 
-    // Branch Collision Guardrail: block switching branch while another session is actively running in this checkout.
-    const lock = fleetStore.findRunningCheckoutLock(dir, activeSessionIds);
-    if (lock) {
-      const err = new Error(`Checkout is locked by active thread (${lock.sessionId.slice(0, 8)}). Create an isolated worktree instead.`);
-      err.statusCode = 409;
-      throw err;
-    }
+    await assertCheckoutUnlocked(repoRoot, { activeSessionIds, force });
 
     const res = await runGit(["checkout", branch, "--"], dir);
     if (!res.ok) throw new Error(res.stderr.trim() || `git checkout failed (${res.exitCode})`);
@@ -683,7 +700,7 @@ export function createGitService({
     };
   }
 
-  async function discardFile({ path: inputPath, filePath }) {
+  async function discardFile({ path: inputPath, filePath, activeSessionIds, force }) {
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
@@ -694,6 +711,7 @@ export function createGitService({
     assertOutsideGitMetadata(candidate, repoRoot);
     const rel = relative(repoRoot, candidate);
     const statusInfo = await status(repoRoot);
+    await assertCheckoutUnlocked(repoRoot, { activeSessionIds, force });
     const target = await resolveFileParent(candidate, repoRoot);
     assertOutsideGitMetadata(target, repoRoot);
     invalidateFileSearch(repoRoot);
@@ -990,25 +1008,20 @@ export function createGitService({
     return { path: dir, runner, scripts: scripts.slice(0, 40) };
   }
 
-  async function createBranch({ path: inputPath, branch, baseRef, activeSessionIds = [] }) {
+  async function createBranch({ path: inputPath, branch, baseRef, activeSessionIds, force }) {
     assertSafeGitRef(branch, "branch name");
     if (baseRef !== undefined) assertSafeGitRef(baseRef, "base ref");
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
-    const lock = fleetStore.findRunningCheckoutLock(dir, activeSessionIds);
-    if (lock) {
-      const err = new Error(`Checkout is locked by active thread (${lock.sessionId.slice(0, 8)}). Create a worktree instead.`);
-      err.statusCode = 409;
-      throw err;
-    }
+    await assertCheckoutUnlocked(repoRoot, { activeSessionIds, force });
     const res = await runGit(["checkout", "-b", branch, ...(baseRef === undefined ? [] : [baseRef]), "--"], dir);
     if (!res.ok) throw new Error((res.stderr || res.stdout).trim() || "git checkout -b failed");
     invalidateFileSearch(repoRoot);
     return await status(dir);
   }
 
-  async function pull({ path: inputPath, remote, branch }) {
+  async function pull({ path: inputPath, remote, branch, activeSessionIds, force }) {
     if (remote !== undefined) assertSafeRemote(remote);
     if (branch !== undefined) assertSafeGitRef(branch, "branch name");
     const targetRemote = remote ?? (branch === undefined ? undefined : "origin");
@@ -1016,6 +1029,7 @@ export function createGitService({
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
     if (targetRemote !== undefined) await requireConfiguredRemote(targetRemote, repoRoot);
+    await assertCheckoutUnlocked(repoRoot, { activeSessionIds, force });
     const res = await runGit(["pull", "--ff-only", "--", ...[targetRemote, branch].filter((value) => value !== undefined)], repoRoot, 60000);
     if (!res.ok) throw new Error((res.stderr || res.stdout).trim() || "git pull failed");
     invalidateFileSearch(repoRoot);
@@ -1025,10 +1039,11 @@ export function createGitService({
     };
   }
 
-  async function stash({ path: inputPath, action = "list", message }) {
+  async function stash({ path: inputPath, action = "list", message, activeSessionIds, force }) {
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
+    if (action === "push" || action === "pop") await assertCheckoutUnlocked(repoRoot, { activeSessionIds, force });
     if (action === "push") {
       const args = ["stash", "push", "-u"];
       if (typeof message === "string" && message.trim()) args.push("-m", message.trim());

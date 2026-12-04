@@ -1,6 +1,7 @@
 import { batch, computed, signal, UrlScheme } from "nsh";
 import { ATTENTION_PRIORITY, type AttentionState, rollupAttention } from "./fleet";
 import { errorText } from "./format";
+import type { ThreadMeta } from "./git-client";
 import {
   authPair,
   authStatus,
@@ -176,6 +177,39 @@ export async function refreshPtyState(): Promise<void> {
 }
 
 let fleetReconnectAttempt = 0;
+let fleetEventCursor = 0;
+
+export type FleetSyncEvent =
+  | {
+      type: "hello";
+      threads?: Record<string, ThreadMeta>;
+      settled?: Record<string, string>;
+      snoozed?: Record<string, number>;
+    }
+  | { type: "thread_updated"; thread: ThreadMeta }
+  | { type: "thread_deleted"; sessionId: string }
+  | {
+      type: "fleet_state_updated";
+      settled?: Record<string, string>;
+      snoozed?: Record<string, number>;
+    };
+
+const fleetSyncListeners = new Set<(event: FleetSyncEvent) => void>();
+
+export function onFleetMetaEvent(listener: (event: FleetSyncEvent) => void): () => void {
+  fleetSyncListeners.add(listener);
+  return () => fleetSyncListeners.delete(listener);
+}
+
+function emitFleetSync(event: FleetSyncEvent): void {
+  for (const listener of fleetSyncListeners) {
+    try {
+      listener(event);
+    } catch {
+      // Keep WS message dispatch resilient.
+    }
+  }
+}
 
 function nextBackoffMs(attempt: number, baseMs = 1200, maxMs = 15000): number {
   const raw = Math.min(maxMs, baseMs * Math.pow(2, Math.min(attempt, 5)));
@@ -192,7 +226,7 @@ export function connectFleetEvents(): void {
     fleetReconnectTimer = undefined;
   }
   try {
-    const socket = openFleetEventsWebSocket();
+    const socket = openFleetEventsWebSocket(fleetEventCursor > 0 ? fleetEventCursor : undefined);
     fleetSocket = socket;
     socket.onopen = () => {
       if (fleetSocket !== socket) return;
@@ -203,20 +237,45 @@ export function connectFleetEvents(): void {
       try {
         const msg = JSON.parse(event.data) as {
           type?: string;
+          cursor?: number;
           panes?: PtyPaneSummary[];
           presets?: PtyPreset[];
           pane?: PtyPaneSummary;
           paneId?: string;
+          threads?: Record<string, ThreadMeta>;
+          thread?: ThreadMeta;
+          sessionId?: string;
+          settled?: Record<string, string>;
+          snoozed?: Record<string, number>;
         };
+        if (typeof msg.cursor === "number" && msg.cursor > fleetEventCursor) {
+          fleetEventCursor = msg.cursor;
+        }
         if (msg.type === "hello") {
           batch(() => {
             if (Array.isArray(msg.panes)) ptyPanes.set(msg.panes);
             if (Array.isArray(msg.presets)) ptyPresets.set(msg.presets);
           });
+          emitFleetSync({
+            type: "hello",
+            threads: msg.threads,
+            settled: msg.settled,
+            snoozed: msg.snoozed,
+          });
         } else if ((msg.type === "pane_created" || msg.type === "pane_updated") && msg.pane) {
           upsertPane(msg.pane);
         } else if (msg.type === "pane_removed" && msg.paneId) {
           removePaneLocal(msg.paneId);
+        } else if (msg.type === "thread_updated" && msg.thread) {
+          emitFleetSync({ type: "thread_updated", thread: msg.thread });
+        } else if (msg.type === "thread_deleted" && msg.sessionId) {
+          emitFleetSync({ type: "thread_deleted", sessionId: msg.sessionId });
+        } else if (msg.type === "fleet_state_updated") {
+          emitFleetSync({
+            type: "fleet_state_updated",
+            settled: msg.settled,
+            snoozed: msg.snoozed,
+          });
         } else if (msg.type === "git_pulse") {
           gitPulseTick.update((n) => n + 1);
         }

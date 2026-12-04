@@ -312,19 +312,39 @@ export function describeTool(name: string): { label: string; category: ToolCateg
   }
 }
 
+const MAX_PARSE_CACHE = 256;
+const commandResultCache = new Map<string, CommandResultSummary | undefined>();
+const toolArgsCache = new Map<string, { summary: string; pretty?: string }>();
+
+function cacheSet<V>(cache: Map<string, V>, key: string, value: V): V {
+  if (cache.size >= MAX_PARSE_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+  return value;
+}
+
 export function parseCommandResult(rawOutput: string | undefined): CommandResultSummary | undefined {
   if (!rawOutput) return undefined;
+  if (rawOutput.length <= 16_384 && commandResultCache.has(rawOutput)) {
+    return commandResultCache.get(rawOutput);
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawOutput);
   } catch {
-    return undefined;
+    return rawOutput.length <= 16_384 ? cacheSet(commandResultCache, rawOutput, undefined) : undefined;
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return rawOutput.length <= 16_384 ? cacheSet(commandResultCache, rawOutput, undefined) : undefined;
+  }
   const record = parsed as Record<string, unknown>;
   const hasCommandShape = "stdout" in record || "stderr" in record || "exit_code" in record;
-  if (!hasCommandShape) return undefined;
-  return {
+  if (!hasCommandShape) {
+    return rawOutput.length <= 16_384 ? cacheSet(commandResultCache, rawOutput, undefined) : undefined;
+  }
+  const result: CommandResultSummary = {
     stdout: typeof record.stdout === "string" ? clampText(record.stdout, 4000) : "",
     stderr: typeof record.stderr === "string" ? clampText(record.stderr, 4000) : "",
     exitCode: typeof record.exit_code === "number" ? record.exit_code : null,
@@ -334,28 +354,35 @@ export function parseCommandResult(rawOutput: string | undefined): CommandResult
     ...(typeof record.spawn_failed === "boolean" ? { spawnFailed: record.spawn_failed } : {}),
     ...(typeof record.preview_truncated === "boolean" ? { previewTruncated: record.preview_truncated } : {}),
   };
+  return rawOutput.length <= 16_384 ? cacheSet(commandResultCache, rawOutput, result) : result;
 }
 
 export function summarizeToolArguments(name: string, rawArgs: string): { summary: string; pretty?: string } {
   const trimmed = rawArgs.trim();
   if (!trimmed) return { summary: "" };
+  const cacheKey = trimmed.length <= 16_384 ? `${name}\0${trimmed}` : undefined;
+  if (cacheKey && toolArgsCache.has(cacheKey)) {
+    return toolArgsCache.get(cacheKey)!;
+  }
+  const finish = (value: { summary: string; pretty?: string }) =>
+    cacheKey ? cacheSet(toolArgsCache, cacheKey, value) : value;
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    return {
+    return finish({
       summary: oneLine(trimmed, 64),
       pretty: clampText(trimmed, 4000),
-    };
+    });
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     const pretty = clampText(JSON.stringify(parsed, null, 2) ?? trimmed, 4000);
-    return {
+    return finish({
       summary: oneLine(typeof parsed === "string" ? parsed : trimmed, 64),
       pretty,
-    };
+    });
   }
 
   const record = parsed as Record<string, unknown>;
@@ -364,36 +391,38 @@ export function summarizeToolArguments(name: string, rawArgs: string): { summary
   for (const key of PATH_KEYS) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {
-      return { summary: compactPath(value.trim(), 56), pretty };
+      return finish({ summary: compactPath(value.trim(), 56), pretty });
     }
   }
   for (const key of COMMAND_KEYS) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {
-      return { summary: oneLine(value.trim(), 72), pretty };
+      return finish({ summary: oneLine(value.trim(), 72), pretty });
     }
     if (Array.isArray(value) && value.length > 0) {
       const joined = value.filter((item): item is string => typeof item === "string").join(" ");
-      if (joined.trim()) return { summary: oneLine(redactCommandArguments(joined.trim().split(/\s+/)).join(" "), 72), pretty };
+      if (joined.trim()) {
+        return finish({ summary: oneLine(redactCommandArguments(joined.trim().split(/\s+/)).join(" "), 72), pretty });
+      }
     }
   }
   for (const key of TEXT_KEYS) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {
-      return { summary: oneLine(value.trim(), 64), pretty };
+      return finish({ summary: oneLine(value.trim(), 64), pretty });
     }
   }
 
   const firstKey = Object.keys(record)[0];
-  if (!firstKey) return { summary: "" };
+  if (!firstKey) return finish({ summary: "" });
   const firstValue = record[firstKey];
   const compactValue = typeof firstValue === "string"
     ? oneLine(firstValue, 48)
     : oneLine(JSON.stringify(firstValue) ?? "", 48);
-  return {
+  return finish({
     summary: compactValue ? `${firstKey}: ${compactValue}` : firstKey,
     pretty,
-  };
+  });
 }
 
 export function formatDuration(ms: number | undefined): string | undefined {
@@ -407,8 +436,8 @@ export function formatDuration(ms: number | undefined): string | undefined {
 }
 
 export function formatCharCount(chars: number): string {
-  if (chars >= 1000) return `${(chars / 1000).toFixed(1).replace(/\.0$/, "")}k chars`;
-  return `${chars} chars`;
+  if (chars >= 1000) return `${(chars / 1000).toFixed(1).replace(/\.0$/, "")}k 字`;
+  return `${chars} 字`;
 }
 
 function mapChanges(changes: readonly FileChangeSummary[] | undefined): readonly ToolChangeItem[] | undefined {
@@ -539,10 +568,14 @@ export function buildTranscriptItems(
     ingestNotice(extra.timestamp, extra.notice);
   }
 
+  const messageOffset = snapshot.transcript?.messageOffset ?? 0;
   const noticesByIndex = new Map<number, DispatcherNoticeTranscriptItem[]>();
   for (const entry of rawNotices) {
+    if (entry.notice.messageIndex !== undefined && entry.notice.messageIndex < messageOffset) {
+      continue;
+    }
     const idx = entry.notice.messageIndex !== undefined
-      ? Math.max(0, Math.min(snapshot.messages.length, entry.notice.messageIndex))
+      ? Math.max(0, Math.min(snapshot.messages.length, entry.notice.messageIndex - messageOffset))
       : snapshot.messages.length;
     const approvalId = entry.notice.approval?.id;
     const resolvedApproved = approvalId !== undefined ? resolvedApprovals.get(approvalId) : undefined;
@@ -565,12 +598,13 @@ export function buildTranscriptItems(
   };
 
   for (const [index, message] of snapshot.messages.entries()) {
+    const absIndex = messageOffset + index;
     flushNoticesAt(index);
     if (message.role === "system") continue;
 
     if (message.role === "user") {
       items.push({
-        id: `${snapshot.id}:user-${index}`,
+        id: `${snapshot.id}:user-${absIndex}`,
         kind: "user",
         text: message.content,
         ...(message.images?.length ? { attachments: message.images.length } : {}),
@@ -584,7 +618,7 @@ export function buildTranscriptItems(
       const genId = message.generationId;
       if (reasoning) {
         items.push({
-          id: genId ? `${snapshot.id}:reasoning-gen:${genId}` : `${snapshot.id}:reasoning-${index}`,
+          id: genId ? `${snapshot.id}:reasoning-gen:${genId}` : `${snapshot.id}:reasoning-${absIndex}`,
           kind: "reasoning",
           text: clampText(reasoning, 8000),
           charCount: reasoning.length,
@@ -593,7 +627,7 @@ export function buildTranscriptItems(
       }
       if (content) {
         items.push({
-          id: genId ? `${snapshot.id}:assistant-gen:${genId}` : `${snapshot.id}:assistant-${index}`,
+          id: genId ? `${snapshot.id}:assistant-gen:${genId}` : `${snapshot.id}:assistant-${absIndex}`,
           kind: "assistant",
           text: message.content ?? content,
           model: snapshot.model,
@@ -655,7 +689,7 @@ export function buildTranscriptItems(
           };
         } else {
           items.push({
-            id: `${snapshot.id}:tools-${index}`,
+            id: `${snapshot.id}:tools-${absIndex}`,
             kind: "tool_group",
             calls,
           });
@@ -687,7 +721,7 @@ export function buildTranscriptItems(
       };
     } else {
       items.push({
-        id: `${snapshot.id}:tool-orphan-${index}`,
+        id: `${snapshot.id}:tool-orphan-${absIndex}`,
         kind: "tool_group",
         calls: [orphanItem],
       });

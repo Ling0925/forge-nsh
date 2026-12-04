@@ -74,6 +74,7 @@ export function createPtyManager({
   const ready = detectPtyPresets().then((result) => { presets = result; });
   const panes = new Map();
   const bridges = new Set();
+  const paneListeners = new Map();
   let disposed = false;
 
   function summarizePane(pane) {
@@ -97,12 +98,29 @@ export function createPtyManager({
     };
   }
 
+  function subscribePane(paneId, listener) {
+    const listeners = paneListeners.get(paneId) ?? new Set();
+    paneListeners.set(paneId, listeners);
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0 && paneListeners.get(paneId) === listeners) paneListeners.delete(paneId);
+    };
+  }
+
+  function publishPaneEvent(event) {
+    onFleetEvent?.(event);
+    for (const listener of paneListeners.get(event.pane?.id ?? event.paneId) ?? []) {
+      listener(event.pane);
+    }
+  }
+
   function broadcastPaneState(pane) {
     const summary = summarizePane(pane);
     for (const client of pane.clients) {
       client.sendJson({ type: "state", pane: summary });
     }
-    onFleetEvent?.({ type: "pane_updated", pane: summary });
+    publishPaneEvent({ type: "pane_updated", pane: summary });
   }
 
   function reevaluatePane(pane) {
@@ -257,7 +275,7 @@ export function createPtyManager({
       throw error;
     }
     const summary = summarizePane(pane);
-    onFleetEvent?.({ type: "pane_created", pane: summary });
+    publishPaneEvent({ type: "pane_created", pane: summary });
     return summary;
   }
 
@@ -273,7 +291,7 @@ export function createPtyManager({
     pane.updatedAt = new Date().toISOString();
     const summary = summarizePane(pane);
     for (const client of pane.clients) client.sendJson({ type: "exit", code, pane: summary });
-    onFleetEvent?.({ type: "pane_updated", pane: summary });
+    publishPaneEvent({ type: "pane_updated", pane: summary });
   }
 
   function attachBridgeProcess(pane) {
@@ -474,7 +492,7 @@ export function createPtyManager({
       client.close(1000, "Pane closed");
     }
     pane.clients.clear();
-    onFleetEvent?.({ type: "pane_removed", paneId });
+    publishPaneEvent({ type: "pane_removed", paneId });
     return true;
   }
 
@@ -560,6 +578,11 @@ export function createPtyManager({
     ready,
     getPresets: () => presets,
     listPanes,
+    getPane: (id) => {
+      const pane = panes.get(id);
+      return pane && summarizePane(pane);
+    },
+    subscribePane,
     spawnPane,
     restartPane,
     writeInput,
