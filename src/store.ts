@@ -81,6 +81,19 @@ import {
 
 export type { ThreadIsolation, ThreadMeta };
 import {
+  buildWorkspaceCards,
+  canNavBack,
+  canNavForward,
+  createNavHistory,
+  groupSidebarThreads,
+  type GroupSidebarThreadsResult,
+  type NavHistoryState,
+  pushNavHistory,
+  type SidebarAttentionState,
+  stepNavHistory,
+  type WorkspaceCard,
+} from "./sidebar-model";
+import {
   type AssistantTranscriptItem,
   buildTranscriptItems,
   extractToolActivity,
@@ -92,10 +105,13 @@ import { showToast } from "./toast";
 export type {
   AggregatedFileChange,
   AttentionState,
+  GroupSidebarThreadsResult,
+  NavHistoryState,
   ProjectGroup,
   SessionAttention,
   SessionDiffAggregate,
   TranscriptItem,
+  WorkspaceCard,
   WorkspaceGroup,
 };
 
@@ -328,6 +344,10 @@ export const inspectorOpen = signal(false);
 export const reviewTab = signal<ReviewTab>("changes");
 export const sidebarWidth = signal(264);
 export const reviewWidth = signal(340);
+export const navHistory = signal<NavHistoryState>(createNavHistory());
+export const canNavigateBack = computed(() => canNavBack(navHistory()));
+export const canNavigateForward = computed(() => canNavForward(navHistory()));
+export const activeCarouselCardKey = signal<string | undefined>(undefined);
 
 export const commandPaletteOpen = signal(false);
 export const quickOpenDialogOpen = signal(false);
@@ -915,6 +935,72 @@ export const workspaceGroups = computed<readonly WorkspaceGroup[]>(() => {
   return groups;
 });
 
+export const workspaceCards = computed<readonly WorkspaceCard[]>(() => {
+  const list = visibleSessions();
+  const attentionBySessionId: Record<string, SidebarAttentionState> = {};
+  for (const session of list) {
+    if (isDispatcherSession(session)) continue;
+    attentionBySessionId[session.id] = attentionFor(session).state;
+  }
+  return buildWorkspaceCards({
+    projects: projects(),
+    workspaces: allWorkspaces(),
+    sessions: list,
+    threadMetaMap: threadMetaMap(),
+    attentionBySessionId,
+    activeWorkspace: workspace() || connectInfo()?.workspace,
+  });
+});
+
+export const activeCarouselCard = computed<WorkspaceCard | undefined>(() => {
+  const cards = workspaceCards();
+  if (cards.length === 0) return undefined;
+  const key = activeCarouselCardKey();
+  if (key) {
+    const matched = cards.find((card) => card.key === key);
+    if (matched) return matched;
+  }
+  return cards[0];
+});
+
+export function setActiveCarouselCardKey(key: string | undefined): void {
+  activeCarouselCardKey.set(key);
+}
+
+export function stepCarouselCard(delta: -1 | 1): void {
+  const cards = workspaceCards();
+  if (cards.length <= 1) return;
+  const currentKey = activeCarouselCard()?.key;
+  const idx = currentKey ? cards.findIndex((c) => c.key === currentKey) : 0;
+  const nextIdx = (idx < 0 ? 0 : idx + delta + cards.length) % cards.length;
+  const target = cards[nextIdx];
+  if (target) activeCarouselCardKey.set(target.key);
+}
+
+export const sidebarThreadGroups = computed<GroupSidebarThreadsResult<SessionSummary>>(() => {
+  const list = visibleSessions();
+  const metaMap = threadMetaMap();
+  const attentionMap: Record<string, SidebarAttentionState> = {};
+  const pinnedIds: string[] = [];
+  for (const session of list) {
+    if (isDispatcherSession(session)) continue;
+    attentionMap[session.id] = attentionFor(session).state;
+    if (metaMap[session.id]?.pinned === true) {
+      pinnedIds.push(session.id);
+    }
+  }
+  const filterKey = activeCarouselCardKey();
+  const knownProjectIds = projects().map((p) => p.id);
+  return groupSidebarThreads(list, Date.now(), {
+    filterCardKey: filterKey ?? null,
+    attentionMap,
+    pinnedIds,
+    threadMetaMap: metaMap,
+    knownProjectIds,
+    includeArchived: showArchivedSessions(),
+  });
+});
+
 export const childSessionsForActive = computed<readonly SessionSummary[]>(() => {
   const id = activeSessionId();
   if (!id) return [];
@@ -1441,6 +1527,9 @@ export async function refreshSessions(): Promise<void> {
     ? current
     : visibleSession(list)?.id;
   if (selected !== current) activeSessionId.set(selected);
+  if (selected && navHistory().entries.length === 0) {
+    recordNavHistory(selected);
+  }
   if (selected) await refreshSession(selected);
 }
 
@@ -1725,12 +1814,14 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
           }
         }
         activeSessionId.set(primary.id);
+        recordNavHistory(primary.id);
         if (isPtyEngine) stageMode.set("terminal");
         scrollToBottomTick.update((n) => n + 1);
       });
       if (!isPtyEngine) {
         await refreshSessions();
         activeSessionId.set(primary.id);
+        recordNavHistory(primary.id);
       }
     }
     return created;
@@ -1821,8 +1912,47 @@ export async function manualRefresh(): Promise<void> {
 const draftsBySession = new Map<string, string>();
 const draftImagesBySession = new Map<string, readonly ImageAttachment[]>();
 
-export async function selectSession(sessionId: string): Promise<void> {
+function recordNavHistory(sessionId: string | undefined): void {
+  if (!sessionId) return;
+  const current = navHistory();
+  const next = pushNavHistory(current, sessionId);
+  if (next !== current) navHistory.set(next);
+}
+
+async function stepNavigationHistory(delta: -1 | 1): Promise<boolean> {
+  let state = navHistory();
+  const knownIds = new Set(sortedSessions().map((s) => s.id));
+  while (true) {
+    const stepped = stepNavHistory(state, delta);
+    if (!stepped.sessionId) return false;
+    state = stepped.state;
+    if (knownIds.size === 0 || knownIds.has(stepped.sessionId)) {
+      navHistory.set(state);
+      await selectSession(stepped.sessionId, { recordHistory: false });
+      return true;
+    }
+  }
+}
+
+export async function navigateBack(): Promise<boolean> {
+  return stepNavigationHistory(-1);
+}
+
+export async function navigateForward(): Promise<boolean> {
+  return stepNavigationHistory(1);
+}
+
+export async function selectSession(
+  sessionId: string,
+  options?: { recordHistory?: boolean },
+): Promise<void> {
   const prevId = activeSessionId();
+  if (options?.recordHistory !== false) {
+    if (prevId && prevId !== sessionId && navHistory().entries.length === 0) {
+      recordNavHistory(prevId);
+    }
+    recordNavHistory(sessionId);
+  }
   if (prevId && prevId !== sessionId) {
     const draft = composerText();
     if (draft.trim().length > 0) draftsBySession.set(prevId, draft);
@@ -2026,10 +2156,12 @@ export async function createSession(
       }
       putSnapshot(snapshot);
       activeSessionId.set(snapshot.id);
+      recordNavHistory(snapshot.id);
       scrollToBottomTick.update((n) => n + 1);
     });
     await refreshSessions();
     activeSessionId.set(snapshot.id);
+    recordNavHistory(snapshot.id);
     if (!snapshots()[snapshot.id]) putSnapshot(snapshot);
     return snapshot;
   } catch (error) {
@@ -2113,6 +2245,7 @@ export async function forkSession(sessionId: string): Promise<void> {
     putSnapshot(snapshot);
     await refreshSessions();
     activeSessionId.set(snapshot.id);
+    recordNavHistory(snapshot.id);
     scrollToBottomTick.update((n) => n + 1);
   } catch (error) {
     lastError.set(errorText(error));
@@ -2500,6 +2633,7 @@ export async function openBotSession(): Promise<void> {
         sessions.set(sortSessions([snapshot, ...sessions()]));
       }
       activeSessionId.set(snapshot.id);
+      recordNavHistory(snapshot.id);
       stageMode.set("chat");
       sidebarOpen.set(false);
     });

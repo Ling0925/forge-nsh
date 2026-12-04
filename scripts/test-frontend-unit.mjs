@@ -126,3 +126,418 @@ describe("Reicon monochrome SVG icons", () => {
     }
   });
 });
+
+describe("sidebar-model: thread navigation history stack", () => {
+  it("initializes empty and reports cannot navigate back or forward", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    const empty = mod.createNavHistory();
+    assert.deepEqual(empty, { entries: [], index: -1 });
+    assert.equal(mod.canNavBack(empty), false);
+    assert.equal(mod.canNavForward(empty), false);
+    assert.equal(mod.stepNavHistory(empty, -1).sessionId, undefined);
+    assert.equal(mod.stepNavHistory(empty, 1).sessionId, undefined);
+  });
+
+  it("deduplicates consecutive identical IDs, ignores blanks, and steps back/forward without re-pushing", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    let state = mod.createNavHistory();
+    state = mod.pushNavHistory(state, "   ");
+    assert.deepEqual(state, { entries: [], index: -1 });
+
+    state = mod.pushNavHistory(state, "s1");
+    state = mod.pushNavHistory(state, "s1");
+    assert.deepEqual(state, { entries: ["s1"], index: 0 });
+    assert.equal(mod.canNavBack(state), false);
+
+    state = mod.pushNavHistory(state, "s2");
+    state = mod.pushNavHistory(state, "s3");
+    assert.deepEqual(state, { entries: ["s1", "s2", "s3"], index: 2 });
+    assert.equal(mod.canNavBack(state), true);
+    assert.equal(mod.canNavForward(state), false);
+
+    const back1 = mod.stepNavHistory(state, -1);
+    assert.equal(back1.sessionId, "s2");
+    assert.deepEqual(back1.state, { entries: ["s1", "s2", "s3"], index: 1 });
+    assert.equal(mod.canNavBack(back1.state), true);
+    assert.equal(mod.canNavForward(back1.state), true);
+
+    // Pushing the current active ID at index 1 preserves the forward branch
+    const noopPush = mod.pushNavHistory(back1.state, "s2");
+    assert.deepEqual(noopPush, { entries: ["s1", "s2", "s3"], index: 1 });
+
+    const back2 = mod.stepNavHistory(back1.state, -1);
+    assert.equal(back2.sessionId, "s1");
+    assert.equal(back2.state.index, 0);
+    assert.equal(mod.canNavBack(back2.state), false);
+    assert.equal(mod.canNavForward(back2.state), true);
+
+    const fwd1 = mod.stepNavHistory(back2.state, 1);
+    assert.equal(fwd1.sessionId, "s2");
+    assert.deepEqual(fwd1.state, { entries: ["s1", "s2", "s3"], index: 1 });
+  });
+
+  it("truncates forward branch after stepping back and caps length cleanly", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    let state = mod.createNavHistory("s1");
+    state = mod.pushNavHistory(state, "s2");
+    state = mod.pushNavHistory(state, "s3");
+    const back = mod.stepNavHistory(state, -1);
+    assert.equal(back.sessionId, "s2");
+
+    const branched = mod.pushNavHistory(back.state, "s4");
+    assert.deepEqual(branched, { entries: ["s1", "s2", "s4"], index: 2 });
+    assert.equal(mod.canNavForward(branched), false);
+
+    let capped = mod.createNavHistory();
+    for (const id of ["a", "b", "c", "d", "e"]) {
+      capped = mod.pushNavHistory(capped, id, 3);
+    }
+    assert.deepEqual(capped, { entries: ["c", "d", "e"], index: 2 });
+
+    let defaultCapped = mod.createNavHistory();
+    for (let i = 0; i < 65; i += 1) {
+      defaultCapped = mod.pushNavHistory(defaultCapped, `t-${i}`);
+    }
+    assert.equal(defaultCapped.entries.length, mod.DEFAULT_NAV_HISTORY_CAP);
+    assert.equal(defaultCapped.index, mod.DEFAULT_NAV_HISTORY_CAP - 1);
+    assert.equal(defaultCapped.entries[0], `t-${65 - mod.DEFAULT_NAV_HISTORY_CAP}`);
+  });
+});
+
+describe("sidebar-model: workspace card carousel", () => {
+  it("unifies projects, standalone workspaces, and scratch into ordered cards with 01/N labels and counts", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    const cards = mod.buildWorkspaceCards({
+      projects: [
+        {
+          id: "proj-1",
+          name: "WMS Core",
+          primaryWorkspace: "/repos/wms",
+          updatedAt: "2026-12-03T10:00:00.000Z",
+        },
+      ],
+      workspaces: ["/repos/alpha", "/repos/beta"],
+      sessions: [
+        {
+          id: "s-proj-blocked",
+          title: "Fix lock",
+          workspace: "/repos/wms",
+          projectId: "proj-1",
+          updatedAt: "2026-12-04T09:00:00.000Z",
+          status: "awaiting_approval",
+        },
+        {
+          id: "s-proj-idle",
+          title: "Docs",
+          workspace: "/repos/wms",
+          projectId: "proj-1",
+          updatedAt: "2026-12-03T09:00:00.000Z",
+          status: "idle",
+        },
+        {
+          id: "s-ws-working",
+          title: "Build UI",
+          workspace: "/repos/alpha",
+          updatedAt: "2026-12-04T08:00:00.000Z",
+          status: "running",
+        },
+        {
+          id: "s-scratch-1",
+          title: "Quick test",
+          workspace: "/tmp/scratch-1",
+          updatedAt: "2026-12-04T07:00:00.000Z",
+          status: "completed",
+        },
+        {
+          id: "s-dispatcher",
+          title: "Dispatcher",
+          workspace: "/repos/alpha",
+          updatedAt: "2026-12-04T11:00:00.000Z",
+          status: "running",
+          agentRole: { kind: "dispatcher", ownerId: "root" },
+        },
+        {
+          id: "s-child",
+          title: "Subagent",
+          workspace: "/repos/alpha",
+          parentSessionId: "s-ws-working",
+          updatedAt: "2026-12-04T11:00:00.000Z",
+          status: "running",
+        },
+      ],
+      threadMetaMap: {
+        "s-scratch-1": {
+          sessionId: "s-scratch-1",
+          isolation: "scratch",
+          workspace: "/tmp/scratch-1",
+        },
+      },
+      attentionBySessionId: {
+        "s-proj-blocked": "blocked",
+        "s-proj-idle": "idle",
+        "s-ws-working": "working",
+        "s-scratch-1": "done",
+      },
+    });
+
+    assert.equal(cards.length, 4);
+    assert.deepEqual(
+      cards.map((c) => ({
+        key: c.key,
+        kind: c.kind,
+        title: c.title,
+        indexLabel: c.indexLabel,
+        threadCount: c.threadCount,
+        attentionCount: c.attentionCount,
+      })),
+      [
+        {
+          key: "project:proj-1",
+          kind: "project",
+          title: "WMS Core",
+          indexLabel: "01/04",
+          threadCount: 2,
+          attentionCount: 1,
+        },
+        {
+          key: "workspace:/repos/alpha",
+          kind: "workspace",
+          title: "alpha",
+          indexLabel: "02/04",
+          threadCount: 1,
+          attentionCount: 1,
+        },
+        {
+          key: "workspace:/repos/beta",
+          kind: "workspace",
+          title: "beta",
+          indexLabel: "03/04",
+          threadCount: 0,
+          attentionCount: 0,
+        },
+        {
+          key: "scratch",
+          kind: "scratch",
+          title: "临时目录",
+          indexLabel: "04/04",
+          threadCount: 1,
+          attentionCount: 1,
+        },
+      ],
+    );
+    assert.equal(cards[0].subtitle, "2 个线程");
+    assert.equal(cards[0].projectId, "proj-1");
+    assert.equal(cards[0].workspacePath, "/repos/wms");
+  });
+
+  it("formats double-digit card counters cleanly (02/12) and omits scratch when empty", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    const workspaces = Array.from({ length: 12 }, (_, i) => `/repos/ws-${i + 1}`);
+    const cards = mod.buildWorkspaceCards({ workspaces, sessions: [] });
+    assert.equal(cards.length, 12);
+    assert.equal(cards[0].indexLabel, "01/12");
+    assert.equal(cards[1].indexLabel, "02/12");
+    assert.equal(cards[11].indexLabel, "12/12");
+    assert.equal(cards.some((c) => c.kind === "scratch"), false);
+  });
+});
+
+describe("sidebar-model: 3-bucket deduplicated thread grouping", () => {
+  it("assigns every visible session to exactly one bucket and deduplicates conflicting IDs", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    const nowMs = Date.parse("2026-12-04T12:00:00.000Z");
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    const exactSevenDaysIso = new Date(nowMs - sevenDaysMs).toISOString();
+    const olderIso = new Date(nowMs - sevenDaysMs - 1000).toISOString();
+
+    const result = mod.groupSidebarThreads(
+      [
+        {
+          id: "s-blocked",
+          title: "Blocked",
+          workspace: "/repos/a",
+          updatedAt: "2026-12-04T10:00:00.000Z",
+          status: "awaiting_approval",
+        },
+        // Duplicate ID with different status must not create a second row
+        {
+          id: "s-blocked",
+          title: "Blocked stale duplicate",
+          workspace: "/repos/a",
+          updatedAt: "2026-12-01T10:00:00.000Z",
+          status: "idle",
+        },
+        {
+          id: "s-working",
+          title: "Working",
+          workspace: "/repos/a",
+          updatedAt: "2026-12-04T11:00:00.000Z",
+          status: "running",
+        },
+        {
+          id: "s-pinned-old",
+          title: "Pinned old",
+          workspace: "/repos/a",
+          updatedAt: olderIso,
+          status: "idle",
+        },
+        {
+          id: "s-recent-done",
+          title: "Recent done",
+          workspace: "/repos/a",
+          updatedAt: exactSevenDaysIso,
+          status: "completed",
+        },
+        {
+          id: "s-older",
+          title: "Older",
+          workspace: "/repos/a",
+          updatedAt: olderIso,
+          status: "idle",
+        },
+        {
+          id: "s-archived-recent",
+          title: "Archived recent",
+          workspace: "/repos/a",
+          updatedAt: "2026-12-04T11:30:00.000Z",
+          status: "idle",
+          archived: true,
+        },
+        {
+          id: "s-dispatcher",
+          title: "Dispatcher",
+          workspace: "/repos/a",
+          updatedAt: "2026-12-04T11:50:00.000Z",
+          status: "running",
+          agentRole: { kind: "dispatcher", ownerId: "root" },
+        },
+        {
+          id: "s-child",
+          title: "Child",
+          workspace: "/repos/a",
+          parentSessionId: "s-working",
+          updatedAt: "2026-12-04T11:55:00.000Z",
+          status: "running",
+        },
+      ],
+      nowMs,
+      {
+        attentionMap: {
+          "s-blocked": "blocked",
+          "s-working": "working",
+          "s-pinned-old": "idle",
+          "s-recent-done": "done",
+          "s-older": "idle",
+          "s-archived-recent": "idle",
+        },
+        pinnedIds: new Set(["s-pinned-old"]),
+      },
+    );
+
+    assert.deepEqual(
+      result.active.map((s) => s.id),
+      ["s-blocked", "s-working", "s-pinned-old"],
+    );
+    assert.deepEqual(
+      result.recent.map((s) => s.id),
+      ["s-recent-done"],
+    );
+    assert.deepEqual(
+      result.older.map((s) => s.id),
+      ["s-archived-recent", "s-older"],
+    );
+    assert.deepEqual(
+      result.groups.map((g) => g.label),
+      ["进行中", "过去 7 天", "以往的对话"],
+    );
+    assert.equal(result.totalCount, 6);
+
+    // Verify disjointness across all buckets
+    const allIds = result.groups.flatMap((g) => g.sessions.map((s) => s.id));
+    assert.equal(new Set(allIds).size, allIds.length);
+  });
+
+  it("filters grouped threads accurately by project, workspace, and scratch card keys", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    const nowMs = Date.parse("2026-12-04T12:00:00.000Z");
+    const sessions = [
+      {
+        id: "s-proj",
+        title: "Proj thread",
+        workspace: "/repos/a",
+        projectId: "p1",
+        updatedAt: "2026-12-04T11:00:00.000Z",
+        status: "running",
+      },
+      {
+        id: "s-ws-a",
+        title: "WS A thread",
+        workspace: "/repos/a",
+        updatedAt: "2026-12-04T10:00:00.000Z",
+        status: "idle",
+      },
+      {
+        id: "s-scratch",
+        title: "Scratch thread",
+        workspace: "/tmp/sc-1",
+        updatedAt: "2026-12-04T09:00:00.000Z",
+        status: "idle",
+      },
+    ];
+    const meta = {
+      "s-scratch": { sessionId: "s-scratch", isolation: "scratch", workspace: "/tmp/sc-1" },
+    };
+    const knownProjectIds = new Set(["p1"]);
+
+    const byProject = mod.groupSidebarThreads(sessions, nowMs, {
+      filterCardKey: "project:p1",
+      threadMetaMap: meta,
+      knownProjectIds,
+    });
+    assert.deepEqual(byProject.active.map((s) => s.id), ["s-proj"]);
+    assert.equal(byProject.totalCount, 1);
+
+    const byWorkspace = mod.groupSidebarThreads(sessions, nowMs, {
+      filterCardKey: "workspace:/repos/a",
+      threadMetaMap: meta,
+      knownProjectIds,
+    });
+    assert.deepEqual(byWorkspace.recent.map((s) => s.id), ["s-ws-a"]);
+    assert.equal(byWorkspace.totalCount, 1);
+
+    const byScratch = mod.groupSidebarThreads(sessions, nowMs, {
+      filterCardKey: "scratch",
+      threadMetaMap: meta,
+      knownProjectIds,
+    });
+    assert.deepEqual(byScratch.recent.map((s) => s.id), ["s-scratch"]);
+    assert.equal(byScratch.totalCount, 1);
+  });
+
+  it("keeps src/sidebar-model.ts free of nsh imports and wires store.ts navigation & carousel exports", async () => {
+    const modelSource = await readFile(join(REPO_ROOT, "src/sidebar-model.ts"), "utf8");
+    assert.doesNotMatch(modelSource, /from\s+["']nsh/);
+    assert.doesNotMatch(modelSource, /from\s+["']\.\/protocol/);
+
+    const storeSource = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+    for (const symbol of [
+      "navHistory",
+      "canNavigateBack",
+      "canNavigateForward",
+      "navigateBack",
+      "navigateForward",
+      "activeCarouselCardKey",
+      "setActiveCarouselCardKey",
+      "stepCarouselCard",
+      "workspaceCards",
+      "activeCarouselCard",
+      "sidebarThreadGroups",
+    ]) {
+      assert.ok(
+        storeSource.includes(`export const ${symbol}`) || storeSource.includes(`export async function ${symbol}`) || storeSource.includes(`export function ${symbol}`),
+        `src/store.ts must export ${symbol}`,
+      );
+    }
+    assert.match(storeSource, /selectSession[\s\S]*recordNavHistory\(sessionId\)/);
+  });
+});

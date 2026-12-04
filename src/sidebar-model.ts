@@ -1,0 +1,505 @@
+export type SidebarAttentionState = "blocked" | "working" | "done" | "idle";
+
+export interface SidebarAttentionInput {
+  readonly state: SidebarAttentionState;
+}
+
+export interface SidebarSessionInput {
+  readonly id: string;
+  readonly title?: string;
+  readonly workspace: string;
+  readonly originWorkspace?: string;
+  readonly projectId?: string;
+  readonly updatedAt: string;
+  readonly status?: string;
+  readonly parentSessionId?: string;
+  readonly agentRole?: { readonly kind: string; readonly ownerId?: string };
+  readonly archived?: boolean;
+}
+
+export interface SidebarProjectInput {
+  readonly id: string;
+  readonly name: string;
+  readonly primaryWorkspace: string;
+  readonly updatedAt?: string;
+}
+
+export interface SidebarThreadMetaInput {
+  readonly sessionId: string;
+  readonly isolation?: string;
+  readonly workspace?: string;
+  readonly repoRoot?: string;
+  readonly pinned?: boolean;
+}
+
+export type AttentionMapInput = Readonly<
+  Record<string, SidebarAttentionInput | SidebarAttentionState>
+>;
+
+const ATTENTION_RANK: Record<SidebarAttentionState, number> = {
+  blocked: 0,
+  working: 1,
+  done: 2,
+  idle: 3,
+};
+
+export const DEFAULT_NAV_HISTORY_CAP = 50;
+export const DEFAULT_RECENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface NavHistoryState {
+  readonly entries: readonly string[];
+  readonly index: number;
+}
+
+export interface StepNavHistoryResult {
+  readonly state: NavHistoryState;
+  readonly sessionId: string | undefined;
+}
+
+export function createNavHistory(initialSessionId?: string): NavHistoryState {
+  const trimmed = initialSessionId?.trim();
+  if (!trimmed) return { entries: [], index: -1 };
+  return { entries: [trimmed], index: 0 };
+}
+
+function normalizeNavIndex(state: NavHistoryState): number {
+  if (state.entries.length === 0) return -1;
+  if (state.index < 0) return -1;
+  if (state.index >= state.entries.length) return state.entries.length - 1;
+  return state.index;
+}
+
+export function canNavBack(state: NavHistoryState): boolean {
+  const idx = normalizeNavIndex(state);
+  return idx > 0;
+}
+
+export function canNavForward(state: NavHistoryState): boolean {
+  const idx = normalizeNavIndex(state);
+  return idx >= 0 && idx < state.entries.length - 1;
+}
+
+export function pushNavHistory(
+  state: NavHistoryState,
+  sessionId: string,
+  maxLength = DEFAULT_NAV_HISTORY_CAP,
+): NavHistoryState {
+  const trimmed = sessionId.trim();
+  if (!trimmed) return state;
+
+  const idx = normalizeNavIndex(state);
+  if (idx >= 0 && state.entries[idx] === trimmed) {
+    return state;
+  }
+
+  const cap = Number.isFinite(maxLength) ? Math.max(1, Math.floor(maxLength)) : DEFAULT_NAV_HISTORY_CAP;
+  const prefix = idx >= 0 ? state.entries.slice(0, idx + 1) : [];
+  let nextEntries = [...prefix, trimmed];
+  if (nextEntries.length > cap) {
+    nextEntries = nextEntries.slice(nextEntries.length - cap);
+  }
+  return {
+    entries: nextEntries,
+    index: nextEntries.length - 1,
+  };
+}
+
+export function stepNavHistory(state: NavHistoryState, delta: -1 | 1): StepNavHistoryResult {
+  const idx = normalizeNavIndex(state);
+  if (delta === -1) {
+    if (idx <= 0) return { state, sessionId: undefined };
+    const nextIndex = idx - 1;
+    return {
+      state: { entries: state.entries, index: nextIndex },
+      sessionId: state.entries[nextIndex],
+    };
+  }
+  if (idx < 0 || idx >= state.entries.length - 1) {
+    return { state, sessionId: undefined };
+  }
+  const nextIndex = idx + 1;
+  return {
+    state: { entries: state.entries, index: nextIndex },
+    sessionId: state.entries[nextIndex],
+  };
+}
+
+export type WorkspaceCardKind = "project" | "workspace" | "scratch";
+
+export interface WorkspaceCard {
+  readonly key: string;
+  readonly kind: WorkspaceCardKind;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly index: number;
+  readonly total: number;
+  readonly indexLabel: string;
+  readonly workspacePath?: string;
+  readonly projectId?: string;
+  readonly threadCount: number;
+  readonly attentionCount: number;
+  readonly blockedCount: number;
+  readonly workingCount: number;
+  readonly doneCount: number;
+  readonly attention: SidebarAttentionState;
+  readonly latestUpdatedAt: string;
+}
+
+export interface BuildWorkspaceCardsInput {
+  readonly projects?: readonly SidebarProjectInput[];
+  readonly workspaces?: readonly string[];
+  readonly sessions?: readonly SidebarSessionInput[];
+  readonly threadMetaMap?: Readonly<Record<string, SidebarThreadMetaInput>>;
+  readonly attentionBySessionId?: AttentionMapInput;
+  readonly scratchCount?: number;
+  readonly activeWorkspace?: string;
+}
+
+function pathDisplayName(path: string): string {
+  const trimmed = path.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) return "工作区";
+  const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return (idx >= 0 ? trimmed.slice(idx + 1) : trimmed) || trimmed;
+}
+
+function resolveAttentionState(
+  session: SidebarSessionInput,
+  attentionMap?: AttentionMapInput,
+): SidebarAttentionState {
+  const entry = attentionMap?.[session.id];
+  if (typeof entry === "string") return entry;
+  if (entry && typeof entry.state === "string") return entry.state;
+  switch (session.status) {
+    case "awaiting_approval":
+      return "blocked";
+    case "running":
+      return "working";
+    case "completed":
+      return "done";
+    default:
+      return "idle";
+  }
+}
+
+function resolveSessionWorkspaceKey(
+  session: SidebarSessionInput,
+  meta: SidebarThreadMetaInput | undefined,
+): string {
+  return (meta?.repoRoot || meta?.workspace || session.originWorkspace || session.workspace || "").trim();
+}
+
+function isTopLevelUserSession(session: SidebarSessionInput): boolean {
+  if (session.parentSessionId) return false;
+  if (session.agentRole?.kind === "dispatcher") return false;
+  return true;
+}
+
+function summarizeCardSessions(
+  list: readonly SidebarSessionInput[],
+  attentionMap: AttentionMapInput | undefined,
+  fallbackUpdatedAt = "",
+): {
+  readonly threadCount: number;
+  readonly attentionCount: number;
+  readonly blockedCount: number;
+  readonly workingCount: number;
+  readonly doneCount: number;
+  readonly attention: SidebarAttentionState;
+  readonly latestUpdatedAt: string;
+} {
+  let blockedCount = 0;
+  let workingCount = 0;
+  let doneCount = 0;
+  let bestAttention: SidebarAttentionState = "idle";
+  let latestUpdatedAt = fallbackUpdatedAt;
+
+  for (const session of list) {
+    const att = resolveAttentionState(session, attentionMap);
+    if (ATTENTION_RANK[att] < ATTENTION_RANK[bestAttention]) {
+      bestAttention = att;
+    }
+    if (att === "blocked") blockedCount += 1;
+    else if (att === "working") workingCount += 1;
+    else if (att === "done") doneCount += 1;
+    if (session.updatedAt > latestUpdatedAt) {
+      latestUpdatedAt = session.updatedAt;
+    }
+  }
+
+  return {
+    threadCount: list.length,
+    attentionCount: blockedCount + workingCount + doneCount,
+    blockedCount,
+    workingCount,
+    doneCount,
+    attention: bestAttention,
+    latestUpdatedAt,
+  };
+}
+
+export function formatCardIndex(index: number, total: number): string {
+  const safeTotal = Math.max(0, total);
+  const safeCurrent = safeTotal === 0 ? 0 : Math.min(safeTotal, Math.max(1, index + 1));
+  const width = Math.max(2, String(safeTotal).length);
+  return `${String(safeCurrent).padStart(width, "0")}/${String(safeTotal).padStart(width, "0")}`;
+}
+
+export function buildWorkspaceCards(input: BuildWorkspaceCardsInput): readonly WorkspaceCard[] {
+  const projects = input.projects ?? [];
+  const metaMap = input.threadMetaMap ?? {};
+  const attentionMap = input.attentionBySessionId;
+  const seenSessionIds = new Set<string>();
+  const validSessions: SidebarSessionInput[] = [];
+
+  for (const session of input.sessions ?? []) {
+    if (!session.id || seenSessionIds.has(session.id)) continue;
+    seenSessionIds.add(session.id);
+    if (!isTopLevelUserSession(session)) continue;
+    validSessions.push(session);
+  }
+
+  const knownProjectIds = new Set(projects.map((p) => p.id));
+  const projectSessions = new Map<string, SidebarSessionInput[]>();
+  for (const project of projects) {
+    projectSessions.set(project.id, []);
+  }
+
+  const workspaceSessions = new Map<string, SidebarSessionInput[]>();
+  const orderedWorkspacePaths: string[] = [];
+  const seenWorkspaces = new Set<string>();
+  const ensureWorkspace = (rawPath: string | undefined) => {
+    const trimmed = rawPath?.trim();
+    if (!trimmed || seenWorkspaces.has(trimmed)) return;
+    seenWorkspaces.add(trimmed);
+    orderedWorkspacePaths.push(trimmed);
+    if (!workspaceSessions.has(trimmed)) workspaceSessions.set(trimmed, []);
+  };
+
+  if (input.activeWorkspace) ensureWorkspace(input.activeWorkspace);
+  for (const ws of input.workspaces ?? []) {
+    ensureWorkspace(ws);
+  }
+
+  const scratchList: SidebarSessionInput[] = [];
+  for (const session of validSessions) {
+    const meta = metaMap[session.id];
+    if (meta?.isolation === "scratch") {
+      scratchList.push(session);
+      continue;
+    }
+    if (session.projectId && knownProjectIds.has(session.projectId)) {
+      projectSessions.get(session.projectId)?.push(session);
+      continue;
+    }
+    const wsKey = resolveSessionWorkspaceKey(session, meta);
+    if (!wsKey) continue;
+    ensureWorkspace(wsKey);
+    workspaceSessions.get(wsKey)?.push(session);
+  }
+
+  interface DraftCard {
+    readonly key: string;
+    readonly kind: WorkspaceCardKind;
+    readonly title: string;
+    readonly workspacePath?: string;
+    readonly projectId?: string;
+    readonly threadCount: number;
+    readonly attentionCount: number;
+    readonly blockedCount: number;
+    readonly workingCount: number;
+    readonly doneCount: number;
+    readonly attention: SidebarAttentionState;
+    readonly latestUpdatedAt: string;
+  }
+
+  const primaryCards: DraftCard[] = [];
+
+  for (const project of projects) {
+    const list = projectSessions.get(project.id) ?? [];
+    const summary = summarizeCardSessions(list, attentionMap, project.updatedAt ?? "");
+    primaryCards.push({
+      key: `project:${project.id}`,
+      kind: "project",
+      title: project.name,
+      workspacePath: project.primaryWorkspace,
+      projectId: project.id,
+      ...summary,
+    });
+  }
+
+  for (const wsPath of orderedWorkspacePaths) {
+    const list = workspaceSessions.get(wsPath) ?? [];
+    const summary = summarizeCardSessions(list, attentionMap);
+    primaryCards.push({
+      key: `workspace:${wsPath}`,
+      kind: "workspace",
+      title: pathDisplayName(wsPath),
+      workspacePath: wsPath,
+      ...summary,
+    });
+  }
+
+  primaryCards.sort((a, b) => {
+    const rankDiff = ATTENTION_RANK[a.attention] - ATTENTION_RANK[b.attention];
+    if (rankDiff !== 0) return rankDiff;
+    if (a.latestUpdatedAt !== b.latestUpdatedAt) {
+      return b.latestUpdatedAt.localeCompare(a.latestUpdatedAt);
+    }
+    if (a.kind !== b.kind) {
+      return a.kind === "project" ? -1 : 1;
+    }
+    return a.title.localeCompare(b.title);
+  });
+
+  const effectiveScratchCount = Math.max(scratchList.length, input.scratchCount ?? 0);
+  if (effectiveScratchCount > 0) {
+    const scratchSummary = summarizeCardSessions(scratchList, attentionMap);
+    primaryCards.push({
+      key: "scratch",
+      kind: "scratch",
+      title: "临时目录",
+      ...scratchSummary,
+      threadCount: effectiveScratchCount,
+    });
+  }
+
+  const total = primaryCards.length;
+  return primaryCards.map((card, index) => ({
+    ...card,
+    subtitle: `${card.threadCount} 个线程`,
+    index,
+    total,
+    indexLabel: formatCardIndex(index, total),
+  }));
+}
+
+export type SidebarGroupKey = "active" | "recent" | "older";
+
+export interface SidebarThreadGroup<TSession extends SidebarSessionInput = SidebarSessionInput> {
+  readonly key: SidebarGroupKey;
+  readonly label: "进行中" | "过去 7 天" | "以往的对话";
+  readonly sessions: readonly TSession[];
+}
+
+export interface GroupSidebarThreadsOptions {
+  readonly filterCardKey?: string | null;
+  readonly attentionMap?: AttentionMapInput;
+  readonly pinnedIds?: ReadonlySet<string> | readonly string[];
+  readonly threadMetaMap?: Readonly<Record<string, SidebarThreadMetaInput>>;
+  readonly knownProjectIds?: ReadonlySet<string> | readonly string[];
+  readonly includeArchived?: boolean;
+  readonly recentWindowMs?: number;
+}
+
+export interface GroupSidebarThreadsResult<TSession extends SidebarSessionInput = SidebarSessionInput> {
+  readonly active: readonly TSession[];
+  readonly recent: readonly TSession[];
+  readonly older: readonly TSession[];
+  readonly groups: readonly SidebarThreadGroup<TSession>[];
+  readonly totalCount: number;
+}
+
+function toSet(input: ReadonlySet<string> | readonly string[] | undefined): ReadonlySet<string> {
+  if (!input) return new Set();
+  if (input instanceof Set) return input;
+  return new Set(input);
+}
+
+function matchesCardFilter(
+  session: SidebarSessionInput,
+  filterCardKey: string | null | undefined,
+  metaMap: Readonly<Record<string, SidebarThreadMetaInput>>,
+  knownProjectIds: ReadonlySet<string>,
+): boolean {
+  const key = filterCardKey?.trim();
+  if (!key || key === "all") return true;
+
+  const meta = metaMap[session.id];
+  if (key === "scratch") {
+    return meta?.isolation === "scratch";
+  }
+  if (key.startsWith("project:")) {
+    const projectId = key.slice("project:".length);
+    return session.projectId === projectId;
+  }
+  if (key.startsWith("workspace:")) {
+    const targetPath = key.slice("workspace:".length);
+    if (meta?.isolation === "scratch") return false;
+    if (session.projectId && knownProjectIds.has(session.projectId)) return false;
+    return resolveSessionWorkspaceKey(session, meta) === targetPath;
+  }
+  return true;
+}
+
+export function groupSidebarThreads<TSession extends SidebarSessionInput>(
+  sessions: readonly TSession[],
+  nowMs = Date.now(),
+  options: GroupSidebarThreadsOptions = {},
+): GroupSidebarThreadsResult<TSession> {
+  const metaMap = options.threadMetaMap ?? {};
+  const pinnedIds = toSet(options.pinnedIds);
+  const knownProjectIds = toSet(options.knownProjectIds);
+  const includeArchived = options.includeArchived !== false;
+  const recentWindowMs = options.recentWindowMs ?? DEFAULT_RECENT_WINDOW_MS;
+
+  const seenIds = new Set<string>();
+  const active: TSession[] = [];
+  const recent: TSession[] = [];
+  const older: TSession[] = [];
+
+  for (const session of sessions) {
+    if (!session.id || seenIds.has(session.id)) continue;
+    seenIds.add(session.id);
+
+    if (!isTopLevelUserSession(session)) continue;
+    if (!includeArchived && session.archived) continue;
+    if (!matchesCardFilter(session, options.filterCardKey, metaMap, knownProjectIds)) continue;
+
+    if (session.archived) {
+      older.push(session);
+      continue;
+    }
+
+    const att = resolveAttentionState(session, options.attentionMap);
+    const isPinned = pinnedIds.has(session.id) || metaMap[session.id]?.pinned === true;
+    if (att === "blocked" || att === "working" || isPinned) {
+      active.push(session);
+      continue;
+    }
+
+    const updatedMs = Date.parse(session.updatedAt);
+    if (Number.isFinite(updatedMs) && nowMs - updatedMs <= recentWindowMs) {
+      recent.push(session);
+    } else {
+      older.push(session);
+    }
+  }
+
+  active.sort((a, b) => {
+    const aAtt = resolveAttentionState(a, options.attentionMap);
+    const bAtt = resolveAttentionState(b, options.attentionMap);
+    const rankDiff = ATTENTION_RANK[aAtt] - ATTENTION_RANK[bAtt];
+    if (rankDiff !== 0) return rankDiff;
+
+    const aPinned = pinnedIds.has(a.id) || metaMap[a.id]?.pinned === true ? 0 : 1;
+    const bPinned = pinnedIds.has(b.id) || metaMap[b.id]?.pinned === true ? 0 : 1;
+    if (aPinned !== bPinned) return aPinned - bPinned;
+
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+
+  recent.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  older.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  return {
+    active,
+    recent,
+    older,
+    groups: [
+      { key: "active", label: "进行中", sessions: active },
+      { key: "recent", label: "过去 7 天", sessions: recent },
+      { key: "older", label: "以往的对话", sessions: older },
+    ],
+    totalCount: active.length + recent.length + older.length,
+  };
+}
