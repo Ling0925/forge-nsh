@@ -215,9 +215,9 @@ export function TerminalPane(props: {
   };
 
   return (
-    <View class="group min-h-0 flex-1 overflow-hidden bg-code">
+    <View class="group min-h-0 flex-1 overflow-hidden bg-terminal-bg text-terminal-fg">
       <If when={props.compactHeader !== true}>
-        <View class="flex-row items-center justify-between gap-2 bg-surface-soft px-2.5 py-1" style={{ minHeight: 28 }}>
+        <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-2.5 py-1" style={{ minHeight: 28 }}>
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
             <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane()?.state ?? "idle")}`} />
             <Text
@@ -234,33 +234,9 @@ export function TerminalPane(props: {
             </Text>
           </View>
 
-          <View class="flex-row items-center gap-0.5">
-            <If when={pane()?.exited === true}>
-              <Button
-                variant="secondary"
-                size="xs"
-                icon="refresh"
-                label="重启"
-                disabled={ptyBusy()}
-                onPress={() => void restartPaneById(props.paneId)}
-                accessibilityLabel="重启已退出终端"
-              />
-            </If>
-            <If when={pane()?.state === "done" || pane()?.state === "blocked"}>
-              <Button
-                variant="ghost"
-                size="icon"
-                class="size-7 min-h-7"
-                onPress={() => void settlePaneById(props.paneId)}
-                accessibilityLabel="标记终端状态为已处理"
-                tooltip="已处理"
-              >
-                <Icon name="check" size="xs" tone="accent" />
-              </Button>
-            </If>
-
+          <View class="relative shrink-0 flex-row items-center justify-end gap-0.5">
             <If when={isRegular()}>
-              <View class={`flex-row items-center gap-0.5 ${intentRevealClass}`}>
+              <View class={`pointer-events-none absolute right-full top-0 bottom-0 mr-0.5 flex-row items-center gap-0.5 rounded-(--radius) bg-surface-soft pl-2 group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`}>
                 <Button
                   variant="ghost"
                   size="xs"
@@ -317,30 +293,42 @@ export function TerminalPane(props: {
                   accessibilityLabel="放大或还原窗格"
                   tooltip="放大窗格 (⌘⇧Z)"
                 />
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="size-7 min-h-7"
-                  onPress={() => void closePane(props.paneId)}
-                  accessibilityLabel="关闭并终止终端"
-                  tooltip="关闭并终止终端进程"
-                >
-                  <Icon name="close" size="xs" tone="muted" />
-                </Button>
               </View>
             </If>
 
-            <If when={!isRegular()}>
+            <If when={pane()?.exited === true}>
+              <Button
+                variant="secondary"
+                size="xs"
+                icon="refresh"
+                label="重启"
+                disabled={ptyBusy()}
+                onPress={() => void restartPaneById(props.paneId)}
+                accessibilityLabel="重启已退出终端"
+              />
+            </If>
+            <If when={pane()?.state === "done" || pane()?.state === "blocked"}>
               <Button
                 variant="ghost"
                 size="icon"
-                class="size-6 min-h-6"
-                onPress={() => void closePane(props.paneId)}
-                accessibilityLabel="Close terminal pane"
+                class="size-7 min-h-7"
+                onPress={() => void settlePaneById(props.paneId)}
+                accessibilityLabel="标记终端状态为已处理"
+                tooltip="已处理"
               >
-                <Icon name="close" size="xs" tone="muted" />
+                <Icon name="check" size="xs" tone="accent" />
               </Button>
             </If>
+            <Button
+              variant="ghost"
+              size="icon"
+              class={isRegular() ? "size-7 min-h-7" : "size-6 min-h-6"}
+              onPress={() => void closePane(props.paneId)}
+              accessibilityLabel="关闭并终止终端"
+              tooltip="关闭并终止终端进程"
+            >
+              <Icon name="close" size="xs" tone="muted" />
+            </Button>
           </View>
         </View>
       </If>
@@ -367,7 +355,7 @@ export function TerminalPane(props: {
           <BaseButton
             onPress={() => mobileInputRef?.focus()}
             accessibilityLabel="Tap to type in terminal"
-            class="min-h-0 flex-1 items-stretch justify-start px-1.5 py-1"
+            class="min-h-0 flex-1 items-stretch justify-start bg-terminal-bg px-1.5 py-1 text-terminal-fg"
           >
             <Terminal
               ref={(ref) => {
@@ -378,14 +366,15 @@ export function TerminalPane(props: {
               fontSize={Math.max(10, terminalFontSize() - 1)}
               lineHeight={Math.max(14, terminalFontSize() + 3)}
               accessibilityLabel={pane()?.title ?? "Interactive terminal"}
+              cursorClass="bg-terminal-fg/75"
               onData={handleData}
               onResize={handleResize}
-              class="h-full w-full"
+              class="h-full w-full bg-terminal-bg text-terminal-fg"
             />
           </BaseButton>
         )}
       >
-        <View class="min-h-0 flex-1 px-1.5 py-1">
+        <View class="min-h-0 flex-1 bg-terminal-bg px-1.5 py-1 text-terminal-fg">
           <Terminal
             ref={(ref) => {
               termRef = ref;
@@ -395,9 +384,10 @@ export function TerminalPane(props: {
             fontSize={terminalFontSize()}
             lineHeight={terminalFontSize() + 5}
             accessibilityLabel={pane()?.title ?? "Interactive terminal"}
+            cursorClass="bg-terminal-fg/75"
             onData={handleData}
             onResize={handleResize}
-            class="h-full w-full"
+            class="h-full w-full bg-terminal-bg text-terminal-fg"
           />
         </View>
       </If>
