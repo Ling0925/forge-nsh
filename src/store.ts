@@ -82,18 +82,29 @@ import {
 export type { ThreadIsolation, ThreadMeta };
 import {
   buildWorkspaceCards,
+  bumpSelectionSeq,
+  canApplyAsyncSelection,
   canNavBack,
   canNavForward,
+  clearSessionDraftInStore,
   createNavHistory,
+  createSelectionGuardState,
+  createSessionDraftStore,
   groupSidebarThreads,
   type GroupSidebarThreadsResult,
   type NavHistoryState,
   pushNavHistory,
   reconcileNavHistory,
   reconcileSessionSelection,
-  resolveStageModeForSelection,
+  resolveSessionDefaultWorkspace,
+  type SelectionGuardState,
+  type SessionDraftStore,
+  saveSessionDraftToStore,
+  shouldReselectAfterRefresh,
   type SidebarAttentionState,
   stepNavHistory,
+  transitionSelectSessionWithDraft,
+  transitionToEmptyWorkbench,
   type WorkspaceCard,
 } from "./sidebar-model";
 import {
@@ -1586,8 +1597,9 @@ async function reconcileCurrentSelection(): Promise<string | undefined> {
     if (result.selectedSessionId) {
       await selectSession(result.selectedSessionId, { recordHistory: false });
     } else {
+      saveSessionDraft(current);
+      advanceSelectionSeq();
       batch(() => {
-        saveSessionDraft(current);
         activeSessionId.set(undefined);
         if (stageMode() === "terminal") stageMode.set("chat");
         composerText.set("");
@@ -1733,6 +1745,7 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
   if (isBusy("create")) return [];
   const isPtyEngine = options.engine === "pty";
   if (!isPtyEngine && connectionState() !== "online") return [];
+  const startSeq = selectionGuardState.seq;
   setBusy("create", true);
   lastError.set(undefined);
 
@@ -1890,7 +1903,9 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
       const primary = created[0]!;
       batch(() => {
         if (options.isolation !== "scratch" && baseWorkspace) {
-          workspace.set(baseWorkspace);
+          if (canApplyAsyncSelection(startSeq, selectionGuardState)) {
+            workspace.set(baseWorkspace);
+          }
           if (!registeredWorkspaces().includes(baseWorkspace)) {
             registeredWorkspaces.set([...registeredWorkspaces(), baseWorkspace]);
             persistFleetMeta();
@@ -1900,14 +1915,21 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
           sessions.set(sortSessions([primary, ...sessions()]));
         }
       });
+      if (!canApplyAsyncSelection(startSeq, selectionGuardState)) {
+        if (!isPtyEngine) await refreshSessions();
+        return created;
+      }
       await selectSession(primary.id);
+      const postSelectSeq = selectionGuardState.seq;
       if (!isPtyEngine) {
         await refreshSessions();
-        if (activeSessionId() !== primary.id) {
+        if (shouldReselectAfterRefresh(postSelectSeq, selectionGuardState, activeSessionId(), primary.id)) {
           await selectSession(primary.id, { recordHistory: false });
         }
       }
-      syncCarouselCardForSession(primary.id);
+      if (canApplyAsyncSelection(postSelectSeq, selectionGuardState)) {
+        syncCarouselCardForSession(primary.id);
+      }
     }
     return created;
   } catch (error) {
@@ -1992,17 +2014,23 @@ export async function manualRefresh(): Promise<void> {
   }
 }
 
-const draftsBySession = new Map<string, string>();
-const draftImagesBySession = new Map<string, readonly ImageAttachment[]>();
+let sessionDrafts: SessionDraftStore<ImageAttachment> = createSessionDraftStore();
+let selectionGuardState: SelectionGuardState = createSelectionGuardState();
+
+function advanceSelectionSeq(): number {
+  selectionGuardState = bumpSelectionSeq(selectionGuardState);
+  return selectionGuardState.seq;
+}
 
 function saveSessionDraft(sessionId: string | undefined): void {
-  if (!sessionId) return;
-  const draft = composerText();
-  if (draft.trim().length > 0) draftsBySession.set(sessionId, draft);
-  else draftsBySession.delete(sessionId);
-  const imgs = composerImages();
-  if (imgs.length > 0) draftImagesBySession.set(sessionId, imgs);
-  else draftImagesBySession.delete(sessionId);
+  sessionDrafts = saveSessionDraftToStore(sessionDrafts, sessionId, {
+    text: composerText(),
+    images: composerImages(),
+  });
+}
+
+function clearSessionDraft(sessionId: string | undefined): void {
+  sessionDrafts = clearSessionDraftInStore(sessionDrafts, sessionId);
 }
 
 export function setExplicitEmptyWorkbench(value: boolean): void {
@@ -2010,14 +2038,21 @@ export function setExplicitEmptyWorkbench(value: boolean): void {
 }
 
 export function clearActiveSessionToEmptyWorkbench(): void {
-  const prevId = activeSessionId();
-  saveSessionDraft(prevId);
+  const next = transitionToEmptyWorkbench({
+    activeSessionId: activeSessionId(),
+    explicitEmptyWorkbench: explicitEmptyWorkbench(),
+    stageMode: stageMode(),
+    composer: { text: composerText(), images: composerImages() },
+    drafts: sessionDrafts,
+  });
+  sessionDrafts = next.drafts;
+  advanceSelectionSeq();
   batch(() => {
-    explicitEmptyWorkbench.set(true);
-    activeSessionId.set(undefined);
-    stageMode.set("chat");
-    composerText.set("");
-    composerImages.set([]);
+    explicitEmptyWorkbench.set(next.explicitEmptyWorkbench);
+    activeSessionId.set(next.activeSessionId);
+    stageMode.set(next.stageMode);
+    composerText.set(next.composer.text);
+    composerImages.set(next.composer.images);
     composerModelOverride.set(undefined);
   });
 }
@@ -2043,6 +2078,8 @@ async function reconcileAfterThreadRemoval(removedId: string): Promise<void> {
   if (fallbackId) {
     await selectSession(fallbackId, { recordHistory: false });
   } else {
+    clearSessionDraft(removedId);
+    advanceSelectionSeq();
     batch(() => {
       explicitEmptyWorkbench.set(false);
       activeSessionId.set(undefined);
@@ -2076,33 +2113,44 @@ export async function selectSession(
   options?: { recordHistory?: boolean },
 ): Promise<void> {
   const prevId = activeSessionId();
+  const ptyOnly = isPtyThread(sessionId);
+  const nextDraftState = transitionSelectSessionWithDraft(
+    {
+      activeSessionId: prevId,
+      explicitEmptyWorkbench: explicitEmptyWorkbench(),
+      stageMode: stageMode(),
+      composer: { text: composerText(), images: composerImages() },
+      drafts: sessionDrafts,
+    },
+    sessionId,
+    ptyOnly,
+  );
+  sessionDrafts = nextDraftState.drafts;
+  advanceSelectionSeq();
   if (options?.recordHistory !== false) {
     if (prevId && prevId !== sessionId && navHistory().entries.length === 0) {
       recordNavHistory(prevId);
     }
     recordNavHistory(sessionId);
   }
-  if (prevId && prevId !== sessionId) {
-    saveSessionDraft(prevId);
-  }
-  const ptyOnly = isPtyThread(sessionId);
   const targetSummary = sortedSessions().find((item) => item.id === sessionId);
-  const nextStage = resolveStageModeForSelection(stageMode(), ptyOnly);
+  const targetMeta = threadMetaMap()[sessionId];
+  const resolvedWorkspace = resolveSessionDefaultWorkspace(targetSummary, targetMeta);
   batch(() => {
-    explicitEmptyWorkbench.set(false);
+    explicitEmptyWorkbench.set(nextDraftState.explicitEmptyWorkbench);
     sidebarOpen.set(false);
-    activeSessionId.set(sessionId);
+    activeSessionId.set(nextDraftState.activeSessionId);
     syncCarouselCardForSession(sessionId);
     if (prevId !== sessionId) {
-      composerText.set(draftsBySession.get(sessionId) ?? "");
-      composerImages.set(draftImagesBySession.get(sessionId) ?? []);
+      composerText.set(nextDraftState.composer.text);
+      composerImages.set(nextDraftState.composer.images);
     }
     composerModelOverride.set(undefined);
-    if (targetSummary?.workspace && threadMetaMap()[sessionId]?.isolation !== "scratch") {
-      workspace.set(targetSummary.originWorkspace || targetSummary.workspace);
+    if (resolvedWorkspace) {
+      workspace.set(resolvedWorkspace);
     }
-    if (nextStage !== stageMode()) {
-      stageMode.set(nextStage);
+    if (nextDraftState.stageMode !== stageMode()) {
+      stageMode.set(nextDraftState.stageMode);
     }
     if (ptyOnly) {
       const firstPane = panesForThread(sessionId)[0];
@@ -2263,6 +2311,7 @@ export async function createSession(
   const project = targetProjectId ? projectById(targetProjectId) : undefined;
   const root = project?.primaryWorkspace || targetWorkspace?.trim() || workspace() || connectInfo()?.workspace;
   if ((!root && !project) || isBusy("create") || connectionState() !== "online") return undefined;
+  const startSeq = selectionGuardState.seq;
   setBusy("create", true);
   lastError.set(undefined);
   try {
@@ -2277,7 +2326,9 @@ export async function createSession(
     batch(() => {
       sidebarOpen.set(false);
       if (resolvedRoot) {
-        workspace.set(resolvedRoot);
+        if (canApplyAsyncSelection(startSeq, selectionGuardState)) {
+          workspace.set(resolvedRoot);
+        }
         if (!registeredWorkspaces().includes(resolvedRoot)) {
           registeredWorkspaces.set([...registeredWorkspaces(), resolvedRoot]);
           persistFleetMeta();
@@ -2288,12 +2339,20 @@ export async function createSession(
         sessions.set(sortSessions([snapshot, ...sessions()]));
       }
     });
+    if (!canApplyAsyncSelection(startSeq, selectionGuardState)) {
+      await refreshSessions();
+      if (!snapshots()[snapshot.id]) putSnapshot(snapshot);
+      return snapshot;
+    }
     await selectSession(snapshot.id);
+    const postSelectSeq = selectionGuardState.seq;
     await refreshSessions();
-    if (activeSessionId() !== snapshot.id) {
+    if (shouldReselectAfterRefresh(postSelectSeq, selectionGuardState, activeSessionId(), snapshot.id)) {
       await selectSession(snapshot.id, { recordHistory: false });
     }
-    syncCarouselCardForSession(snapshot.id);
+    if (canApplyAsyncSelection(postSelectSeq, selectionGuardState)) {
+      syncCarouselCardForSession(snapshot.id);
+    }
     if (!snapshots()[snapshot.id]) putSnapshot(snapshot);
     return snapshot;
   } catch (error) {
@@ -2368,6 +2427,7 @@ export async function archiveSession(sessionId: string, archived: boolean): Prom
 
 export async function forkSession(sessionId: string): Promise<void> {
   if (isBusy("sessionOp") || connectionState() !== "online") return;
+  const startSeq = selectionGuardState.seq;
   setBusy("sessionOp", true);
   lastError.set(undefined);
   try {
@@ -2376,9 +2436,14 @@ export async function forkSession(sessionId: string): Promise<void> {
     if (!sessions().some((s) => s.id === snapshot.id)) {
       sessions.set(sortSessions([snapshot, ...sessions()]));
     }
+    if (!canApplyAsyncSelection(startSeq, selectionGuardState)) {
+      await refreshSessions();
+      return;
+    }
     await selectSession(snapshot.id);
+    const postSelectSeq = selectionGuardState.seq;
     await refreshSessions();
-    if (activeSessionId() !== snapshot.id) {
+    if (shouldReselectAfterRefresh(postSelectSeq, selectionGuardState, activeSessionId(), snapshot.id)) {
       await selectSession(snapshot.id, { recordHistory: false });
     }
   } catch (error) {
@@ -2431,8 +2496,7 @@ export async function sendPrompt(): Promise<void> {
       const nextHistory = [prompt, ...recentPrompts().filter((p) => p !== prompt)].slice(0, 12);
       recentPrompts.set(nextHistory);
     }
-    draftsBySession.delete(sessionId);
-    draftImagesBySession.delete(sessionId);
+    clearSessionDraft(sessionId);
     composerText.set("");
     composerImages.set([]);
     setBusy("send", true);
@@ -2491,7 +2555,7 @@ export async function sendPrompt(): Promise<void> {
 /** T3 Code background submit: send current prompt and immediately spawn a fresh draft thread in the same workspace. */
 export async function backgroundSubmitAndNew(): Promise<void> {
   const snap = activeSnapshot();
-  const targetWorkspace = snap?.originWorkspace || snap?.workspace || workspace();
+  const targetWorkspace = resolveSessionDefaultWorkspace(snap, activeThreadMeta()) || workspace();
   const targetProjectId = snap?.projectId;
   if ((!composerText().trim() && composerImages().length === 0) || !activeSessionId() || isPtyThread(activeSessionId())) return;
   await sendPrompt();
@@ -2633,8 +2697,7 @@ export async function steerActive(): Promise<void> {
       const nextHistory = [prompt, ...recentPrompts().filter((p) => p !== prompt)].slice(0, 12);
       recentPrompts.set(nextHistory);
     }
-    draftsBySession.delete(sessionId);
-    draftImagesBySession.delete(sessionId);
+    clearSessionDraft(sessionId);
     composerText.set("");
     composerImages.set([]);
     setBusy("steer", true);
@@ -2671,8 +2734,7 @@ export async function enqueueActive(): Promise<void> {
       const nextHistory = [prompt, ...recentPrompts().filter((p) => p !== prompt)].slice(0, 12);
       recentPrompts.set(nextHistory);
     }
-    draftsBySession.delete(sessionId);
-    draftImagesBySession.delete(sessionId);
+    clearSessionDraft(sessionId);
     composerText.set("");
     composerImages.set([]);
     setBusy("queue", true);
@@ -2754,6 +2816,7 @@ export async function openBotSession(): Promise<void> {
     return;
   }
   if (botOpening()) return;
+  const startSeq = selectionGuardState.seq;
   botOpening.set(true);
   lastError.set(undefined);
   try {
@@ -2768,6 +2831,7 @@ export async function openBotSession(): Promise<void> {
         sessions.set(sortSessions([snapshot, ...sessions()]));
       }
     });
+    if (!canApplyAsyncSelection(startSeq, selectionGuardState)) return;
     await selectSession(snapshot.id);
     stageMode.set("chat");
   } catch (error) {

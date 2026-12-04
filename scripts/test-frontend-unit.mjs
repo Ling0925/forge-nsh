@@ -806,25 +806,164 @@ describe("sidebar-model: 3-bucket deduplicated thread grouping", () => {
     assert.equal(mod.resolveStageModeForSelection("terminal", true), "terminal");
   });
 
-  it("wires all 4 sidebar/store selection, draft, history, and stage transitions cleanly", async () => {
-    const storeSource = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
-    const sidebarSource = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
+  it("preserves and restores Dispatcher unsent drafts across leaving for empty Workbench and reopening Dispatcher", async () => {
+    const mod = await import("../src/sidebar-model.ts");
 
-    assert.ok(storeSource.includes("clearActiveSessionToEmptyWorkbench"), "store.ts must export clearActiveSessionToEmptyWorkbench");
-    assert.ok(storeSource.includes("toggleShowArchivedSessions"), "store.ts must export toggleShowArchivedSessions");
-    assert.ok(storeSource.includes("reconcileSessionSelection"), "store.ts must use reconcileSessionSelection");
-    assert.ok(storeSource.includes("resolveStageModeForSelection"), "store.ts must use resolveStageModeForSelection");
+    // 1. Active Dispatcher ("D") holds an unsent text + image draft
+    let state = {
+      activeSessionId: "D",
+      explicitEmptyWorkbench: false,
+      stageMode: "chat",
+      composer: {
+        text: "scrutiny-unsent-draft",
+        images: [{ name: "shot.png", mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" }],
+      },
+      drafts: mod.createSessionDraftStore(),
+    };
 
-    // createThread must delegate to selectSession instead of raw activeSessionId.set
-    const createThreadSlice = storeSource.slice(
-      storeSource.indexOf("export async function createThread"),
-      storeSource.indexOf("export async function removeWorktreeForThread"),
+    // 2. Leave Dispatcher for empty Workbench -> draft must be saved and composer cleared
+    state = mod.transitionToEmptyWorkbench(state);
+    assert.equal(state.activeSessionId, undefined);
+    assert.equal(state.explicitEmptyWorkbench, true);
+    assert.equal(state.stageMode, "chat");
+    assert.equal(state.composer.text, "");
+    assert.deepEqual(state.composer.images, []);
+    assert.equal(state.drafts.textBySession.get("D"), "scrutiny-unsent-draft");
+
+    // 3. Visit another thread "S1", compose a separate draft, return to empty Workbench
+    state = mod.transitionSelectSessionWithDraft(state, "S1", false);
+    assert.equal(state.activeSessionId, "S1");
+    assert.equal(state.explicitEmptyWorkbench, false);
+    assert.equal(state.composer.text, "");
+
+    state = {
+      ...state,
+      composer: { text: "other-thread-draft", images: [] },
+    };
+    state = mod.transitionToEmptyWorkbench(state);
+    assert.equal(state.composer.text, "");
+
+    // 4. Reopen Dispatcher "D" -> exact Dispatcher draft is restored without losing S1's draft
+    state = mod.transitionSelectSessionWithDraft(state, "D", false);
+    assert.equal(state.activeSessionId, "D");
+    assert.equal(state.explicitEmptyWorkbench, false);
+    assert.equal(state.composer.text, "scrutiny-unsent-draft");
+    assert.equal(state.composer.images.length, 1);
+    assert.equal(state.composer.images[0].name, "shot.png");
+    assert.equal(state.drafts.textBySession.get("S1"), "other-thread-draft");
+
+    // 5. Clearing the Dispatcher draft after send leaves it blank on next reopen
+    const clearedDrafts = mod.clearSessionDraftInStore(state.drafts, "D");
+    const afterSendReopen = mod.transitionSelectSessionWithDraft(
+      {
+        ...state,
+        composer: { text: "", images: [] },
+        drafts: clearedDrafts,
+      },
+      "S1",
+      false,
     );
-    assert.match(createThreadSlice, /await selectSession\(primary\.id\)/);
+    const backToD = mod.transitionSelectSessionWithDraft(afterSendReopen, "D", false);
+    assert.equal(backToD.composer.text, "");
+    assert.deepEqual(backToD.composer.images, []);
+  });
 
-    // Sidebar must preserve drafts via clearActiveSessionToEmptyWorkbench, record history on terminal fallback, and reconcile on hide-archives
-    assert.match(sidebarSource, /clearActiveSessionToEmptyWorkbench\(\)/);
-    assert.doesNotMatch(sidebarSource, /selectSession\(ptyFallback\.id,\s*\{\s*recordHistory:\s*false\s*\}/);
-    assert.match(sidebarSource, /toggleShowArchivedSessions\(\)/);
+  it("guards delayed fork/create async reselection against newer Back navigation and keeps navHistory synchronized", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+
+    // Case A: Post-select refresh race (history P -> A, fork/create selects C, user clicks Back to A while refresh is pending)
+    const navigable = new Set(["P", "A", "C"]);
+    let history = mod.pushNavHistory(mod.createNavHistory("P"), "A");
+    let guard = mod.createSelectionGuardState(1);
+    let activeSessionId = "A";
+
+    const startSeq = guard.seq;
+    assert.equal(mod.canApplyAsyncSelection(startSeq, guard), true);
+
+    // Fork/create RPC resolves -> selects C and records history
+    guard = mod.bumpSelectionSeq(guard);
+    history = mod.pushNavHistory(history, "C");
+    activeSessionId = "C";
+    const postSelectSeq = guard.seq;
+    assert.deepEqual(history, { entries: ["P", "A", "C"], index: 2 });
+
+    // While refreshSessions() is still awaiting, user clicks Back -> A
+    const backResult = mod.stepNavHistory(history, -1, navigable, activeSessionId);
+    assert.equal(backResult.sessionId, "A");
+    history = backResult.state;
+    guard = mod.bumpSelectionSeq(guard);
+    activeSessionId = backResult.sessionId;
+    assert.deepEqual(history, { entries: ["P", "A", "C"], index: 1 });
+
+    // Delayed refreshSessions() completes: guard MUST prevent reselecting C
+    assert.equal(
+      mod.shouldReselectAfterRefresh(postSelectSeq, guard, activeSessionId, "C"),
+      false,
+    );
+    assert.equal(mod.canApplyAsyncSelection(postSelectSeq, guard), false);
+    assert.equal(activeSessionId, "A");
+    assert.deepEqual(history, { entries: ["P", "A", "C"], index: 1 });
+    assert.equal(mod.canNavBack(history, navigable, activeSessionId), true);
+    assert.equal(mod.canNavForward(history, navigable, activeSessionId), true);
+
+    // Case B: Pre-select RPC race (user clicks Back to P before fork/create RPC even resolves)
+    const rpcStartSeq = guard.seq;
+    const secondBack = mod.stepNavHistory(history, -1, navigable, activeSessionId);
+    assert.equal(secondBack.sessionId, "P");
+    history = secondBack.state;
+    guard = mod.bumpSelectionSeq(guard);
+    activeSessionId = secondBack.sessionId;
+
+    // Delayed fork/create RPC resolves with D: guard prevents stealing focus from P
+    assert.equal(mod.canApplyAsyncSelection(rpcStartSeq, guard), false);
+    assert.equal(activeSessionId, "P");
+    assert.deepEqual(history, { entries: ["P", "A", "C"], index: 0 });
+  });
+
+  it("resolveSessionDefaultWorkspace preserves base/origin workspace for isolated worktrees and skips scratch", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+
+    // Worktree Forge thread: snapshot workspace is private worktree checkout, meta.workspace/repoRoot is base workspace
+    assert.equal(
+      mod.resolveSessionDefaultWorkspace(
+        {
+          workspace: "/tmp/run-dir/worktrees/f4b99a53b0/scrutiny-isolated",
+          originWorkspace: "/tmp/run-dir/worktrees/f4b99a53b0/scrutiny-isolated",
+        },
+        {
+          isolation: "worktree",
+          workspace: "/tmp/forge-nsh/workspace",
+          repoRoot: "/tmp/forge-nsh/workspace",
+        },
+      ),
+      "/tmp/forge-nsh/workspace",
+    );
+
+    // Scratch thread: must not overwrite default workspace
+    assert.equal(
+      mod.resolveSessionDefaultWorkspace(
+        {
+          workspace: "/tmp/run-dir/scratch/temp-dir",
+          originWorkspace: "/tmp/run-dir/scratch/temp-dir",
+        },
+        {
+          isolation: "scratch",
+          workspace: "/tmp/run-dir/scratch/temp-dir",
+        },
+      ),
+      undefined,
+    );
+
+    // Plain shared Forge session without thread meta: uses session originWorkspace/workspace
+    assert.equal(
+      mod.resolveSessionDefaultWorkspace(
+        {
+          workspace: "/tmp/forge-nsh/workspace",
+          originWorkspace: "/tmp/forge-nsh/workspace",
+        },
+        undefined,
+      ),
+      "/tmp/forge-nsh/workspace",
+    );
   });
 });

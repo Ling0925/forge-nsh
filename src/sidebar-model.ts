@@ -739,3 +739,150 @@ export function getCarouselDotWindow<T>(
   if (start + maxDots > cards.length) start = cards.length - maxDots;
   return cards.slice(start, start + maxDots);
 }
+
+export function resolveSessionDefaultWorkspace(
+  session: Pick<SidebarSessionInput, "workspace" | "originWorkspace"> | undefined,
+  meta: Pick<SidebarThreadMetaInput, "isolation" | "workspace" | "repoRoot"> | undefined,
+): string | undefined {
+  if (meta?.isolation === "scratch") return undefined;
+  const candidate =
+    meta?.workspace?.trim() ||
+    meta?.repoRoot?.trim() ||
+    session?.originWorkspace?.trim() ||
+    session?.workspace?.trim();
+  return candidate || undefined;
+}
+
+export interface SelectionGuardState {
+  readonly seq: number;
+}
+
+export function createSelectionGuardState(initialSeq = 0): SelectionGuardState {
+  return { seq: initialSeq };
+}
+
+export function bumpSelectionSeq(state: SelectionGuardState): SelectionGuardState {
+  return { seq: state.seq + 1 };
+}
+
+export function canApplyAsyncSelection(
+  capturedSeq: number,
+  currentState: SelectionGuardState,
+): boolean {
+  return capturedSeq === currentState.seq;
+}
+
+export function shouldReselectAfterRefresh(
+  capturedSeq: number,
+  currentState: SelectionGuardState,
+  currentActiveSessionId: string | undefined,
+  targetSessionId: string,
+): boolean {
+  return capturedSeq === currentState.seq && currentActiveSessionId !== targetSessionId;
+}
+
+export interface ComposerDraft<TImage = unknown> {
+  readonly text: string;
+  readonly images: readonly TImage[];
+}
+
+export interface SessionDraftStore<TImage = unknown> {
+  readonly textBySession: ReadonlyMap<string, string>;
+  readonly imagesBySession: ReadonlyMap<string, readonly TImage[]>;
+}
+
+export interface WorkbenchDraftSnapshot<TImage = unknown> {
+  readonly activeSessionId: string | undefined;
+  readonly explicitEmptyWorkbench: boolean;
+  readonly stageMode: StageModeKind;
+  readonly composer: ComposerDraft<TImage>;
+  readonly drafts: SessionDraftStore<TImage>;
+}
+
+export function createSessionDraftStore<TImage = unknown>(): SessionDraftStore<TImage> {
+  return {
+    textBySession: new Map(),
+    imagesBySession: new Map(),
+  };
+}
+
+export function saveSessionDraftToStore<TImage = unknown>(
+  store: SessionDraftStore<TImage>,
+  sessionId: string | undefined,
+  draft: ComposerDraft<TImage>,
+): SessionDraftStore<TImage> {
+  if (!sessionId) return store;
+  const nextText = new Map(store.textBySession);
+  const nextImages = new Map(store.imagesBySession);
+  if (draft.text.trim().length > 0) nextText.set(sessionId, draft.text);
+  else nextText.delete(sessionId);
+  if (draft.images.length > 0) nextImages.set(sessionId, draft.images);
+  else nextImages.delete(sessionId);
+  return {
+    textBySession: nextText,
+    imagesBySession: nextImages,
+  };
+}
+
+export function restoreSessionDraftFromStore<TImage = unknown>(
+  store: SessionDraftStore<TImage>,
+  sessionId: string | undefined,
+): ComposerDraft<TImage> {
+  if (!sessionId) return { text: "", images: [] };
+  return {
+    text: store.textBySession.get(sessionId) ?? "",
+    images: store.imagesBySession.get(sessionId) ?? [],
+  };
+}
+
+export function clearSessionDraftInStore<TImage = unknown>(
+  store: SessionDraftStore<TImage>,
+  sessionId: string | undefined,
+): SessionDraftStore<TImage> {
+  if (!sessionId) return store;
+  if (!store.textBySession.has(sessionId) && !store.imagesBySession.has(sessionId)) {
+    return store;
+  }
+  const nextText = new Map(store.textBySession);
+  const nextImages = new Map(store.imagesBySession);
+  nextText.delete(sessionId);
+  nextImages.delete(sessionId);
+  return {
+    textBySession: nextText,
+    imagesBySession: nextImages,
+  };
+}
+
+export function transitionToEmptyWorkbench<TImage = unknown>(
+  state: WorkbenchDraftSnapshot<TImage>,
+): WorkbenchDraftSnapshot<TImage> {
+  const nextDrafts = saveSessionDraftToStore(state.drafts, state.activeSessionId, state.composer);
+  return {
+    activeSessionId: undefined,
+    explicitEmptyWorkbench: true,
+    stageMode: "chat",
+    composer: { text: "", images: [] },
+    drafts: nextDrafts,
+  };
+}
+
+export function transitionSelectSessionWithDraft<TImage = unknown>(
+  state: WorkbenchDraftSnapshot<TImage>,
+  nextSessionId: string,
+  isPtyTarget = false,
+): WorkbenchDraftSnapshot<TImage> {
+  const sameSession = state.activeSessionId === nextSessionId;
+  const nextDrafts = sameSession
+    ? state.drafts
+    : saveSessionDraftToStore(state.drafts, state.activeSessionId, state.composer);
+  const nextComposer = sameSession
+    ? state.composer
+    : restoreSessionDraftFromStore(nextDrafts, nextSessionId);
+  return {
+    activeSessionId: nextSessionId,
+    explicitEmptyWorkbench: false,
+    stageMode: resolveStageModeForSelection(state.stageMode, isPtyTarget),
+    composer: nextComposer,
+    drafts: nextDrafts,
+  };
+}
