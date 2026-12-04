@@ -503,3 +503,44 @@ export function groupSidebarThreads<TSession extends SidebarSessionInput>(
     totalCount: active.length + recent.length + older.length,
   };
 }
+
+const WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+
+export function formatSidebarTime(iso: string | undefined, nowMs = Date.now()): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const dayDiff = Math.round((startOfToday - startOfDate) / (24 * 60 * 60 * 1000));
+
+  if (dayDiff === 0) {
+    const hours = String(date.getHours()).padStart(2, "0");
+    const minutes = String(date.getMinutes()).padStart(2, "0");
+    return `${hours}:${minutes}`;
+  }
+  if (dayDiff === 1) return "昨天";
+  if (dayDiff > 1 && dayDiff < 7) {
+    return WEEKDAY_LABELS[date.getDay()] ?? "—";
+  }
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${month}-${day}`;
+}
+
+export function getCarouselDotWindow<T>(
+  cards: readonly T[],
+  activeIndex: number,
+  maxDots = 9,
+): readonly T[] {
+  if (cards.length <= maxDots || maxDots <= 0) return cards;
+  const clampedActive = Math.max(0, Math.min(cards.length - 1, activeIndex));
+  const half = Math.floor(maxDots / 2);
+  let start = clampedActive - half;
+  if (start < 0) start = 0;
+  if (start + maxDots > cards.length) start = cards.length - maxDots;
+  return cards.slice(start, start + maxDots);
+}
+

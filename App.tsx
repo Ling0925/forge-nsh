@@ -277,8 +277,8 @@ function Workbench() {
             fixed
             visible={!sidebarCollapsed()}
             size={sidebarWidth()}
-            minSize={200}
-            maxSize={420}
+            minSize={220}
+            maxSize={340}
             onResize={(event) => setSidebarWidth(event.size)}
           >
             <Sidebar />
@@ -306,7 +306,7 @@ function Workbench() {
           <Sidebar compact />
           <BaseButton
             class="flex-1 bg-black/40"
-            accessibilityLabel="Close sidebar"
+            accessibilityLabel="关闭侧边栏"
             onPress={() => sidebarOpen.set(false)}
           />
         </View>
@@ -316,7 +316,7 @@ function Workbench() {
         <View class="absolute inset-0 z-20 flex-row">
           <BaseButton
             class="flex-1 bg-black/40"
-            accessibilityLabel="Close review drawer"
+            accessibilityLabel="关闭审阅抽屉"
             onPress={() => inspectorOpen.set(false)}
           />
           <Inspector compact />

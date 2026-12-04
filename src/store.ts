@@ -342,7 +342,7 @@ export const sidebarOpen = signal(false);
 export const sidebarCollapsed = signal(false);
 export const inspectorOpen = signal(false);
 export const reviewTab = signal<ReviewTab>("changes");
-export const sidebarWidth = signal(264);
+export const sidebarWidth = signal(252);
 export const reviewWidth = signal(340);
 export const navHistory = signal<NavHistoryState>(createNavHistory());
 export const canNavigateBack = computed(() => canNavBack(navHistory()));
@@ -417,8 +417,8 @@ async function hydrateFleetMeta(): Promise<void> {
       if (Array.isArray(parsed.collapsedProjects)) {
         collapsedProjects.set(new Set(parsed.collapsedProjects.filter((item): item is string => typeof item === "string")));
       }
-      if (typeof parsed.sidebarWidth === "number" && parsed.sidebarWidth >= 200 && parsed.sidebarWidth <= 420) {
-        sidebarWidth.set(parsed.sidebarWidth);
+      if (typeof parsed.sidebarWidth === "number" && Number.isFinite(parsed.sidebarWidth)) {
+        sidebarWidth.set(Math.max(220, Math.min(340, Math.round(parsed.sidebarWidth))));
       }
       if (typeof parsed.reviewWidth === "number" && parsed.reviewWidth >= 260 && parsed.reviewWidth <= 640) {
         reviewWidth.set(parsed.reviewWidth);
@@ -430,7 +430,7 @@ async function hydrateFleetMeta(): Promise<void> {
 }
 
 export function setSidebarWidth(size: number): void {
-  const clamped = Math.max(200, Math.min(420, Math.round(size)));
+  const clamped = Math.max(220, Math.min(340, Math.round(size)));
   sidebarWidth.set(clamped);
   persistFleetMeta();
 }
@@ -937,16 +937,29 @@ export const workspaceGroups = computed<readonly WorkspaceGroup[]>(() => {
 
 export const workspaceCards = computed<readonly WorkspaceCard[]>(() => {
   const list = visibleSessions();
+  const metaMap = threadMetaMap();
+  const projectList = projects();
+  const knownProjectIds = new Set(projectList.map((p) => p.id));
+  const projectPrimaryPaths = new Set(projectList.map((p) => p.primaryWorkspace.trim()).filter(Boolean));
+  const standaloneSessionWorkspaces = new Set<string>();
   const attentionBySessionId: Record<string, SidebarAttentionState> = {};
   for (const session of list) {
     if (isDispatcherSession(session)) continue;
     attentionBySessionId[session.id] = attentionFor(session).state;
+    const meta = metaMap[session.id];
+    if (meta?.isolation !== "scratch" && !(session.projectId && knownProjectIds.has(session.projectId))) {
+      const ws = (meta?.repoRoot || meta?.workspace || session.originWorkspace || session.workspace || "").trim();
+      if (ws) standaloneSessionWorkspaces.add(ws);
+    }
   }
+  const filteredWorkspaces = allWorkspaces().filter(
+    (ws) => !projectPrimaryPaths.has(ws.trim()) || standaloneSessionWorkspaces.has(ws.trim()),
+  );
   return buildWorkspaceCards({
-    projects: projects(),
-    workspaces: allWorkspaces(),
+    projects: projectList,
+    workspaces: filteredWorkspaces,
     sessions: list,
-    threadMetaMap: threadMetaMap(),
+    threadMetaMap: metaMap,
     attentionBySessionId,
     activeWorkspace: workspace() || connectInfo()?.workspace,
   });
@@ -977,6 +990,25 @@ export function stepCarouselCard(delta: -1 | 1): void {
   if (target) activeCarouselCardKey.set(target.key);
 }
 
+function syncCarouselCardForSession(sessionId: string): void {
+  const summary = sortedSessions().find((item) => item.id === sessionId);
+  if (!summary || isDispatcherSession(summary) || summary.parentSessionId) return;
+  const meta = threadMetaMap()[sessionId];
+  const knownProjectIds = new Set(projects().map((p) => p.id));
+  const targetCard = workspaceCards().find((card) => {
+    if (card.kind === "scratch") return meta?.isolation === "scratch";
+    if (card.kind === "project") return summary.projectId === card.projectId;
+    if (card.kind === "workspace") {
+      if (meta?.isolation === "scratch") return false;
+      if (summary.projectId && knownProjectIds.has(summary.projectId)) return false;
+      const wsKey = (meta?.repoRoot || meta?.workspace || summary.originWorkspace || summary.workspace || "").trim();
+      return wsKey === card.workspacePath;
+    }
+    return false;
+  });
+  if (targetCard) activeCarouselCardKey.set(targetCard.key);
+}
+
 export const sidebarThreadGroups = computed<GroupSidebarThreadsResult<SessionSummary>>(() => {
   const list = visibleSessions();
   const metaMap = threadMetaMap();
@@ -989,10 +1021,10 @@ export const sidebarThreadGroups = computed<GroupSidebarThreadsResult<SessionSum
       pinnedIds.push(session.id);
     }
   }
-  const filterKey = activeCarouselCardKey();
+  const filterKey = activeCarouselCard()?.key ?? null;
   const knownProjectIds = projects().map((p) => p.id);
   return groupSidebarThreads(list, Date.now(), {
-    filterCardKey: filterKey ?? null,
+    filterCardKey: filterKey,
     attentionMap,
     pinnedIds,
     threadMetaMap: metaMap,
@@ -1823,6 +1855,7 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
         activeSessionId.set(primary.id);
         recordNavHistory(primary.id);
       }
+      syncCarouselCardForSession(primary.id);
     }
     return created;
   } catch (error) {
@@ -1966,6 +1999,7 @@ export async function selectSession(
   batch(() => {
     sidebarOpen.set(false);
     activeSessionId.set(sessionId);
+    syncCarouselCardForSession(sessionId);
     if (prevId !== sessionId) {
       composerText.set(draftsBySession.get(sessionId) ?? "");
       composerImages.set(draftImagesBySession.get(sessionId) ?? []);
@@ -2162,6 +2196,7 @@ export async function createSession(
     await refreshSessions();
     activeSessionId.set(snapshot.id);
     recordNavHistory(snapshot.id);
+    syncCarouselCardForSession(snapshot.id);
     if (!snapshots()[snapshot.id]) putSnapshot(snapshot);
     return snapshot;
   } catch (error) {

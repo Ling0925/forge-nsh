@@ -540,4 +540,41 @@ describe("sidebar-model: 3-bucket deduplicated thread grouping", () => {
     }
     assert.match(storeSource, /selectSession[\s\S]*recordNavHistory\(sessionId\)/);
   });
+
+  it("formats sidebar row timestamps cleanly for same-day, recent weekday, and older dates", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    const now = new Date(2026, 11, 4, 18, 30, 0).getTime(); // 2026-12-04 (Fri)
+    const sameDay = new Date(2026, 11, 4, 17, 44, 0).toISOString();
+    const yesterday = new Date(2026, 11, 3, 14, 10, 0).toISOString();
+    const monday = new Date(2026, 10, 30, 9, 5, 0).toISOString();
+    const older = new Date(2026, 10, 15, 11, 0, 0).toISOString();
+
+    assert.equal(mod.formatSidebarTime(sameDay, now), "17:44");
+    assert.equal(mod.formatSidebarTime(yesterday, now), "昨天");
+    assert.equal(mod.formatSidebarTime(monday, now), "周一");
+    assert.equal(mod.formatSidebarTime(older, now), "11-15");
+    assert.equal(mod.formatSidebarTime(undefined, now), "—");
+  });
+
+  it("computes bounded carousel pagination dot slices without overflowing", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    const cards = mod.buildWorkspaceCards({
+      workspaces: Array.from({ length: 14 }, (_, i) => `/repos/ws-${i + 1}`),
+      sessions: [],
+    });
+    const startWindow = mod.getCarouselDotWindow(cards, 0, 9);
+    assert.equal(startWindow.length, 9);
+    assert.equal(startWindow[0].index, 0);
+    assert.equal(startWindow[8].index, 8);
+
+    const midWindow = mod.getCarouselDotWindow(cards, 7, 9);
+    assert.equal(midWindow.length, 9);
+    assert.equal(midWindow[0].index, 3);
+    assert.equal(midWindow[8].index, 11);
+
+    const endWindow = mod.getCarouselDotWindow(cards, 13, 9);
+    assert.equal(endWindow.length, 9);
+    assert.equal(endWindow[0].index, 5);
+    assert.equal(endWindow[8].index, 13);
+  });
 });
