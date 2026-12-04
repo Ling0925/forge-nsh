@@ -707,4 +707,124 @@ describe("sidebar-model: 3-bucket deduplicated thread grouping", () => {
     assert.equal(endWindow[0].index, 5);
     assert.equal(endWindow[8].index, 13);
   });
+
+  it("reconcileSessionSelection switches out of hidden archived active thread to prior live history thread", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    // Flow: visit X -> A -> B; show archives; archive B; hide archives; refresh
+    const history = { entries: ["X", "A", "B"], index: 2 };
+    const navigableAfterHide = new Set(["X", "A"]);
+    const result = mod.reconcileSessionSelection({
+      currentSessionId: "B",
+      navHistory: history,
+      navigableIds: navigableAfterHide,
+      visibleFallbackIds: ["C", "A", "X"],
+      explicitEmptyWorkbench: false,
+    });
+
+    assert.equal(result.selectedSessionId, "A");
+    assert.equal(result.shouldSelectSession, true);
+    assert.deepEqual(result.navHistory, { entries: ["X", "A"], index: 1 });
+    assert.equal(mod.canNavBack(result.navHistory, navigableAfterHide, result.selectedSessionId), true);
+    assert.equal(mod.stepNavHistory(result.navHistory, -1, navigableAfterHide, result.selectedSessionId).sessionId, "X");
+
+    // Two-thread variant: visit A -> B; show archives; archive B; hide archives; refresh
+    const twoThreadResult = mod.reconcileSessionSelection({
+      currentSessionId: "B",
+      navHistory: { entries: ["A", "B"], index: 1 },
+      navigableIds: new Set(["A"]),
+      visibleFallbackIds: ["A"],
+      explicitEmptyWorkbench: false,
+    });
+    assert.equal(twoThreadResult.selectedSessionId, "A");
+    assert.equal(twoThreadResult.shouldSelectSession, true);
+    assert.deepEqual(twoThreadResult.navHistory, { entries: ["A"], index: 0 });
+  });
+
+  it("reconcileSessionSelection keeps explicit empty Workbench unselected across refreshes while initializing uninitialized selection", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    const navHistory = { entries: ["D"], index: 0 };
+    const navigable = new Set(["D"]);
+
+    // Explicit empty Workbench must NOT auto-reopen Dispatcher D on refresh
+    const explicitEmpty = mod.reconcileSessionSelection({
+      currentSessionId: undefined,
+      navHistory,
+      navigableIds: navigable,
+      visibleFallbackIds: ["D"],
+      explicitEmptyWorkbench: true,
+    });
+    assert.equal(explicitEmpty.selectedSessionId, undefined);
+    assert.equal(explicitEmpty.shouldSelectSession, false);
+    assert.equal(explicitEmpty.clearExplicitEmptyWorkbench, false);
+    assert.deepEqual(explicitEmpty.navHistory, { entries: ["D"], index: 0 });
+
+    // Uninitialized selection (boot) DOES auto-select the first visible fallback
+    const uninitialized = mod.reconcileSessionSelection({
+      currentSessionId: undefined,
+      navHistory: { entries: [], index: -1 },
+      navigableIds: navigable,
+      visibleFallbackIds: ["D"],
+      explicitEmptyWorkbench: false,
+    });
+    assert.equal(uninitialized.selectedSessionId, "D");
+    assert.equal(uninitialized.shouldSelectSession, true);
+    assert.deepEqual(uninitialized.navHistory, { entries: ["D"], index: 0 });
+  });
+
+  it("keeps Back enabled to still-live Dispatcher across PTY -> Dispatcher -> empty Workbench -> Terminal fallback", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    const navigable = new Set(["P", "D"]);
+    let history = mod.createNavHistory("P");
+    history = mod.pushNavHistory(history, "D");
+    assert.equal(mod.canNavBack(history, navigable, "D"), true);
+
+    // Leaving D for empty Workbench keeps history intact during refresh
+    const afterEmptyRefresh = mod.reconcileSessionSelection({
+      currentSessionId: undefined,
+      navHistory: history,
+      navigableIds: navigable,
+      visibleFallbackIds: ["D", "P"],
+      explicitEmptyWorkbench: true,
+    });
+    history = afterEmptyRefresh.navHistory;
+
+    // Switching to Terminal falls back to P and aligns history cursor by recording P
+    history = mod.pushNavHistory(history, "P");
+    assert.deepEqual(history, { entries: ["P", "D", "P"], index: 2 });
+    assert.equal(mod.canNavBack(history, navigable, "P"), true);
+    const backStep = mod.stepNavHistory(history, -1, navigable, "P");
+    assert.equal(backStep.sessionId, "D");
+    assert.equal(mod.canNavForward(backStep.state, navigable, "D"), true);
+  });
+
+  it("resolveStageModeForSelection switches Terminal to Chat when selecting/creating a Forge thread", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    assert.equal(mod.resolveStageModeForSelection("terminal", false), "chat");
+    assert.equal(mod.resolveStageModeForSelection("split", false), "split");
+    assert.equal(mod.resolveStageModeForSelection("chat", false), "chat");
+    assert.equal(mod.resolveStageModeForSelection("chat", true), "terminal");
+    assert.equal(mod.resolveStageModeForSelection("terminal", true), "terminal");
+  });
+
+  it("wires all 4 sidebar/store selection, draft, history, and stage transitions cleanly", async () => {
+    const storeSource = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+    const sidebarSource = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
+
+    assert.ok(storeSource.includes("clearActiveSessionToEmptyWorkbench"), "store.ts must export clearActiveSessionToEmptyWorkbench");
+    assert.ok(storeSource.includes("toggleShowArchivedSessions"), "store.ts must export toggleShowArchivedSessions");
+    assert.ok(storeSource.includes("reconcileSessionSelection"), "store.ts must use reconcileSessionSelection");
+    assert.ok(storeSource.includes("resolveStageModeForSelection"), "store.ts must use resolveStageModeForSelection");
+
+    // createThread must delegate to selectSession instead of raw activeSessionId.set
+    const createThreadSlice = storeSource.slice(
+      storeSource.indexOf("export async function createThread"),
+      storeSource.indexOf("export async function removeWorktreeForThread"),
+    );
+    assert.match(createThreadSlice, /await selectSession\(primary\.id\)/);
+
+    // Sidebar must preserve drafts via clearActiveSessionToEmptyWorkbench, record history on terminal fallback, and reconcile on hide-archives
+    assert.match(sidebarSource, /clearActiveSessionToEmptyWorkbench\(\)/);
+    assert.doesNotMatch(sidebarSource, /selectSession\(ptyFallback\.id,\s*\{\s*recordHistory:\s*false\s*\}/);
+    assert.match(sidebarSource, /toggleShowArchivedSessions\(\)/);
+  });
 });

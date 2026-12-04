@@ -90,6 +90,8 @@ import {
   type NavHistoryState,
   pushNavHistory,
   reconcileNavHistory,
+  reconcileSessionSelection,
+  resolveStageModeForSelection,
   type SidebarAttentionState,
   stepNavHistory,
   type WorkspaceCard,
@@ -346,6 +348,7 @@ export const reviewTab = signal<ReviewTab>("changes");
 export const sidebarWidth = signal(252);
 export const reviewWidth = signal(340);
 export const navHistory = signal<NavHistoryState>(createNavHistory());
+export const explicitEmptyWorkbench = signal(false);
 export const activeCarouselCardKey = signal<string | undefined>(undefined);
 
 export const commandPaletteOpen = signal(false);
@@ -1275,12 +1278,6 @@ function sortSessions(list: readonly SessionSummary[]): readonly SessionSummary[
   return [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-function visibleSession(list: readonly SessionSummary[]): SessionSummary | undefined {
-  return list.find((session) => !session.parentSessionId && !session.archived)
-    ?? list.find((session) => !session.parentSessionId)
-    ?? list[0];
-}
-
 const sessionRefreshSeq = new Map<string, number>();
 export const loadingEarlierSessionId = signal<string | undefined>();
 
@@ -1570,28 +1567,54 @@ export async function removeProject(input: RemoveProjectInput): Promise<Project>
   }
 }
 
+async function reconcileCurrentSelection(): Promise<string | undefined> {
+  const current = activeSessionId();
+  const result = reconcileSessionSelection({
+    currentSessionId: current,
+    navHistory: navHistory(),
+    navigableIds: navigableSessionIdSet(),
+    visibleFallbackIds: visibleSessions().map((s) => s.id),
+    explicitEmptyWorkbench: explicitEmptyWorkbench(),
+  });
+  if (result.navHistory !== navHistory()) {
+    navHistory.set(result.navHistory);
+  }
+  if (result.clearExplicitEmptyWorkbench) {
+    explicitEmptyWorkbench.set(false);
+  }
+  if (result.selectedSessionId !== current) {
+    if (result.selectedSessionId) {
+      await selectSession(result.selectedSessionId, { recordHistory: false });
+    } else {
+      batch(() => {
+        saveSessionDraft(current);
+        activeSessionId.set(undefined);
+        if (stageMode() === "terminal") stageMode.set("chat");
+        composerText.set("");
+        composerImages.set([]);
+        composerModelOverride.set(undefined);
+      });
+    }
+  }
+  return result.selectedSessionId;
+}
+
+export async function toggleShowArchivedSessions(): Promise<void> {
+  const next = !showArchivedSessions();
+  showArchivedSessions.set(next);
+  if (!next) {
+    await reconcileCurrentSelection();
+  }
+}
+
 export async function refreshSessions(): Promise<void> {
   const list = sortSessions(await client.rpc<readonly SessionSummary[]>("listSessions"));
   sessions.set(list);
-  const current = activeSessionId();
-  const currentIsLivePty = Boolean(current && isPtyThread(current) && visibleSessions().some((s) => s.id === current));
-  const selected = current && (list.some((session) => session.id === current) || currentIsLivePty)
-    ? current
-    : visibleSession(list)?.id;
-  if (selected !== current) {
-    if (selected) {
-      await selectSession(selected, { recordHistory: false });
-    } else {
-      activeSessionId.set(undefined);
-      if (stageMode() === "terminal") stageMode.set("chat");
-    }
+  const previous = activeSessionId();
+  const selected = await reconcileCurrentSelection();
+  if (selected && !isPtyThread(selected) && selected === previous) {
+    await refreshSession(selected);
   }
-  const reconciled = reconcileNavHistory(navHistory(), navigableSessionIdSet(), selected);
-  if (reconciled !== navHistory()) navHistory.set(reconciled);
-  if (selected && navHistory().entries.length === 0) {
-    recordNavHistory(selected);
-  }
-  if (selected && !isPtyThread(selected)) await refreshSession(selected);
 }
 
 export async function refreshThreadMeta(): Promise<void> {
@@ -1866,7 +1889,6 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
     if (created.length > 0) {
       const primary = created[0]!;
       batch(() => {
-        sidebarOpen.set(false);
         if (options.isolation !== "scratch" && baseWorkspace) {
           workspace.set(baseWorkspace);
           if (!registeredWorkspaces().includes(baseWorkspace)) {
@@ -1874,15 +1896,16 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
             persistFleetMeta();
           }
         }
-        activeSessionId.set(primary.id);
-        recordNavHistory(primary.id);
-        if (isPtyEngine) stageMode.set("terminal");
-        scrollToBottomTick.update((n) => n + 1);
+        if (!isPtyEngine && !sessions().some((s) => s.id === primary.id)) {
+          sessions.set(sortSessions([primary, ...sessions()]));
+        }
       });
+      await selectSession(primary.id);
       if (!isPtyEngine) {
         await refreshSessions();
-        activeSessionId.set(primary.id);
-        recordNavHistory(primary.id);
+        if (activeSessionId() !== primary.id) {
+          await selectSession(primary.id, { recordHistory: false });
+        }
       }
       syncCarouselCardForSession(primary.id);
     }
@@ -1972,6 +1995,33 @@ export async function manualRefresh(): Promise<void> {
 const draftsBySession = new Map<string, string>();
 const draftImagesBySession = new Map<string, readonly ImageAttachment[]>();
 
+function saveSessionDraft(sessionId: string | undefined): void {
+  if (!sessionId) return;
+  const draft = composerText();
+  if (draft.trim().length > 0) draftsBySession.set(sessionId, draft);
+  else draftsBySession.delete(sessionId);
+  const imgs = composerImages();
+  if (imgs.length > 0) draftImagesBySession.set(sessionId, imgs);
+  else draftImagesBySession.delete(sessionId);
+}
+
+export function setExplicitEmptyWorkbench(value: boolean): void {
+  explicitEmptyWorkbench.set(value);
+}
+
+export function clearActiveSessionToEmptyWorkbench(): void {
+  const prevId = activeSessionId();
+  saveSessionDraft(prevId);
+  batch(() => {
+    explicitEmptyWorkbench.set(true);
+    activeSessionId.set(undefined);
+    stageMode.set("chat");
+    composerText.set("");
+    composerImages.set([]);
+    composerModelOverride.set(undefined);
+  });
+}
+
 function recordNavHistory(sessionId: string | undefined): void {
   if (!sessionId) return;
   const current = navHistory();
@@ -1994,10 +2044,12 @@ async function reconcileAfterThreadRemoval(removedId: string): Promise<void> {
     await selectSession(fallbackId, { recordHistory: false });
   } else {
     batch(() => {
+      explicitEmptyWorkbench.set(false);
       activeSessionId.set(undefined);
       stageMode.set("chat");
       composerText.set("");
       composerImages.set([]);
+      composerModelOverride.set(undefined);
     });
   }
 }
@@ -2031,16 +2083,13 @@ export async function selectSession(
     recordNavHistory(sessionId);
   }
   if (prevId && prevId !== sessionId) {
-    const draft = composerText();
-    if (draft.trim().length > 0) draftsBySession.set(prevId, draft);
-    else draftsBySession.delete(prevId);
-    const imgs = composerImages();
-    if (imgs.length > 0) draftImagesBySession.set(prevId, imgs);
-    else draftImagesBySession.delete(prevId);
+    saveSessionDraft(prevId);
   }
   const ptyOnly = isPtyThread(sessionId);
   const targetSummary = sortedSessions().find((item) => item.id === sessionId);
+  const nextStage = resolveStageModeForSelection(stageMode(), ptyOnly);
   batch(() => {
+    explicitEmptyWorkbench.set(false);
     sidebarOpen.set(false);
     activeSessionId.set(sessionId);
     syncCarouselCardForSession(sessionId);
@@ -2052,12 +2101,12 @@ export async function selectSession(
     if (targetSummary?.workspace && threadMetaMap()[sessionId]?.isolation !== "scratch") {
       workspace.set(targetSummary.originWorkspace || targetSummary.workspace);
     }
+    if (nextStage !== stageMode()) {
+      stageMode.set(nextStage);
+    }
     if (ptyOnly) {
-      stageMode.set("terminal");
       const firstPane = panesForThread(sessionId)[0];
       if (firstPane) focusPane(firstPane.id, "terminal");
-    } else if (stageMode() === "terminal") {
-      stageMode.set("chat");
     }
     scrollToBottomTick.update((n) => n + 1);
   });
@@ -2235,13 +2284,15 @@ export async function createSession(
         }
       }
       putSnapshot(snapshot);
-      activeSessionId.set(snapshot.id);
-      recordNavHistory(snapshot.id);
-      scrollToBottomTick.update((n) => n + 1);
+      if (!sessions().some((s) => s.id === snapshot.id)) {
+        sessions.set(sortSessions([snapshot, ...sessions()]));
+      }
     });
+    await selectSession(snapshot.id);
     await refreshSessions();
-    activeSessionId.set(snapshot.id);
-    recordNavHistory(snapshot.id);
+    if (activeSessionId() !== snapshot.id) {
+      await selectSession(snapshot.id, { recordHistory: false });
+    }
     syncCarouselCardForSession(snapshot.id);
     if (!snapshots()[snapshot.id]) putSnapshot(snapshot);
     return snapshot;
@@ -2322,10 +2373,14 @@ export async function forkSession(sessionId: string): Promise<void> {
   try {
     const snapshot = await client.rpc<SessionSnapshot>("forkSession", { sessionId });
     putSnapshot(snapshot);
+    if (!sessions().some((s) => s.id === snapshot.id)) {
+      sessions.set(sortSessions([snapshot, ...sessions()]));
+    }
+    await selectSession(snapshot.id);
     await refreshSessions();
-    activeSessionId.set(snapshot.id);
-    recordNavHistory(snapshot.id);
-    scrollToBottomTick.update((n) => n + 1);
+    if (activeSessionId() !== snapshot.id) {
+      await selectSession(snapshot.id, { recordHistory: false });
+    }
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
@@ -2712,12 +2767,9 @@ export async function openBotSession(): Promise<void> {
       if (!sessions().some((s) => s.id === snapshot.id)) {
         sessions.set(sortSessions([snapshot, ...sessions()]));
       }
-      activeSessionId.set(snapshot.id);
-      recordNavHistory(snapshot.id);
-      stageMode.set("chat");
-      sidebarOpen.set(false);
     });
-    await refreshSession(snapshot.id);
+    await selectSession(snapshot.id);
+    stageMode.set("chat");
   } catch (error) {
     lastError.set(errorText(error));
   } finally {

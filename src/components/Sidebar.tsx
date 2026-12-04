@@ -14,6 +14,7 @@ import {
   botOpening,
   canNavigateBack,
   canNavigateForward,
+  clearActiveSessionToEmptyWorkbench,
   commandPaletteOpen,
   connectInfo,
   connectionState,
@@ -41,6 +42,7 @@ import {
   renameTargetSessionId,
   selectSession,
   setActiveCarouselCardKey,
+  setExplicitEmptyWorkbench,
   settleSession,
   showArchivedSessions,
   sidebarCollapsed,
@@ -51,6 +53,7 @@ import {
   stepCarouselCard,
   threadMetaFor,
   togglePinSession,
+  toggleShowArchivedSessions,
   visibleSessions,
   workspaceBrowserOpen,
   workspaceCards,
@@ -238,17 +241,20 @@ export function Sidebar(props: { compact?: boolean }) {
       if (fallback) {
         void selectSession(fallback.id);
       } else {
-        activeSessionId.set(undefined);
+        clearActiveSessionToEmptyWorkbench();
       }
+    } else if (!activeSessionId()) {
+      clearActiveSessionToEmptyWorkbench();
     }
     if (props.compact) sidebarOpen.set(false);
   };
 
   const switchToTerminal = () => {
     stageMode.set("terminal");
+    setExplicitEmptyWorkbench(false);
     if (!activeSessionId() && standalonePanes().length === 0) {
       const ptyFallback = visibleSessions().find((s) => isPtyThread(s.id));
-      if (ptyFallback) void selectSession(ptyFallback.id, { recordHistory: false });
+      if (ptyFallback) void selectSession(ptyFallback.id);
     }
     if (props.compact) sidebarOpen.set(false);
   };
@@ -313,7 +319,7 @@ export function Sidebar(props: { compact?: boolean }) {
         id: "node-toggle-archived",
         label: showArchivedSessions() ? "隐藏已归档线程" : "显示已归档线程",
         icon: "inbox",
-        onSelect: () => showArchivedSessions.update((v) => !v),
+        onSelect: () => void toggleShowArchivedSessions(),
       },
       {
         id: "node-refresh",

@@ -230,6 +230,100 @@ export function reconcileNavHistory(
   return { entries: nextEntries, index: nextEntries.length - 1 };
 }
 
+export type StageModeKind = "chat" | "split" | "terminal";
+
+export function resolveStageModeForSelection(
+  currentStageMode: StageModeKind,
+  isPtyTarget: boolean,
+): StageModeKind {
+  if (isPtyTarget) return "terminal";
+  if (currentStageMode === "terminal") return "chat";
+  return currentStageMode;
+}
+
+export interface ReconcileSessionSelectionInput {
+  readonly currentSessionId: string | undefined;
+  readonly navHistory: NavHistoryState;
+  readonly navigableIds: NavigableSessionFilter;
+  readonly visibleFallbackIds: readonly string[];
+  readonly explicitEmptyWorkbench: boolean;
+  readonly maxLength?: number;
+}
+
+export interface ReconcileSessionSelectionResult {
+  readonly selectedSessionId: string | undefined;
+  readonly navHistory: NavHistoryState;
+  readonly shouldSelectSession: boolean;
+  readonly clearExplicitEmptyWorkbench: boolean;
+}
+
+export function reconcileSessionSelection(
+  input: ReconcileSessionSelectionInput,
+): ReconcileSessionSelectionResult {
+  const maxLength = input.maxLength ?? DEFAULT_NAV_HISTORY_CAP;
+  const current = input.currentSessionId?.trim() || undefined;
+
+  if (current && isNavigableId(current, input.navigableIds)) {
+    let nextHistory = reconcileNavHistory(input.navHistory, input.navigableIds, current, maxLength);
+    if (nextHistory.entries.length === 0) {
+      nextHistory = pushNavHistory(nextHistory, current, maxLength);
+    }
+    return {
+      selectedSessionId: current,
+      navHistory: nextHistory,
+      shouldSelectSession: false,
+      clearExplicitEmptyWorkbench: false,
+    };
+  }
+
+  if (!current && input.explicitEmptyWorkbench) {
+    return {
+      selectedSessionId: undefined,
+      navHistory: reconcileNavHistory(input.navHistory, input.navigableIds, undefined, maxLength),
+      shouldSelectSession: false,
+      clearExplicitEmptyWorkbench: false,
+    };
+  }
+
+  if (current) {
+    const steppedBack = stepNavHistory(input.navHistory, -1, input.navigableIds, current);
+    const steppedForward = steppedBack.sessionId
+      ? undefined
+      : stepNavHistory(input.navHistory, 1, input.navigableIds, current);
+    const fallbackId =
+      steppedBack.sessionId ??
+      steppedForward?.sessionId ??
+      input.visibleFallbackIds.find((id) => id !== current && isNavigableId(id, input.navigableIds));
+    const baseHistory = steppedBack.sessionId
+      ? steppedBack.state
+      : steppedForward?.sessionId
+        ? steppedForward.state
+        : input.navHistory;
+    let nextHistory = reconcileNavHistory(baseHistory, input.navigableIds, fallbackId, maxLength);
+    if (fallbackId && nextHistory.entries.length === 0) {
+      nextHistory = pushNavHistory(nextHistory, fallbackId, maxLength);
+    }
+    return {
+      selectedSessionId: fallbackId,
+      navHistory: nextHistory,
+      shouldSelectSession: fallbackId !== undefined,
+      clearExplicitEmptyWorkbench: input.explicitEmptyWorkbench,
+    };
+  }
+
+  const fallbackId = input.visibleFallbackIds.find((id) => isNavigableId(id, input.navigableIds));
+  let nextHistory = reconcileNavHistory(input.navHistory, input.navigableIds, fallbackId, maxLength);
+  if (fallbackId && nextHistory.entries.length === 0) {
+    nextHistory = pushNavHistory(nextHistory, fallbackId, maxLength);
+  }
+  return {
+    selectedSessionId: fallbackId,
+    navHistory: nextHistory,
+    shouldSelectSession: fallbackId !== undefined,
+    clearExplicitEmptyWorkbench: false,
+  };
+}
+
 export type WorkspaceCardKind = "project" | "workspace" | "scratch";
 
 export interface WorkspaceCard {
