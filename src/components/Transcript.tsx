@@ -1,7 +1,8 @@
 import { createMotion, effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
-import type { ScrollEvent, ScrollRef } from "nsh";
+import type { ScrollEvent, ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ptyPresets } from "../pty-store";
+import { computePrependScrollTarget } from "../session-pagination";
 import {
   activePlan,
   activeRun,
@@ -414,19 +415,74 @@ function EmptyTranscript() {
 
 export function Transcript() {
   let scrollRef: ScrollRef | undefined;
+  let contentRef: ViewRef | undefined;
   let lastOffsetY = 0;
+  let lastContentHeight = 0;
+  let lastScrollContentHeight = 0;
+  let pendingScrollAnchor: {
+    sessionId: string;
+    prevMessageOffset: number;
+    prevOffsetY: number;
+    prevContentHeight: number;
+  } | undefined;
   const pinnedToBottom = signal(true);
   const scrollToBottom = (animated: boolean) => {
     pinnedToBottom.set(true);
     scrollRef?.scrollToEnd({ animated });
   };
+  const applyPrependScrollAnchor = (nextContentHeight: number) => {
+    const anchor = pendingScrollAnchor;
+    if (!anchor) return;
+    const sid = activeSessionId();
+    const offset = activeSnapshot()?.transcript?.messageOffset;
+    if (sid !== anchor.sessionId) {
+      pendingScrollAnchor = undefined;
+      return;
+    }
+    if (offset === undefined || offset >= anchor.prevMessageOffset) {
+      return;
+    }
+    if (nextContentHeight <= anchor.prevContentHeight) {
+      return;
+    }
+    pendingScrollAnchor = undefined;
+    const targetY = computePrependScrollTarget({
+      prevOffsetY: anchor.prevOffsetY,
+      prevContentHeight: anchor.prevContentHeight,
+      nextContentHeight,
+    });
+    scrollRef?.scrollTo({ y: targetY, animated: false });
+    lastOffsetY = targetY;
+    lastContentHeight = nextContentHeight;
+  };
   effect(() => {
     scrollToBottomTick();
     activeSessionId();
+    pendingScrollAnchor = undefined;
     pinnedToBottom.set(true);
     lastOffsetY = 0;
     const frame = requestAnimationFrame(() => scrollRef?.scrollToEnd({ animated: false }));
     return () => cancelAnimationFrame(frame);
+  });
+  effect(() => {
+    const sid = activeSessionId();
+    const offset = activeSnapshot()?.transcript?.messageOffset;
+    const anchor = pendingScrollAnchor;
+    if (!anchor) return;
+    if (sid !== anchor.sessionId) {
+      pendingScrollAnchor = undefined;
+      return;
+    }
+    if (offset !== undefined && offset < anchor.prevMessageOffset) {
+      requestAnimationFrame(() => {
+        if (!pendingScrollAnchor || pendingScrollAnchor.sessionId !== activeSessionId()) return;
+        void (async () => {
+          const measured = await contentRef?.measure();
+          const nextContentHeight = measured?.bounds.size.height ?? lastContentHeight;
+          applyPrependScrollAnchor(nextContentHeight);
+        })();
+      });
+    }
   });
   effect(() => {
     transcriptItems();
@@ -452,6 +508,7 @@ export function Transcript() {
         scrollEventThrottle={16}
         onScroll={(event: ScrollEvent) => {
           const y = event.offset.y;
+          lastScrollContentHeight = event.contentSize.height;
           const distance = event.contentSize.height - (y + event.size.height);
           if (y < lastOffsetY - 4 && distance > 32) {
             pinnedToBottom.set(false);
@@ -459,6 +516,9 @@ export function Transcript() {
             pinnedToBottom.set(distance <= 48);
           }
           lastOffsetY = y;
+        }}
+        onScrollEnd={(event) => {
+          lastOffsetY = event.offset.y;
         }}
       >
         <If
@@ -470,7 +530,15 @@ export function Transcript() {
           )}
         >
           <If when={hasTranscriptContent()} else={<EmptyTranscript />}>
-            <View class={`mx-auto w-full max-w-[780px] ${isRegular() ? "gap-6 px-6" : "gap-4 px-4"}`}>
+            <View
+              ref={(ref) => { contentRef = ref; }}
+              onLayout={(event) => {
+                const nextHeight = event.bounds.size.height;
+                lastContentHeight = nextHeight;
+                applyPrependScrollAnchor(nextHeight);
+              }}
+              class={`mx-auto w-full max-w-[780px] ${isRegular() ? "gap-6 px-6" : "gap-4 px-4"}`}
+            >
               <If when={activeSnapshot()?.transcript?.hasMore === true}>
                 <View class="items-center pb-1">
                   <Button
@@ -484,8 +552,30 @@ export function Transcript() {
                         : `加载更早对话（前面还有 ${activeSnapshot()?.transcript?.messageOffset ?? 0} 条记录）`
                     }
                     onPress={() => {
+                      const sid = activeSessionId();
+                      const offset = activeSnapshot()?.transcript?.messageOffset;
+                      const prevHeight = lastContentHeight > 0 ? lastContentHeight : lastScrollContentHeight;
+                      if (sid && offset !== undefined && prevHeight > 0) {
+                        pendingScrollAnchor = {
+                          sessionId: sid,
+                          prevMessageOffset: offset,
+                          prevOffsetY: lastOffsetY,
+                          prevContentHeight: prevHeight,
+                        };
+                      }
                       pinnedToBottom.set(false);
-                      void loadEarlierSessionPage();
+                      void loadEarlierSessionPage(sid).finally(() => {
+                        const anchor = pendingScrollAnchor;
+                        const currentOffset = activeSnapshot()?.transcript?.messageOffset;
+                        if (
+                          anchor &&
+                          (activeSessionId() !== anchor.sessionId ||
+                            currentOffset === undefined ||
+                            currentOffset >= anchor.prevMessageOffset)
+                        ) {
+                          pendingScrollAnchor = undefined;
+                        }
+                      });
                     }}
                   />
                 </View>

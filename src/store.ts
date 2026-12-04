@@ -108,6 +108,14 @@ import {
   type WorkspaceCard,
 } from "./sidebar-model";
 import {
+  beginSessionRequest,
+  buildRefreshPageRequest,
+  createSessionPageSyncState,
+  mergeEarlierSessionPage,
+  mergeSessionMetadata,
+  shouldCommitSessionResponse,
+} from "./session-pagination";
+import {
   type AssistantTranscriptItem,
   buildTranscriptItems,
   extractToolActivity,
@@ -1293,7 +1301,7 @@ function sortSessions(list: readonly SessionSummary[]): readonly SessionSummary[
   return [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-const sessionRefreshSeq = new Map<string, number>();
+let sessionPageSyncState = createSessionPageSyncState();
 export const loadingEarlierSessionId = signal<string | undefined>();
 
 function snapshotTotalMessages(snapshot: SessionSnapshot | undefined): number {
@@ -1337,36 +1345,27 @@ export async function loadEarlierSessionPage(targetId?: string): Promise<void> {
   if (!current || !currentPage?.hasMore || currentPage.messageOffset <= 0) return;
 
   const before = currentPage.messageOffset;
+  const req = beginSessionRequest(sessionPageSyncState, sessionId);
+  sessionPageSyncState = req.state;
   loadingEarlierSessionId.set(sessionId);
   try {
     const earlier = await client.rpc<SessionPage>("getSessionPage", {
       sessionId,
       page: { before },
     });
+    if (!shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
+      return;
+    }
     const latest = snapshots()[sessionId];
     const latestPage = latest?.transcript;
     if (!latest || !latestPage || latestPage.messageOffset !== before) {
       return;
     }
-    const merged: SessionSnapshot = {
-      ...latest,
-      messages: [...earlier.snapshot.messages, ...latest.messages],
-      events: [...earlier.snapshot.events, ...latest.events],
-      changes: [...(earlier.snapshot.changes ?? []), ...(latest.changes ?? [])],
-      transcript: {
-        messageOffset: earlier.page.messageOffset,
-        eventOffset: earlier.page.eventOffset,
-        messageEnd: latestPage.messageEnd,
-        eventEnd: latestPage.eventEnd,
-        totalMessages: Math.max(latestPage.totalMessages, earlier.page.totalMessages),
-        firstTurn: earlier.page.firstTurn,
-        hasMore: earlier.page.hasMore,
-        ...(earlier.page.usageBefore !== undefined ? { usageBefore: earlier.page.usageBefore } : {}),
-      },
-    };
-    putSnapshot(merged);
+    putSnapshot(mergeEarlierSessionPage(latest, earlier));
   } catch (error) {
-    lastError.set(errorText(error));
+    if (shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
+      lastError.set(errorText(error));
+    }
   } finally {
     if (loadingEarlierSessionId() === sessionId) {
       loadingEarlierSessionId.set(undefined);
@@ -1385,14 +1384,12 @@ export async function refreshInputQueue(sessionId: string): Promise<void> {
 }
 
 export async function refreshSession(sessionId: string): Promise<void> {
-  const seq = (sessionRefreshSeq.get(sessionId) ?? 0) + 1;
-  sessionRefreshSeq.set(sessionId, seq);
+  const req = beginSessionRequest(sessionPageSyncState, sessionId);
+  sessionPageSyncState = req.state;
   try {
-    const existingOffset = snapshots()[sessionId]?.transcript?.messageOffset;
-    const pageReq: SessionPageRequest | undefined =
-      existingOffset !== undefined && existingOffset > 0 ? { from: existingOffset } : undefined;
+    const pageReq = buildRefreshPageRequest(snapshots()[sessionId]?.transcript);
     const snapshot = await fetchSessionPage(sessionId, pageReq);
-    if (sessionRefreshSeq.get(sessionId) !== seq) return;
+    if (!shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) return;
     const currentRun = runFor(sessionId);
     const runPatch: Partial<RunUiState> = {};
     if (snapshot.plan) runPatch.plan = snapshot.plan;
@@ -1476,7 +1473,9 @@ export async function refreshSession(sessionId: string): Promise<void> {
     });
     void refreshInputQueue(sessionId);
   } catch (error) {
-    if (sessionRefreshSeq.get(sessionId) === seq) lastError.set(errorText(error));
+    if (shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
+      lastError.set(errorText(error));
+    }
   }
 }
 
@@ -2382,7 +2381,8 @@ export async function renameSession(sessionId: string, title: string): Promise<v
   lastError.set(undefined);
   try {
     const snapshot = await client.rpc<SessionSnapshot>("renameSession", { sessionId, title: trimmed });
-    putSnapshot(snapshot);
+    const merged = mergeSessionMetadata(snapshots()[sessionId], snapshot);
+    if (merged) putSnapshot(merged);
     updateSummary(sessionId, { title: snapshot.title, updatedAt: snapshot.updatedAt });
   } catch (error) {
     lastError.set(errorText(error));
@@ -2404,7 +2404,8 @@ async function archiveSessionCore(sessionId: string, archived: boolean): Promise
   }
   if (connectionState() !== "online") return;
   const snapshot = await client.rpc<SessionSnapshot>("archiveSession", { sessionId, archived });
-  putSnapshot(snapshot);
+  const merged = mergeSessionMetadata(snapshots()[sessionId], snapshot);
+  if (merged) putSnapshot(merged);
   updateSummary(sessionId, { archived: snapshot.archived, updatedAt: snapshot.updatedAt });
   if (archived && !showArchivedSessions()) {
     await reconcileAfterThreadRemoval(sessionId);
@@ -2436,9 +2437,14 @@ export async function forkSession(sessionId: string): Promise<void> {
   lastError.set(undefined);
   try {
     const snapshot = await client.rpc<SessionSnapshot>("forkSession", { sessionId });
-    putSnapshot(snapshot);
+    const req = beginSessionRequest(sessionPageSyncState, snapshot.id);
+    sessionPageSyncState = req.state;
+    const paged = await fetchSessionPage(snapshot.id).catch(() => snapshot);
+    if (shouldCommitSessionResponse(sessionPageSyncState, snapshot.id, req.snapshotVersion)) {
+      putSnapshot(paged);
+    }
     if (!sessions().some((s) => s.id === snapshot.id)) {
-      sessions.set(sortSessions([snapshot, ...sessions()]));
+      sessions.set(sortSessions([paged, ...sessions()]));
     }
     if (!canApplyAsyncSelection(startSeq, selectionGuardState)) {
       await refreshSessions();
@@ -2462,9 +2468,20 @@ export async function compactSession(sessionId: string): Promise<void> {
   setBusy("sessionOp", true);
   lastError.set(undefined);
   try {
+    const req = beginSessionRequest(sessionPageSyncState, sessionId);
+    sessionPageSyncState = req.state;
     const snapshot = await client.rpc<SessionSnapshot>("compactSession", { sessionId });
-    putSnapshot(snapshot);
-    updateSummary(sessionId, { updatedAt: snapshot.updatedAt });
+    const paged = await fetchSessionPage(sessionId).catch(() => snapshot);
+    if (shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
+      putSnapshot(paged);
+      updateSummary(sessionId, {
+        title: paged.title,
+        status: paged.status,
+        updatedAt: paged.updatedAt,
+        model: paged.model,
+        archived: paged.archived,
+      });
+    }
   } catch (error) {
     lastError.set(errorText(error));
   } finally {

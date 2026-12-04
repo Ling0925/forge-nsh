@@ -1240,3 +1240,228 @@ describe("Transcript layout, timestamps, turn duration dividers, and Inspector d
   });
 });
 
+describe("session-pagination: concurrency guard, refresh cursor, metadata merge, and scroll anchor (S2)", () => {
+  it("snapshotVersion-concurrency-guard: enforces per-session monotonic snapshotVersion across overlapping loadEarlierSessionPage and refreshSession", async () => {
+    const mod = await import("../src/session-pagination.ts");
+    let sync = mod.createSessionPageSyncState();
+
+    // Refresh starts for s1 (v1), then loadEarlierSessionPage starts for s1 (v2)
+    const refreshReq = mod.beginSessionRequest(sync, "s1");
+    sync = refreshReq.state;
+    assert.equal(refreshReq.snapshotVersion, 1);
+
+    const earlierReq = mod.beginSessionRequest(sync, "s1");
+    sync = earlierReq.state;
+    assert.equal(earlierReq.snapshotVersion, 2);
+
+    // Independent session s2 keeps its own monotonic counter
+    const s2Req = mod.beginSessionRequest(sync, "s2");
+    sync = s2Req.state;
+    assert.equal(s2Req.snapshotVersion, 1);
+
+    // Newer v2 commits, stale v1 refresh is rejected; s2 v1 remains valid
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s1", earlierReq.snapshotVersion), true);
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s1", refreshReq.snapshotVersion), false);
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s2", s2Req.snapshotVersion), true);
+
+    // Reverse race: loadEarlier starts (v3), newer refresh starts (v4) -> stale v3 is rejected
+    const staleEarlier = mod.beginSessionRequest(sync, "s1");
+    sync = staleEarlier.state;
+    const newerRefresh = mod.beginSessionRequest(sync, "s1");
+    sync = newerRefresh.state;
+    assert.equal(staleEarlier.snapshotVersion, 3);
+    assert.equal(newerRefresh.snapshotVersion, 4);
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s1", staleEarlier.snapshotVersion), false);
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s1", newerRefresh.snapshotVersion), true);
+
+    // Invalid inputs are rejected safely
+    assert.equal(mod.shouldCommitSessionResponse(sync, "", 1), false);
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s1", 0), false);
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s1", -1), false);
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s1", Number.NaN), false);
+  });
+
+  it("buildRefreshPageRequest preserves { from: 0 } when messageOffset === 0 and handles positive/missing offsets", async () => {
+    const mod = await import("../src/session-pagination.ts");
+    assert.equal(mod.buildRefreshPageRequest(undefined), undefined);
+    assert.deepEqual(mod.buildRefreshPageRequest({ messageOffset: 0 }), { from: 0 });
+    assert.deepEqual(mod.buildRefreshPageRequest({ messageOffset: 16 }), { from: 16 });
+    assert.equal(mod.buildRefreshPageRequest({ messageOffset: -1 }), undefined);
+    assert.equal(mod.buildRefreshPageRequest({ messageOffset: Number.NaN }), undefined);
+  });
+
+  it("mergeSessionMetadata preserves messages, events, changes, and transcript pagination metadata on rename/archive", async () => {
+    const mod = await import("../src/session-pagination.ts");
+    const existing = {
+      id: "s1",
+      title: "原标题",
+      workspace: "/tmp/ws",
+      model: "gpt-5.4",
+      createdAt: "2026-12-04T08:00:00.000Z",
+      updatedAt: "2026-12-04T09:00:00.000Z",
+      status: "completed",
+      archived: false,
+      messages: [
+        { role: "user", content: "Turn 4" },
+        { role: "assistant", content: "Reply 4" },
+      ],
+      events: [{ type: "run_started", sessionId: "s1", timestamp: "2026-12-04T08:00:00.000Z" }],
+      changes: [{ path: "a.ts", kind: "modified" }],
+      transcript: {
+        messageOffset: 6,
+        eventOffset: 3,
+        messageEnd: 10,
+        eventEnd: 8,
+        totalMessages: 10,
+        firstTurn: 4,
+        hasMore: true,
+      },
+    };
+    const renamedFromServer = {
+      id: "s1",
+      title: "新标题",
+      workspace: "/tmp/ws",
+      model: "gpt-5.4",
+      createdAt: "2026-12-04T08:00:00.000Z",
+      updatedAt: "2026-12-04T09:05:00.000Z",
+      status: "completed",
+      archived: true,
+      // Server rename/archive returns full raw arrays without transcript metadata
+      messages: [
+        { role: "user", content: "Turn 1" },
+        { role: "assistant", content: "Reply 1" },
+        { role: "user", content: "Turn 4" },
+        { role: "assistant", content: "Reply 4" },
+      ],
+      events: [],
+    };
+
+    assert.equal(mod.mergeSessionMetadata(undefined, renamedFromServer), undefined);
+
+    const merged = mod.mergeSessionMetadata(existing, renamedFromServer);
+    assert.ok(merged);
+    assert.equal(merged.title, "新标题");
+    assert.equal(merged.archived, true);
+    assert.equal(merged.updatedAt, "2026-12-04T09:05:00.000Z");
+    assert.deepEqual(merged.messages, existing.messages);
+    assert.deepEqual(merged.events, existing.events);
+    assert.deepEqual(merged.changes, existing.changes);
+    assert.deepEqual(merged.transcript, existing.transcript);
+  });
+
+  it("mergeEarlierSessionPage prepends earlier messages/events/changes and updates pagination cursor", async () => {
+    const mod = await import("../src/session-pagination.ts");
+    const latest = {
+      id: "s1",
+      title: "Long",
+      workspace: "/tmp/ws",
+      model: "gpt-5.4",
+      createdAt: "2026-12-04T08:00:00.000Z",
+      updatedAt: "2026-12-04T09:00:00.000Z",
+      status: "completed",
+      messages: [{ role: "user", content: "Turn 5" }],
+      events: [{ type: "run_started", sessionId: "s1", timestamp: "2026-12-04T08:50:00.000Z" }],
+      changes: [{ path: "b.ts", kind: "modified" }],
+      transcript: {
+        messageOffset: 8,
+        eventOffset: 4,
+        messageEnd: 10,
+        eventEnd: 6,
+        totalMessages: 10,
+        firstTurn: 5,
+        hasMore: true,
+      },
+    };
+    const earlier = {
+      snapshot: {
+        ...latest,
+        messages: [{ role: "user", content: "Turn 4" }],
+        events: [{ type: "run_started", sessionId: "s1", timestamp: "2026-12-04T08:40:00.000Z" }],
+        changes: [{ path: "a.ts", kind: "created" }],
+      },
+      page: {
+        messageOffset: 6,
+        eventOffset: 2,
+        messageEnd: 8,
+        eventEnd: 4,
+        totalMessages: 10,
+        firstTurn: 4,
+        hasMore: true,
+        usageBefore: { totalTokens: 1200 },
+      },
+    };
+
+    const merged = mod.mergeEarlierSessionPage(latest, earlier);
+    assert.equal(merged.messages.length, 2);
+    assert.equal(merged.messages[0].content, "Turn 4");
+    assert.equal(merged.messages[1].content, "Turn 5");
+    assert.equal(merged.events.length, 2);
+    assert.equal(merged.changes.length, 2);
+    assert.deepEqual(merged.transcript, {
+      messageOffset: 6,
+      eventOffset: 2,
+      messageEnd: 10,
+      eventEnd: 6,
+      totalMessages: 10,
+      firstTurn: 4,
+      hasMore: true,
+      usageBefore: { totalTokens: 1200 },
+    });
+  });
+
+  it("computePrependScrollTarget restores anchor offset to eliminate +361px prepend jump", async () => {
+    const mod = await import("../src/session-pagination.ts");
+    assert.equal(
+      mod.computePrependScrollTarget({
+        prevOffsetY: 0,
+        prevContentHeight: 600,
+        nextContentHeight: 961,
+      }),
+      361,
+    );
+    assert.equal(
+      mod.computePrependScrollTarget({
+        prevOffsetY: 48,
+        prevContentHeight: 600,
+        nextContentHeight: 961,
+      }),
+      409,
+    );
+    assert.equal(
+      mod.computePrependScrollTarget({
+        prevOffsetY: 120,
+        prevContentHeight: 961,
+        nextContentHeight: 800,
+      }),
+      120,
+    );
+    assert.equal(
+      mod.computePrependScrollTarget({
+        prevOffsetY: -10,
+        prevContentHeight: Number.NaN,
+        nextContentHeight: 500,
+      }),
+      500,
+    );
+  });
+
+  it("keeps src/session-pagination.ts free of nsh imports and wires store.ts & Transcript.tsx", async () => {
+    const paginationSrc = await readFile(join(REPO_ROOT, "src/session-pagination.ts"), "utf8");
+    assert.equal(/\bfrom\s+["']nsh/.test(paginationSrc), false);
+
+    const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+    assert.match(storeSrc, /from\s+["']\.\/session-pagination["']/);
+    assert.match(storeSrc, /beginSessionRequest/);
+    assert.match(storeSrc, /shouldCommitSessionResponse/);
+    assert.match(storeSrc, /buildRefreshPageRequest/);
+    assert.match(storeSrc, /mergeSessionMetadata/);
+    assert.match(storeSrc, /mergeEarlierSessionPage/);
+
+    const transcriptSrc = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
+    assert.match(transcriptSrc, /from\s+["']\.\.\/session-pagination["']/);
+    assert.match(transcriptSrc, /computePrependScrollTarget/);
+    assert.match(transcriptSrc, /scrollRef\?\.scrollTo\(\s*\{\s*y:\s*targetY,\s*animated:\s*false\s*\}\s*\)/);
+  });
+});
+
+
