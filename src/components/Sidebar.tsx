@@ -34,6 +34,8 @@ import {
   openProjectDialog,
   openReview,
   openSettings,
+  pendingBoardOpen,
+  pendingSuggestions,
   removeWorkspace,
   removeWorktreeForThread,
   renameTargetSessionId,
@@ -233,13 +235,21 @@ export function Sidebar(props: { compact?: boolean }) {
     stageMode.set("chat");
     if (isBotSessionActive() || isPtyThread(activeSessionId())) {
       const fallback = visibleSessions().find((s) => !isDispatcherSession(s) && !isPtyThread(s.id));
-      if (fallback) void selectSession(fallback.id);
+      if (fallback) {
+        void selectSession(fallback.id);
+      } else {
+        activeSessionId.set(undefined);
+      }
     }
     if (props.compact) sidebarOpen.set(false);
   };
 
   const switchToTerminal = () => {
     stageMode.set("terminal");
+    if (!activeSessionId() && standalonePanes().length === 0) {
+      const ptyFallback = visibleSessions().find((s) => isPtyThread(s.id));
+      if (ptyFallback) void selectSession(ptyFallback.id, { recordHistory: false });
+    }
     if (props.compact) sidebarOpen.set(false);
   };
 
@@ -249,6 +259,11 @@ export function Sidebar(props: { compact?: boolean }) {
   };
 
   const openPendingBoard = () => {
+    if (pendingSuggestions().length > 0) {
+      pendingBoardOpen.set(true);
+      if (props.compact) sidebarOpen.set(false);
+      return;
+    }
     if (jumpToNextBlocked()) {
       if (props.compact) sidebarOpen.set(false);
       return;
@@ -449,7 +464,7 @@ export function Sidebar(props: { compact?: boolean }) {
       </View>
 
       {/* 节点头 + 单行 3 态模式切换 + 单行待处理/看板入口 */}
-      <View class="shrink-0 gap-1 px-2.5 pb-2">
+      <View class="shrink-0 gap-1 px-2 pb-2">
         <View class="flex-row items-center justify-between gap-2 px-1">
           <Text
             class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground"
@@ -468,13 +483,13 @@ export function Sidebar(props: { compact?: boolean }) {
           />
         </View>
 
-        <View class="flex-row items-center gap-1" role="tablist" accessibilityLabel="主舞台模式切换">
+        <View class="w-full flex-row items-center gap-1" role="tablist" accessibilityLabel="主舞台模式切换">
           <BaseButton
             role="tab"
             selected={activeMode() === "workbench"}
             onPress={switchToWorkbench}
             accessibilityLabel="工作台模式"
-            class={`shrink-0 flex-row items-center gap-1.5 rounded-(--radius) px-2 py-1 ${
+            class={`min-w-0 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
               props.compact ? "min-h-9" : "min-h-8"
             } ${motionClasses.color} ${focusRingClass} ${
               activeMode() === "workbench"
@@ -484,7 +499,7 @@ export function Sidebar(props: { compact?: boolean }) {
           >
             <Icon name="sparkles" size="xs" tone={activeMode() === "workbench" ? "default" : "muted"} />
             <Text
-              class={`text-[12px] leading-4 ${
+              class={`text-[11.5px] leading-4 ${
                 activeMode() === "workbench" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
               }`}
               style={{ numberOfLines: 1 }}
@@ -498,7 +513,7 @@ export function Sidebar(props: { compact?: boolean }) {
             selected={activeMode() === "terminal"}
             onPress={switchToTerminal}
             accessibilityLabel="终端模式"
-            class={`shrink-0 flex-row items-center gap-1.5 rounded-(--radius) px-2 py-1 ${
+            class={`min-w-0 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
               props.compact ? "min-h-9" : "min-h-8"
             } ${motionClasses.color} ${focusRingClass} ${
               activeMode() === "terminal"
@@ -508,7 +523,7 @@ export function Sidebar(props: { compact?: boolean }) {
           >
             <Icon name="terminal" size="xs" tone={activeMode() === "terminal" ? "default" : "muted"} />
             <Text
-              class={`text-[12px] leading-4 ${
+              class={`text-[11.5px] leading-4 ${
                 activeMode() === "terminal" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
               }`}
               style={{ numberOfLines: 1 }}
@@ -523,7 +538,7 @@ export function Sidebar(props: { compact?: boolean }) {
             disabled={botOpening() || connectionState() !== "online"}
             onPress={switchToDispatcher}
             accessibilityLabel="调度中心模式"
-            class={`shrink-0 flex-row items-center gap-1.5 rounded-(--radius) px-2 py-1 ${
+            class={`min-w-0 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
               props.compact ? "min-h-9" : "min-h-8"
             } ${motionClasses.color} ${focusRingClass} ${
               activeMode() === "dispatcher"
@@ -531,18 +546,20 @@ export function Sidebar(props: { compact?: boolean }) {
                 : "bg-transparent hover:bg-surface-hover"
             } disabled:opacity-50`}
           >
-            <Icon name="bot" size="xs" tone={activeMode() === "dispatcher" ? "default" : "muted"} />
+            <View class="relative shrink-0">
+              <Icon name="bot" size="xs" tone={activeMode() === "dispatcher" ? "default" : "muted"} />
+              <If when={botCounts().blocked > 0 || botCounts().working > 0}>
+                <View class={`absolute -right-0.5 -top-0.5 size-1.5 rounded-full ${botCounts().blocked > 0 ? "bg-danger" : "bg-primary"}`} />
+              </If>
+            </View>
             <Text
-              class={`text-[12px] leading-4 ${
+              class={`text-[11.5px] leading-4 ${
                 activeMode() === "dispatcher" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
               }`}
               style={{ numberOfLines: 1 }}
             >
               调度中心
             </Text>
-            <If when={botCounts().blocked > 0 || botCounts().working > 0}>
-              <View class={`size-1.5 shrink-0 rounded-full ${botCounts().blocked > 0 ? "bg-danger" : "bg-primary"}`} />
-            </If>
           </BaseButton>
         </View>
 

@@ -56,6 +56,16 @@ export interface StepNavHistoryResult {
   readonly sessionId: string | undefined;
 }
 
+export type NavigableSessionFilter =
+  | ReadonlySet<string>
+  | ((sessionId: string) => boolean);
+
+function isNavigableId(sessionId: string, filter?: NavigableSessionFilter): boolean {
+  if (!sessionId) return false;
+  if (!filter) return true;
+  return typeof filter === "function" ? filter(sessionId) : filter.has(sessionId);
+}
+
 export function createNavHistory(initialSessionId?: string): NavHistoryState {
   const trimmed = initialSessionId?.trim();
   if (!trimmed) return { entries: [], index: -1 };
@@ -69,14 +79,47 @@ function normalizeNavIndex(state: NavHistoryState): number {
   return state.index;
 }
 
-export function canNavBack(state: NavHistoryState): boolean {
+function findNavStepIndex(
+  state: NavHistoryState,
+  delta: -1 | 1,
+  filter?: NavigableSessionFilter,
+  currentSessionId?: string,
+): number {
   const idx = normalizeNavIndex(state);
-  return idx > 0;
+  if (idx < 0) return -1;
+  const currentEffectiveId = currentSessionId ?? state.entries[idx];
+  if (delta === -1) {
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      const candidate = state.entries[i];
+      if (!candidate || !isNavigableId(candidate, filter)) continue;
+      if (candidate === currentEffectiveId) continue;
+      return i;
+    }
+    return -1;
+  }
+  for (let i = idx + 1; i < state.entries.length; i += 1) {
+    const candidate = state.entries[i];
+    if (!candidate || !isNavigableId(candidate, filter)) continue;
+    if (candidate === currentEffectiveId) continue;
+    return i;
+  }
+  return -1;
 }
 
-export function canNavForward(state: NavHistoryState): boolean {
-  const idx = normalizeNavIndex(state);
-  return idx >= 0 && idx < state.entries.length - 1;
+export function canNavBack(
+  state: NavHistoryState,
+  filter?: NavigableSessionFilter,
+  currentSessionId?: string,
+): boolean {
+  return findNavStepIndex(state, -1, filter, currentSessionId) >= 0;
+}
+
+export function canNavForward(
+  state: NavHistoryState,
+  filter?: NavigableSessionFilter,
+  currentSessionId?: string,
+): boolean {
+  return findNavStepIndex(state, 1, filter, currentSessionId) >= 0;
 }
 
 export function pushNavHistory(
@@ -104,24 +147,87 @@ export function pushNavHistory(
   };
 }
 
-export function stepNavHistory(state: NavHistoryState, delta: -1 | 1): StepNavHistoryResult {
-  const idx = normalizeNavIndex(state);
-  if (delta === -1) {
-    if (idx <= 0) return { state, sessionId: undefined };
-    const nextIndex = idx - 1;
-    return {
-      state: { entries: state.entries, index: nextIndex },
-      sessionId: state.entries[nextIndex],
-    };
-  }
-  if (idx < 0 || idx >= state.entries.length - 1) {
-    return { state, sessionId: undefined };
-  }
-  const nextIndex = idx + 1;
+export function stepNavHistory(
+  state: NavHistoryState,
+  delta: -1 | 1,
+  filter?: NavigableSessionFilter,
+  currentSessionId?: string,
+): StepNavHistoryResult {
+  const nextIndex = findNavStepIndex(state, delta, filter, currentSessionId);
+  if (nextIndex < 0) return { state, sessionId: undefined };
   return {
     state: { entries: state.entries, index: nextIndex },
     sessionId: state.entries[nextIndex],
   };
+}
+
+export function reconcileNavHistory(
+  state: NavHistoryState,
+  filter: NavigableSessionFilter,
+  activeSessionId?: string,
+  maxLength = DEFAULT_NAV_HISTORY_CAP,
+): NavHistoryState {
+  const oldIdx = normalizeNavIndex(state);
+  const filtered: string[] = [];
+  let mappedIndex = -1;
+
+  for (let i = 0; i < state.entries.length; i += 1) {
+    const id = state.entries[i];
+    if (!id || !isNavigableId(id, filter)) continue;
+    if (filtered.length > 0 && filtered[filtered.length - 1] === id) {
+      if (i <= oldIdx) mappedIndex = filtered.length - 1;
+      continue;
+    }
+    filtered.push(id);
+    if (i <= oldIdx) mappedIndex = filtered.length - 1;
+  }
+
+  const active = activeSessionId?.trim();
+  if (!active || !isNavigableId(active, filter)) {
+    if (filtered.length === 0) {
+      return state.entries.length === 0 && state.index === -1 ? state : { entries: [], index: -1 };
+    }
+    const clamped = Math.max(0, Math.min(filtered.length - 1, mappedIndex < 0 ? filtered.length - 1 : mappedIndex));
+    return { entries: filtered, index: clamped };
+  }
+
+  if (mappedIndex >= 0 && filtered[mappedIndex] === active) {
+    if (
+      filtered.length === state.entries.length &&
+      mappedIndex === state.index &&
+      filtered.every((id, i) => id === state.entries[i])
+    ) {
+      return state;
+    }
+    return { entries: filtered, index: mappedIndex };
+  }
+
+  let matchedIndex = -1;
+  for (let i = Math.max(0, mappedIndex); i < filtered.length; i += 1) {
+    if (filtered[i] === active) {
+      matchedIndex = i;
+      break;
+    }
+  }
+  if (matchedIndex < 0) {
+    for (let i = Math.min(filtered.length - 1, mappedIndex); i >= 0; i -= 1) {
+      if (filtered[i] === active) {
+        matchedIndex = i;
+        break;
+      }
+    }
+  }
+  if (matchedIndex >= 0) {
+    return { entries: filtered, index: matchedIndex };
+  }
+
+  const cap = Number.isFinite(maxLength) ? Math.max(1, Math.floor(maxLength)) : DEFAULT_NAV_HISTORY_CAP;
+  const prefix = mappedIndex >= 0 ? filtered.slice(0, mappedIndex + 1) : filtered;
+  let nextEntries = [...prefix, active];
+  if (nextEntries.length > cap) {
+    nextEntries = nextEntries.slice(nextEntries.length - cap);
+  }
+  return { entries: nextEntries, index: nextEntries.length - 1 };
 }
 
 export type WorkspaceCardKind = "project" | "workspace" | "scratch";
@@ -481,10 +587,6 @@ export function groupSidebarThreads<TSession extends SidebarSessionInput>(
     const rankDiff = ATTENTION_RANK[aAtt] - ATTENTION_RANK[bAtt];
     if (rankDiff !== 0) return rankDiff;
 
-    const aPinned = pinnedIds.has(a.id) || metaMap[a.id]?.pinned === true ? 0 : 1;
-    const bPinned = pinnedIds.has(b.id) || metaMap[b.id]?.pinned === true ? 0 : 1;
-    if (aPinned !== bPinned) return aPinned - bPinned;
-
     return b.updatedAt.localeCompare(a.updatedAt);
   });
 
@@ -543,4 +645,3 @@ export function getCarouselDotWindow<T>(
   if (start + maxDots > cards.length) start = cards.length - maxDots;
   return cards.slice(start, start + maxDots);
 }
-

@@ -235,6 +235,44 @@ describe("sidebar-model: thread navigation history stack", () => {
     assert.equal(defaultCapped.index, mod.DEFAULT_NAV_HISTORY_CAP - 1);
     assert.equal(defaultCapped.entries[0], `t-${65 - mod.DEFAULT_NAV_HISTORY_CAP}`);
   });
+
+  it("reconciles navHistory and button availability against live navigable targets across archive & deletion", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+
+    // Case 1: View A -> B, archive B with archives hidden, auto-select A
+    let state = mod.createNavHistory("A");
+    state = mod.pushNavHistory(state, "B");
+    const onlyA = new Set(["A"]);
+    assert.equal(mod.canNavBack(state, onlyA, "A"), false);
+    assert.equal(mod.canNavForward(state, onlyA, "A"), false);
+    assert.equal(mod.stepNavHistory(state, -1, onlyA, "A").sessionId, undefined);
+    const reconciled1 = mod.reconcileNavHistory(state, onlyA, "A");
+    assert.deepEqual(reconciled1, { entries: ["A"], index: 0 });
+
+    // Case 2: View A -> P, step Back to A, then delete PTY worktree P
+    let ptyState = mod.pushNavHistory(mod.createNavHistory("A"), "P");
+    ptyState = mod.stepNavHistory(ptyState, -1).state;
+    assert.equal(mod.canNavForward(ptyState, onlyA, "A"), false);
+    assert.equal(mod.stepNavHistory(ptyState, 1, onlyA, "A").sessionId, undefined);
+    const reconciled2 = mod.reconcileNavHistory(ptyState, onlyA, "A");
+    assert.deepEqual(reconciled2, { entries: ["A"], index: 0 });
+
+    // Case 3: A -> B -> C, B hidden: Back from C skips B to A, Forward from A skips B to C
+    let tri = mod.pushNavHistory(mod.pushNavHistory(mod.createNavHistory("A"), "B"), "C");
+    const ac = new Set(["A", "C"]);
+    assert.equal(mod.canNavBack(tri, ac, "C"), true);
+    const stepBack = mod.stepNavHistory(tri, -1, ac, "C");
+    assert.equal(stepBack.sessionId, "A");
+    assert.equal(mod.canNavBack(stepBack.state, ac, "A"), false);
+    assert.equal(mod.canNavForward(stepBack.state, ac, "A"), true);
+    const stepFwd = mod.stepNavHistory(stepBack.state, 1, ac, "A");
+    assert.equal(stepFwd.sessionId, "C");
+
+    // Case 4: A -> B -> A, B hidden: Back must not no-op to A
+    const aba = mod.pushNavHistory(mod.pushNavHistory(mod.createNavHistory("A"), "B"), "A");
+    assert.equal(mod.canNavBack(aba, onlyA, "A"), false);
+    assert.deepEqual(mod.reconcileNavHistory(aba, onlyA, "A"), { entries: ["A"], index: 0 });
+  });
 });
 
 describe("sidebar-model: workspace card carousel", () => {
@@ -488,6 +526,65 @@ describe("sidebar-model: 3-bucket deduplicated thread grouping", () => {
     // Verify disjointness across all buckets
     const allIds = result.groups.flatMap((g) => g.sessions.map((s) => s.id));
     assert.equal(new Set(allIds).size, allIds.length);
+  });
+
+  it("sorts equal-attention active threads strictly by updatedAt desc rather than putting older pinned threads ahead", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    const nowMs = Date.parse("2026-12-04T12:00:00.000Z");
+    const result = mod.groupSidebarThreads(
+      [
+        {
+          id: "s-pinned-blocked-old",
+          title: "Pinned older blocked",
+          workspace: "/repos/a",
+          updatedAt: "2026-12-04T09:00:00.000Z",
+          status: "awaiting_approval",
+        },
+        {
+          id: "s-newer-blocked",
+          title: "Newer blocked",
+          workspace: "/repos/a",
+          updatedAt: "2026-12-04T11:30:00.000Z",
+          status: "awaiting_approval",
+        },
+        {
+          id: "s-pinned-working-old",
+          title: "Pinned older working",
+          workspace: "/repos/a",
+          updatedAt: "2026-12-04T08:00:00.000Z",
+          status: "running",
+        },
+        {
+          id: "s-newer-working",
+          title: "Newer working",
+          workspace: "/repos/a",
+          updatedAt: "2026-12-04T10:30:00.000Z",
+          status: "running",
+        },
+        {
+          id: "s-pinned-idle",
+          title: "Pinned idle",
+          workspace: "/repos/a",
+          updatedAt: "2026-12-01T10:00:00.000Z",
+          status: "idle",
+        },
+      ],
+      nowMs,
+      {
+        pinnedIds: ["s-pinned-blocked-old", "s-pinned-working-old", "s-pinned-idle"],
+      },
+    );
+
+    assert.deepEqual(
+      result.active.map((s) => s.id),
+      [
+        "s-newer-blocked",
+        "s-pinned-blocked-old",
+        "s-newer-working",
+        "s-pinned-working-old",
+        "s-pinned-idle",
+      ],
+    );
   });
 
   it("filters grouped threads accurately by project, workspace, and scratch card keys", async () => {

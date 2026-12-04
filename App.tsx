@@ -9,6 +9,7 @@ import { RenameThreadDialog, WorkspaceBrowserDialog } from "./src/components/Dia
 import { Inspector } from "./src/components/Inspector";
 import { NewThreadDialog } from "./src/components/NewThreadDialog";
 import { PairingScreen } from "./src/components/PairingScreen";
+import { PendingBoardDialog } from "./src/components/PendingBoardDialog";
 import { ProjectDialog } from "./src/components/ProjectDialog";
 import { QuickOpenDialog } from "./src/components/QuickOpenDialog";
 import { SettingsScreen } from "./src/components/Settings";
@@ -330,6 +331,7 @@ function Workbench() {
       <ProjectDialog />
       <WorkspaceBrowserDialog />
       <RenameThreadDialog />
+      <PendingBoardDialog />
       <ToastHost />
     </View>
   );

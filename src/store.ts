@@ -89,6 +89,7 @@ import {
   type GroupSidebarThreadsResult,
   type NavHistoryState,
   pushNavHistory,
+  reconcileNavHistory,
   type SidebarAttentionState,
   stepNavHistory,
   type WorkspaceCard,
@@ -345,14 +346,13 @@ export const reviewTab = signal<ReviewTab>("changes");
 export const sidebarWidth = signal(252);
 export const reviewWidth = signal(340);
 export const navHistory = signal<NavHistoryState>(createNavHistory());
-export const canNavigateBack = computed(() => canNavBack(navHistory()));
-export const canNavigateForward = computed(() => canNavForward(navHistory()));
 export const activeCarouselCardKey = signal<string | undefined>(undefined);
 
 export const commandPaletteOpen = signal(false);
 export const quickOpenDialogOpen = signal(false);
 export const shortcutsDialogOpen = signal(false);
 export const workspaceBrowserOpen = signal(false);
+export const pendingBoardOpen = signal(false);
 export const renameTargetSessionId = signal<string | undefined>();
 export const newThreadDialogOpen = signal(false);
 export const newThreadDefaultWorkspace = signal<string | undefined>();
@@ -640,6 +640,24 @@ export const visibleSessions = computed<readonly SessionSummary[]>(() =>
 );
 
 export const sessionCount = computed(() => visibleSessions().length);
+
+const navigableSessionIdSet = computed<ReadonlySet<string>>(() => {
+  const showArchived = showArchivedSessions();
+  const ids = new Set<string>();
+  for (const session of sortedSessions()) {
+    if (!showArchived && session.archived) continue;
+    ids.add(session.id);
+  }
+  return ids;
+});
+
+export const canNavigateBack = computed(() =>
+  canNavBack(navHistory(), navigableSessionIdSet(), activeSessionId()),
+);
+
+export const canNavigateForward = computed(() =>
+  canNavForward(navHistory(), navigableSessionIdSet(), activeSessionId()),
+);
 
 export function runFor(sessionId: string | undefined): RunUiState {
   return (sessionId ? runStates()[sessionId] : undefined) ?? EMPTY_RUN;
@@ -1213,7 +1231,8 @@ export function jumpToNextBlocked(): boolean {
     return true;
   }
   if (pendingSuggestions().length > 0) {
-    sidebarOpen.set(true);
+    sidebarOpen.set(false);
+    pendingBoardOpen.set(true);
     return true;
   }
   return false;
@@ -1555,14 +1574,24 @@ export async function refreshSessions(): Promise<void> {
   const list = sortSessions(await client.rpc<readonly SessionSummary[]>("listSessions"));
   sessions.set(list);
   const current = activeSessionId();
-  const selected = current && list.some((session) => session.id === current)
+  const currentIsLivePty = Boolean(current && isPtyThread(current) && visibleSessions().some((s) => s.id === current));
+  const selected = current && (list.some((session) => session.id === current) || currentIsLivePty)
     ? current
     : visibleSession(list)?.id;
-  if (selected !== current) activeSessionId.set(selected);
+  if (selected !== current) {
+    if (selected) {
+      await selectSession(selected, { recordHistory: false });
+    } else {
+      activeSessionId.set(undefined);
+      if (stageMode() === "terminal") stageMode.set("chat");
+    }
+  }
+  const reconciled = reconcileNavHistory(navHistory(), navigableSessionIdSet(), selected);
+  if (reconciled !== navHistory()) navHistory.set(reconciled);
   if (selected && navHistory().entries.length === 0) {
     recordNavHistory(selected);
   }
-  if (selected) await refreshSession(selected);
+  if (selected && !isPtyThread(selected)) await refreshSession(selected);
 }
 
 export async function refreshThreadMeta(): Promise<void> {
@@ -1881,9 +1910,7 @@ export async function removeWorktreeForThread(sessionId: string): Promise<boolea
       const nextMap = { ...threadMetaMap() };
       delete nextMap[sessionId];
       threadMetaMap.set(nextMap);
-      if (activeSessionId() === sessionId) {
-        activeSessionId.set(visibleSessions()[0]?.id);
-      }
+      await reconcileAfterThreadRemoval(sessionId);
     } else {
       const updated = await fleetUpsertThreadMeta({
         ...meta,
@@ -1952,19 +1979,36 @@ function recordNavHistory(sessionId: string | undefined): void {
   if (next !== current) navHistory.set(next);
 }
 
-async function stepNavigationHistory(delta: -1 | 1): Promise<boolean> {
-  let state = navHistory();
-  const knownIds = new Set(sortedSessions().map((s) => s.id));
-  while (true) {
-    const stepped = stepNavHistory(state, delta);
-    if (!stepped.sessionId) return false;
-    state = stepped.state;
-    if (knownIds.size === 0 || knownIds.has(stepped.sessionId)) {
-      navHistory.set(state);
-      await selectSession(stepped.sessionId, { recordHistory: false });
-      return true;
-    }
+async function reconcileAfterThreadRemoval(removedId: string): Promise<void> {
+  const navigable = navigableSessionIdSet();
+  const current = activeSessionId();
+  if (current !== removedId) {
+    const reconciled = reconcileNavHistory(navHistory(), navigable, current);
+    if (reconciled !== navHistory()) navHistory.set(reconciled);
+    return;
   }
+  const steppedBack = stepNavHistory(navHistory(), -1, navigable, removedId);
+  const fallbackId = steppedBack.sessionId ?? visibleSessions().find((item) => item.id !== removedId)?.id;
+  navHistory.set(reconcileNavHistory(navHistory(), navigable, fallbackId));
+  if (fallbackId) {
+    await selectSession(fallbackId, { recordHistory: false });
+  } else {
+    batch(() => {
+      activeSessionId.set(undefined);
+      stageMode.set("chat");
+      composerText.set("");
+      composerImages.set([]);
+    });
+  }
+}
+
+async function stepNavigationHistory(delta: -1 | 1): Promise<boolean> {
+  const navigable = navigableSessionIdSet();
+  const stepped = stepNavHistory(navHistory(), delta, navigable, activeSessionId());
+  if (!stepped.sessionId) return false;
+  navHistory.set(stepped.state);
+  await selectSession(stepped.sessionId, { recordHistory: false });
+  return true;
 }
 
 export async function navigateBack(): Promise<boolean> {
@@ -2012,6 +2056,8 @@ export async function selectSession(
       stageMode.set("terminal");
       const firstPane = panesForThread(sessionId)[0];
       if (firstPane) focusPane(firstPane.id, "terminal");
+    } else if (stageMode() === "terminal") {
+      stageMode.set("chat");
     }
     scrollToBottomTick.update((n) => n + 1);
   });
@@ -2237,9 +2283,8 @@ async function archiveSessionCore(sessionId: string, archived: boolean): Promise
     if (!meta) return;
     const saved = await fleetUpsertThreadMeta({ ...meta, archived }).catch(() => ({ ...meta, archived }));
     threadMetaMap.set({ ...threadMetaMap(), [sessionId]: saved });
-    if (archived && activeSessionId() === sessionId && !showArchivedSessions()) {
-      const next = visibleSessions().find((item) => item.id !== sessionId);
-      activeSessionId.set(next?.id);
+    if (archived && !showArchivedSessions()) {
+      await reconcileAfterThreadRemoval(sessionId);
     }
     return;
   }
@@ -2247,9 +2292,8 @@ async function archiveSessionCore(sessionId: string, archived: boolean): Promise
   const snapshot = await client.rpc<SessionSnapshot>("archiveSession", { sessionId, archived });
   putSnapshot(snapshot);
   updateSummary(sessionId, { archived: snapshot.archived, updatedAt: snapshot.updatedAt });
-  if (archived && activeSessionId() === sessionId && !showArchivedSessions()) {
-    const next = visibleSessions().find((item) => item.id !== sessionId);
-    activeSessionId.set(next?.id);
+  if (archived && !showArchivedSessions()) {
+    await reconcileAfterThreadRemoval(sessionId);
   }
 }
 
@@ -2651,6 +2695,7 @@ export async function openBotSession(): Promise<void> {
   if (existing) {
     botSessionId.set(existing.id);
     await selectSession(existing.id);
+    stageMode.set("chat");
     return;
   }
   if (botOpening()) return;
@@ -3337,6 +3382,7 @@ function bindFleetSync(): void {
       const next = { ...threadMetaMap() };
       delete next[event.sessionId];
       threadMetaMap.set(next);
+      void reconcileAfterThreadRemoval(event.sessionId);
       return;
     }
     if (event.type === "fleet_state_updated") {
