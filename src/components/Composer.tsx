@@ -1,4 +1,4 @@
-import { effect, horizontalSizeClass, Image, type KeyEvent, Picker, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, Image, type KeyEvent, Overlay, Picker, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { clampText, errorText, oneLine } from "../format";
 import { gatewaySearchFiles } from "../git-client";
@@ -49,7 +49,7 @@ import {
 } from "../store";
 import { cardShadow, elevatedShadow, focusRingClass, motionClasses } from "../theme";
 import { showToast } from "../toast";
-import { Button, CascadeMenu, type CascadeMenuItem, Icon, type IconName, ProgressBar, SegmentedControl, Surface } from "../ui";
+import { Button, Icon, type IconName, ProgressBar, SegmentedControl, Surface } from "../ui";
 
 const PERMISSION_MODES: readonly {
   value: PermissionPreference;
@@ -60,6 +60,14 @@ const PERMISSION_MODES: readonly {
   { value: "unrestricted", label: "自动", icon: "bolt", tooltip: "自动模式：直接执行命令与修改，无需逐步审批" },
   { value: "workspace", label: "询问", icon: "shield", tooltip: "询问模式：执行危险命令前先请求确认" },
   { value: "readonly", label: "只读", icon: "file", tooltip: "只读模式：禁止修改文件和执行写命令" },
+];
+
+const EFFORT_OPTIONS: readonly { value: ReasoningEffort; label: string }[] = [
+  { value: "default", label: "默认" },
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+  { value: "max", label: "极高" },
 ];
 
 async function fileToDataUrl(file: File): Promise<string> {
@@ -100,223 +108,59 @@ async function pickImages(): Promise<void> {
   }
 }
 
-function PermissionSwitcher() {
+function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => boolean }) {
   const isRegular = () => horizontalSizeClass() === "regular";
-  const current = () => effectivePermission();
-  const disabled = () => connectionState() !== "online" || isBusy("permission");
-  const activeOption = () => PERMISSION_MODES.find((item) => item.value === current()) ?? PERMISSION_MODES[1]!;
+  const configOpen = signal(false);
+  const modelListOpen = signal(false);
+  let triggerRef: ViewRef | undefined;
 
-  const menuItems = (): readonly CascadeMenuItem[] =>
-    PERMISSION_MODES.map((option) => ({
-      id: `perm:${option.value}`,
-      label: option.label,
-      icon: option.icon,
-      selected: current() === option.value,
-      disabled: disabled(),
-      onSelect: () => void setPermissionMode(option.value),
-    }));
+  const closeConfig = () => {
+    configOpen.set(false);
+    modelListOpen.set(false);
+    queueMicrotask(() => triggerRef?.focus());
+  };
 
-  return (
-    <If
-      when={isRegular()}
-      else={(
-        <CascadeMenu
-          items={menuItems()}
-          placement="top"
-          align="start"
-          accessibilityLabel="Execution mode"
-          triggerClass={`h-7 flex-row items-center gap-1 rounded-(--radius) px-2 ${motionClasses.color} ${focusRingClass} ${
-            current() === "unrestricted"
-              ? "bg-primary-soft hover:bg-primary-soft"
-              : "bg-surface-soft hover:bg-surface-hover"
-          }`}
-          trigger={(
-            <View class="flex-row items-center gap-1">
-              <If when={activeOption().icon !== undefined}>
-                <Icon
-                  name={activeOption().icon!}
-                  size="xs"
-                  tone={current() === "unrestricted" ? "accent" : "default"}
-                />
-              </If>
-              <Text class={`text-[11.5px] font-semibold leading-4 ${current() === "unrestricted" ? "text-accent-text" : "text-foreground"}`}>
-                {activeOption().label}
-              </Text>
-              <Icon name="chevron-down" size="xs" tone={current() === "unrestricted" ? "accent" : "muted"} />
-            </View>
-          )}
-        />
-      )}
-    >
-      <SegmentedControl
-        accessibilityLabel="执行权限"
-        value={current()}
-        disabled={disabled()}
-        options={PERMISSION_MODES.map((option) => ({
-          value: option.value,
-          label: option.label,
-          icon: option.icon,
-          tooltip: option.tooltip,
-          accent: option.value === "unrestricted",
-          accessibilityLabel: `执行权限：${option.label}`,
-        }))}
-        onChange={(next) => void setPermissionMode(next)}
-      />
-    </If>
-  );
-}
-
-function RunModeSwitcher() {
-  const isRegular = () => horizontalSizeClass() === "regular";
-  const mode = () => composerRunMode();
-  return (
-    <If
-      when={isRegular()}
-      else={(
-        <BaseButton
-          onPress={() => composerRunMode.set(mode() === "build" ? "plan" : "build")}
-          accessibilityLabel={`Switch run mode (current: ${mode()})`}
-          class={`h-7 flex-row items-center gap-1 rounded-(--radius) px-2.5 ${motionClasses.color} ${focusRingClass} ${
-            mode() === "plan" ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
-          }`}
-        >
-          <Icon name={mode() === "build" ? "code" : "compass"} size="xs" tone={mode() === "plan" ? "accent" : "default"} />
-          <Text class={`text-[12px] font-semibold leading-4 ${mode() === "plan" ? "text-accent-text" : "text-foreground"}`}>
-            {mode() === "build" ? "构建" : "规划"}
-          </Text>
-        </BaseButton>
-      )}
-    >
-      <SegmentedControl
-        accessibilityLabel="运行模式"
-        value={mode()}
-        options={[
-          { value: "build", label: "构建", icon: "code", tooltip: "直接编码并执行工具", accessibilityLabel: "构建模式" },
-          { value: "plan", label: "规划", icon: "compass", accent: true, tooltip: "先产出实现方案再动手", accessibilityLabel: "规划模式" },
-        ]}
-        onChange={(next) => composerRunMode.set(next)}
-      />
-    </If>
-  );
-}
-
-function ModelPicker() {
-  const isRegular = () => horizontalSizeClass() === "regular";
   const models = () => selectableModels();
   const activeModel = () =>
     composerModelOverride() || activeRun().model || activeSnapshot()?.model || coreSettings()?.model || models()[0];
+
   const shortModel = () => {
     const full = activeModel();
-    if (!full) return "No model";
+    if (!full) return "未配置模型";
     const parts = full.split("/");
     const tail = parts[parts.length - 1] || full;
-    const limit = isRegular() ? 28 : 20;
+    const limit = isRegular() ? 20 : 12;
     return tail.length > limit ? `${tail.slice(0, limit - 1)}…` : tail;
   };
-  const items = (): readonly CascadeMenuItem[] =>
-    models().slice(0, 24).map((m) => ({
-      id: `model:${m}`,
-      label: m,
-      selected: m === activeModel(),
-      onSelect: () => composerModelOverride.set(m),
-    }));
 
-  return (
-    <If
-      when={models().length > 1}
-      else={(
-        <BaseButton
-          onPress={() => openSettings("provider")}
-          accessibilityLabel={`Current model: ${activeModel() ?? "Unconfigured"}`}
-          tooltip="Configure provider & models"
-          class={`h-6 flex-row items-center gap-1 rounded-(--radius) px-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-        >
-          <Icon name="sparkles" size="xs" tone="muted" />
-          <Text class="font-mono text-[11px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-            {shortModel()}
-          </Text>
-        </BaseButton>
-      )}
-    >
-      <CascadeMenu
-        items={items()}
-        placement="top"
-        align="start"
-        accessibilityLabel="Select model for next run"
-        triggerClass={`h-6 flex-row items-center gap-1 rounded-(--radius) px-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-        trigger={(
-          <View class="flex-row items-center gap-1">
-            <Icon name="sparkles" size="xs" tone={composerModelOverride() ? "accent" : "muted"} />
-            <Text
-              class={`font-mono text-[11px] leading-4 ${composerModelOverride() ? "font-semibold text-foreground" : "text-muted-foreground"}`}
-              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-            >
-              {shortModel()}
-            </Text>
-            <Icon name="chevron-down" size="xs" tone="muted" />
-          </View>
-        )}
-      />
-    </If>
-  );
-}
-
-const EFFORT_OPTIONS: readonly { value: ReasoningEffort; label: string }[] = [
-  { value: "default", label: "默认" },
-  { value: "low", label: "低" },
-  { value: "medium", label: "中" },
-  { value: "high", label: "高" },
-  { value: "max", label: "极高" },
-];
-
-function EffortPicker() {
-  const current = (): ReasoningEffort => coreSettings()?.reasoningEffort ?? "default";
-  const currentLabel = () => EFFORT_OPTIONS.find((o) => o.value === current())?.label ?? "默认";
-
+  const currentEffort = (): ReasoningEffort => coreSettings()?.reasoningEffort ?? "default";
   const setEffort = async (effort: ReasoningEffort) => {
     try {
       await saveSettings({ settings: { reasoningEffort: effort } });
       const label = EFFORT_OPTIONS.find((o) => o.value === effort)?.label ?? effort;
-      showToast(`推理深度已切换为：${label}`);
+      showToast(`推理强度已切换为：${label}`);
     } catch (err) {
       showToast(errorText(err), { tone: "danger" });
     }
   };
 
-  const items = (): readonly CascadeMenuItem[] =>
-    EFFORT_OPTIONS.map((opt) => ({
-      id: `effort:${opt.value}`,
-      label: `推理深度：${opt.label}`,
-      selected: opt.value === current(),
-      onSelect: () => void setEffort(opt.value),
-    }));
+  const currentPerm = () => effectivePermission();
+  const permDisabled = () => connectionState() !== "online" || isBusy("permission");
+  const activePermOption = () => PERMISSION_MODES.find((item) => item.value === currentPerm()) ?? PERMISSION_MODES[1]!;
 
-  return (
-    <CascadeMenu
-      items={items()}
-      placement="top"
-      align="start"
-      accessibilityLabel="Select reasoning effort"
-      triggerClass={`h-6 flex-row items-center gap-1 rounded-(--radius) px-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-      trigger={(
-        <View class="flex-row items-center gap-1">
-          <Icon name="brain" size="xs" tone={current() !== "default" ? "accent" : "muted"} />
-          <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
-            {currentLabel()}
-          </Text>
-        </View>
-      )}
-    />
-  );
-}
+  const runModeLabel = () => {
+    if (props.running()) {
+      return runningSubmitMode() === "steer" ? "插话" : "排队";
+    }
+    return composerRunMode() === "plan" ? "规划" : "构建";
+  };
 
-function ContextMeter() {
   const ctxLabel = () => activeRun().contextLabel;
   const ctxPercent = () => activeRun().contextPercent;
   const usage = () => activeRun().usageLabel;
   const msgCount = () => activeSnapshot()?.messages.length ?? 0;
 
-  const displayText = () => {
+  const ctxDisplayText = () => {
     const ctx = ctxLabel();
     if (ctx) {
       const pct = ctxPercent();
@@ -325,75 +169,251 @@ function ContextMeter() {
     const u = usage();
     if (u) return u;
     const count = msgCount();
-    return count > 0 ? `Ctx · ${count} msgs` : "Ctx 0%";
+    return count > 0 ? `Ctx · ${count} 条消息` : "Ctx 0%";
   };
 
-  const toneClass = () => {
+  const ctxToneClass = () => {
     const pct = ctxPercent();
     if (pct !== undefined && pct >= 90) return "text-danger-foreground font-semibold";
     if (pct !== undefined && pct >= 75) return "text-warning-foreground font-medium";
     return "text-muted-foreground";
   };
 
-  const barTone = () => {
+  const ctxBarTone = () => {
     const pct = ctxPercent();
     if (pct !== undefined && pct >= 90) return "danger" as const;
     if (pct !== undefined && pct >= 75) return "warning" as const;
     return "primary" as const;
   };
 
-  return (
-    <BaseButton
-      onPress={() => openReview("info")}
-      accessibilityLabel={`Context usage: ${displayText()}`}
-      tooltip="Inspect context & diagnostics"
-      class={`h-6 shrink-0 flex-row items-center gap-1.5 rounded-(--radius) px-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-    >
-      <If when={ctxPercent() !== undefined}>
-        <ProgressBar
-          value={ctxPercent() ?? 0}
-          tone={barTone()}
-          size="xs"
-          class="w-7"
-          accessibilityLabel={`Context ${ctxPercent()}%`}
-        />
-      </If>
-      <Text class={`font-mono text-[10.5px] leading-4 ${toneClass()}`} style={{ numberOfLines: 1 }}>
-        {displayText()}
-      </Text>
-    </BaseButton>
-  );
-}
+  const triggerSummary = () => `${shortModel()} · ${runModeLabel()} · ${activePermOption().label}`;
 
-function RunningModeSwitcher() {
-  const isRegular = () => horizontalSizeClass() === "regular";
-  const mode = () => runningSubmitMode();
   return (
-    <If
-      when={isRegular()}
-      else={(
-        <BaseButton
-          onPress={() => runningSubmitMode.set(mode() === "steer" ? "queue" : "steer")}
-          accessibilityLabel={`切换运行中发送方式（当前：${mode() === "steer" ? "即时插话" : "排队发送"}）`}
-          class={`h-8 flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-3 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+    <View class="min-w-0 shrink">
+      <BaseButton
+        ref={(ref) => { triggerRef = ref; }}
+        selected={configOpen()}
+        onPress={() => {
+          const next = !configOpen();
+          configOpen.set(next);
+          if (!next) modelListOpen.set(false);
+        }}
+        accessibilityLabel={`运行配置：${triggerSummary()}`}
+        tooltip="模型、推理强度、权限与运行模式"
+        class={`${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} min-w-0 max-w-full flex-row items-center gap-1.5 rounded-(--radius) px-2.5 hover:bg-surface-hover active:bg-surface-pressed ${
+          configOpen() ? "bg-surface-raised text-foreground" : "bg-transparent text-muted-foreground"
+        } ${motionClasses.color} ${focusRingClass}`}
+      >
+        <Icon name="sliders" size="sm" tone={configOpen() ? "default" : "muted"} />
+        <Text
+          class={`min-w-0 flex-1 text-[12px] font-medium leading-4 ${configOpen() ? "text-foreground" : "text-muted-foreground"}`}
+          style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
         >
-          <Icon name={mode() === "steer" ? "bolt" : "layers"} size="xs" tone="accent" />
-          <Text class="text-[12px] font-semibold leading-4 text-foreground">
-            {mode() === "steer" ? "即时插话" : "排队"}
-          </Text>
-        </BaseButton>
-      )}
-    >
-      <SegmentedControl
-        accessibilityLabel="运行中发送方式"
-        value={mode()}
-        options={[
-          { value: "steer", label: "即时插话", icon: "bolt", accent: true, tooltip: "在当前工具间隙立即纠偏", accessibilityLabel: "即时插话纠偏" },
-          { value: "queue", label: "排队发送", icon: "layers", tooltip: "等当前轮次结束后自动执行", accessibilityLabel: "加入队列等待执行" },
-        ]}
-        onChange={(next) => runningSubmitMode.set(next)}
-      />
-    </If>
+          {triggerSummary()}
+        </Text>
+        <Icon name="chevron-down" size="xs" tone="muted" />
+      </BaseButton>
+
+      <If when={configOpen() && triggerRef !== undefined}>
+        <Overlay
+          anchor={triggerRef}
+          placement="top"
+          align="start"
+          offset={8}
+          margin={12}
+          onPressOutside={closeConfig}
+          onCancel={closeConfig}
+        >
+          <View
+            role="dialog"
+            focusable
+            captureKeys={["escape"]}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") closeConfig();
+            }}
+            accessibilityLabel="运行配置面板"
+            class={`${isRegular() ? "w-[336px]" : "w-[320px]"} rounded-(--radius-xl) border border-border bg-popover p-3`}
+            style={{ boxShadow: elevatedShadow() }}
+          >
+            <Scroll style={{ maxHeight: 420 }} contentClass="gap-3">
+              <View class="gap-1.5">
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-[12px] font-medium leading-4 text-muted-foreground">模型</Text>
+                  <If
+                    when={models().length > 1}
+                    else={(
+                      <BaseButton
+                        onPress={() => {
+                          closeConfig();
+                          openSettings("provider");
+                        }}
+                        accessibilityLabel={`配置模型与来源（当前：${activeModel() ?? "未配置"}）`}
+                        class={`min-h-8 max-w-[220px] flex-row items-center gap-1.5 rounded-(--radius) px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      >
+                        <Text
+                          class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
+                          style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                        >
+                          {activeModel() ?? "去配置模型"}
+                        </Text>
+                        <Icon name="settings" size="xs" tone="muted" />
+                      </BaseButton>
+                    )}
+                  >
+                    <BaseButton
+                      onPress={() => modelListOpen.update((v) => !v)}
+                      accessibilityLabel={`选择模型（当前：${activeModel() ?? "未配置"}）`}
+                      class={`min-h-8 max-w-[232px] flex-row items-center gap-1.5 rounded-(--radius) bg-surface-soft px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                    >
+                      <Text
+                        class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
+                        style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                      >
+                        {activeModel() ?? "选择模型"}
+                      </Text>
+                      <Icon name="chevron-down" size="xs" tone="muted" />
+                    </BaseButton>
+                  </If>
+                </View>
+
+                <If when={modelListOpen() && models().length > 1}>
+                  <View class="rounded-(--radius) border border-border-subtle bg-surface-soft p-1">
+                    <Scroll style={{ maxHeight: 144 }} contentClass="gap-0.5">
+                      <Each of={models().slice(0, 24)} key={(m) => m}>
+                        {(m) => (
+                          <BaseButton
+                            selected={m() === activeModel()}
+                            onPress={() => {
+                              composerModelOverride.set(m());
+                              modelListOpen.set(false);
+                            }}
+                            accessibilityLabel={`切换模型为 ${m()}`}
+                            class={`min-h-8 w-full flex-row items-center justify-between gap-2 rounded-(--radius-sm) px-2 py-1 hover:bg-surface-hover ${
+                              m() === activeModel() ? "bg-surface-raised" : "bg-transparent"
+                            } ${motionClasses.color} ${focusRingClass}`}
+                          >
+                            <Text
+                              class={`min-w-0 flex-1 font-mono text-[12px] leading-4 ${
+                                m() === activeModel() ? "font-semibold text-foreground" : "text-foreground"
+                              }`}
+                              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                            >
+                              {m()}
+                            </Text>
+                            <If when={m() === activeModel()}>
+                              <Icon name="check" size="xs" tone="accent" />
+                            </If>
+                          </BaseButton>
+                        )}
+                      </Each>
+                    </Scroll>
+                  </View>
+                </If>
+              </View>
+
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="shrink-0 text-[12px] font-medium leading-4 text-muted-foreground">推理强度</Text>
+                <SegmentedControl
+                  accessibilityLabel="推理强度"
+                  size="xs"
+                  value={currentEffort()}
+                  options={EFFORT_OPTIONS.map((opt) => ({
+                    value: opt.value,
+                    label: opt.label,
+                    accessibilityLabel: `推理强度：${opt.label}`,
+                  }))}
+                  onChange={(next) => void setEffort(next)}
+                />
+              </View>
+
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="shrink-0 text-[12px] font-medium leading-4 text-muted-foreground">执行权限</Text>
+                <SegmentedControl
+                  accessibilityLabel="执行权限"
+                  size="xs"
+                  value={currentPerm()}
+                  disabled={permDisabled()}
+                  options={PERMISSION_MODES.map((option) => ({
+                    value: option.value,
+                    label: option.label,
+                    icon: option.icon,
+                    tooltip: option.tooltip,
+                    accent: option.value === "unrestricted",
+                    accessibilityLabel: `执行权限：${option.label}`,
+                  }))}
+                  onChange={(next) => void setPermissionMode(next)}
+                />
+              </View>
+
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="shrink-0 text-[12px] font-medium leading-4 text-muted-foreground">运行模式</Text>
+                <SegmentedControl
+                  accessibilityLabel="运行模式"
+                  size="xs"
+                  value={composerRunMode()}
+                  options={[
+                    { value: "build", label: "构建", icon: "code", tooltip: "直接编码并执行工具", accessibilityLabel: "构建模式" },
+                    { value: "plan", label: "规划", icon: "compass", accent: true, tooltip: "先产出实现方案再动手", accessibilityLabel: "规划模式" },
+                  ]}
+                  onChange={(next) => composerRunMode.set(next)}
+                />
+              </View>
+
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="shrink-0 text-[12px] font-medium leading-4 text-muted-foreground">运行中发送</Text>
+                <SegmentedControl
+                  accessibilityLabel="运行中发送方式"
+                  size="xs"
+                  value={runningSubmitMode()}
+                  options={[
+                    { value: "steer", label: "即时插话", icon: "bolt", accent: true, tooltip: "在当前工具间隙立即纠偏", accessibilityLabel: "即时插话纠偏" },
+                    { value: "queue", label: "排队发送", icon: "layers", tooltip: "等当前轮次结束后自动执行", accessibilityLabel: "加入队列等待执行" },
+                  ]}
+                  onChange={(next) => runningSubmitMode.set(next)}
+                />
+              </View>
+
+              <BaseButton
+                onPress={() => {
+                  closeConfig();
+                  openReview("info");
+                }}
+                accessibilityLabel={`上下文用量：${ctxDisplayText()}，点击查看详情`}
+                class={`min-h-8 flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              >
+                <Text class="text-[12px] font-medium leading-4 text-muted-foreground">上下文</Text>
+                <View class="flex-row items-center gap-2">
+                  <If when={ctxPercent() !== undefined}>
+                    <ProgressBar
+                      value={ctxPercent() ?? 0}
+                      tone={ctxBarTone()}
+                      size="xs"
+                      class="w-10"
+                      accessibilityLabel={`上下文占用 ${ctxPercent()}%`}
+                    />
+                  </If>
+                  <Text class={`font-mono text-[12px] leading-4 ${ctxToneClass()}`} style={{ numberOfLines: 1 }}>
+                    {ctxDisplayText()}
+                  </Text>
+                </View>
+              </BaseButton>
+
+              <Button
+                variant="secondary"
+                size="sm"
+                label="后台发送并新建 (⌘↵)"
+                disabled={!props.canSend() || isBusy("create")}
+                onPress={() => {
+                  closeConfig();
+                  void backgroundSubmitAndNew();
+                }}
+                accessibilityLabel="后台发送并新建线程 (⌘↵)"
+              />
+            </Scroll>
+          </View>
+        </Overlay>
+      </If>
+    </View>
   );
 }
 
@@ -543,8 +563,8 @@ const statusDotClasses: Record<StatusTone, string> = {
 function StatusLine() {
   const run = () => activeRun();
   const text = () => {
-    if (connectionState() !== "online") return "Reconnecting…";
-    if (socketState() !== "live") return "Connecting events…";
+    if (connectionState() !== "online") return "正在重连…";
+    if (socketState() !== "live") return "正在连接事件流…";
     if (run().error) return run().error ?? "";
     if (lastError()) return lastError() ?? "";
     // Avoid duplicating the live activity text already shown inside LiveWorkingRow right above.
@@ -695,8 +715,9 @@ export function Composer() {
   const hasSession = () => activeSessionId() !== undefined;
   const running = () => activeWorking();
   const busySubmit = () => isBusy("send") || isBusy("steer") || isBusy("queue");
+  const hasDraft = () => composerText().trim().length > 0 || composerImages().length > 0;
   const canSend = () => hasSession()
-    && (composerText().trim().length > 0 || composerImages().length > 0)
+    && hasDraft()
     && !busySubmit()
     && connectionState() === "online";
 
@@ -859,7 +880,7 @@ export function Composer() {
 
     for (const item of event.files) {
       if (item.status === "tooLarge") {
-        showToast(`${item.name} exceeds size limit`, { tone: "danger" });
+        showToast(`${item.name} 超过大小限制`, { tone: "danger" });
         continue;
       }
       if (item.file && /^image\/(png|jpeg|webp|gif)$/i.test(item.type || item.file.type)) {
@@ -867,7 +888,7 @@ export function Composer() {
           const dataUrl = await fileToDataUrl(item.file);
           images.push({ name: item.name || "dropped.png", dataUrl });
         } else {
-          showToast(`Image ${item.name} exceeds 2 MiB limit`, { tone: "danger" });
+          showToast(`图片 ${item.name} 超过 2 MiB 上限`, { tone: "danger" });
         }
       } else if (item.name) {
         citedPaths.push(item.name);
@@ -884,21 +905,23 @@ export function Composer() {
 
     if (images.length > 0) {
       addComposerImages(images);
-      showToast(`Attached ${images.length} ${images.length === 1 ? "image" : "images"}`, { tone: "primary" });
+      showToast(`已添加 ${images.length} 张图片`, { tone: "primary" });
     }
     if (citedPaths.length > 0) {
       const refs = citedPaths.map((p) => `@${p}`).join(" ");
       const cur = composerText();
       composerText.set(cur.trim() ? `${cur.trimEnd()} ${refs} ` : `${refs} `);
-      showToast(`Cited ${citedPaths.length} ${citedPaths.length === 1 ? "file" : "files"}`);
+      showToast(`已引用 ${citedPaths.length} 个文件`);
     }
   };
 
   const submitLabel = () => {
     if (busySubmit()) return "发送中…";
-    if (running()) return runningSubmitMode() === "steer" ? "插话" : "排队";
-    return composerRunMode() === "plan" ? "规划" : "发送";
+    if (running()) return runningSubmitMode() === "steer" ? "即时插话" : "排队发送";
+    return composerRunMode() === "plan" ? "提交规划" : "发送消息";
   };
+
+  const actionCircleSizeClass = () => (isRegular() ? "size-8 min-h-8" : "size-9 min-h-9");
 
   return (
     <View class={`bg-background ${isRegular() ? "px-6 pb-5 pt-2" : "px-3 pb-3 pt-2"}`}>
@@ -908,8 +931,8 @@ export function Composer() {
       <If when={historyOpen() && recentPrompts().length > 0}>
         <View class="mx-auto mb-1.5 w-full max-w-[780px] gap-1 rounded-(--radius-lg) border border-border bg-popover p-1.5" style={{ boxShadow: elevatedShadow() }}>
           <View class="flex-row items-center justify-between px-1.5">
-            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Recent prompts</Text>
-            <Button variant="ghost" size="icon" class="size-5 min-h-5" onPress={() => historyOpen.set(false)} accessibilityLabel="Close history">
+            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">近期提示词</Text>
+            <Button variant="ghost" size="icon" class="size-5 min-h-5" onPress={() => historyOpen.set(false)} accessibilityLabel="关闭历史">
               <Icon name="close" size="xs" tone="muted" />
             </Button>
           </View>
@@ -953,135 +976,119 @@ export function Composer() {
           onFileDragLeave={() => draggingFiles.set(false)}
           onFileDrop={(e) => void handleFileDrop(e)}
         >
-        <Surface
-          variant="overlay"
-          class={`${isRegular() ? "gap-2 px-3 pb-2.5 pt-2" : "gap-1.5 p-2"} ${draggingFiles() ? "border-primary" : ""}`}
-          style={{ boxShadow: cardShadow() }}
-        >
-          <If when={hasSession()}>
-            <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle/70 pb-1.5">
-              <View class="min-w-0 flex-1 flex-row items-center gap-1">
-                <ModelPicker />
-                <If when={isRegular()}>
-                  <EffortPicker />
-                </If>
+          <Surface
+            variant="soft"
+            class={`gap-2 border border-border p-3 ${draggingFiles() ? "border-primary" : ""}`}
+            style={{ boxShadow: cardShadow() }}
+          >
+            <If when={composerImages().length > 0}>
+              <View class="flex-row flex-wrap gap-2 px-1">
+                <Each of={composerImages()} key={(img, idx) => `${idx}-${img.name}`}>
+                  {(img, idx) => (
+                    <View class="group relative flex-row items-center gap-2 rounded-(--radius-lg) bg-surface-raised p-1.5 pr-2">
+                      <Image
+                        src={img().dataUrl}
+                        style={{ width: 40, height: 40, borderRadius: 8 }}
+                      />
+                      <Text class="max-w-[120px] font-mono text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                        {img().name}
+                      </Text>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        class="size-6 min-h-6"
+                        onPress={() => removeComposerImage(idx())}
+                        accessibilityLabel={`移除图片 ${img().name}`}
+                      >
+                        <Icon name="close" size="xs" tone="muted" />
+                      </Button>
+                    </View>
+                  )}
+                </Each>
               </View>
-              <ContextMeter />
-            </View>
-          </If>
-          <If when={composerImages().length > 0}>
-            <View class="flex-row flex-wrap gap-2 px-1">
-              <Each of={composerImages()} key={(img, idx) => `${idx}-${img.name}`}>
-                {(img, idx) => (
-                  <View class="group relative flex-row items-center gap-2 rounded-(--radius-lg) bg-surface-soft p-1.5 pr-2">
-                    <Image
-                      src={img().dataUrl}
-                      style={{ width: 40, height: 40, borderRadius: 8 }}
-                    />
-                    <Text class="max-w-[120px] font-mono text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-                      {img().name}
-                    </Text>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      class="size-6 min-h-6"
-                      onPress={() => removeComposerImage(idx())}
-                      accessibilityLabel={`移除图片 ${img().name}`}
-                    >
-                      <Icon name="close" size="xs" tone="muted" />
-                    </Button>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </If>
+            </If>
 
-          <Input
-            multiline
-            value={composerText()}
-            onChange={(event) => composerText.set(event.value)}
-            onSubmit={handleSubmit}
-            submitBehavior="submit"
-            readonly={!hasSession()}
-            accessibilityLabel={hasSession() ? `发送消息到 ${activeSnapshot()?.title ?? "Forge"}` : "输入消息"}
-            placeholder={hasSession()
-              ? running()
-                ? runningSubmitMode() === "steer"
-                  ? "输入补充指令，立即插话纠偏…"
-                  : "输入下一条指令，加入执行队列…"
-                : composerRunMode() === "plan"
-                  ? "描述要规划的需求（支持 /命令 和 @文件）…"
-                  : `向 ${activeSnapshot()?.title ?? "Forge"} 发送消息（支持 /命令 和 @文件）…`
-              : "先新建或选择一个线程…"}
-            class="rounded-(--radius) px-2 py-2 text-[14px] leading-6 text-foreground caret-primary placeholder:text-dim-foreground selection:bg-selection focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
-            classList={{
-              "bg-transparent": hasSession(),
-              "bg-surface-soft": !hasSession(),
-            }}
-            style={{ minHeight: 44, maxHeight: isRegular() ? 160 : 120 }}
-          />
-          <View class="flex-row items-center justify-between gap-2">
-            <View class="min-w-0 flex-1 flex-row items-center gap-2">
-              <Button
-                variant="ghost"
-                size="icon"
-                class="shrink-0"
-                disabled={!hasSession() || composerImages().length >= 4}
-                onPress={() => void pickImages()}
-                accessibilityLabel="添加图片附件"
-                tooltip="添加图片（最多 4 张）"
-              >
-                <Icon name="plus" size="sm" tone="muted" />
-              </Button>
-              <PermissionSwitcher />
-              <If when={!running()}>
-                <RunModeSwitcher />
-              </If>
-              <If when={running()}>
-                <RunningModeSwitcher />
-              </If>
-            </View>
-            <View class="shrink-0 flex-row items-center gap-2">
-              <If when={isRegular() && !running()}>
+            <Input
+              multiline
+              value={composerText()}
+              onChange={(event) => composerText.set(event.value)}
+              onSubmit={handleSubmit}
+              submitBehavior="submit"
+              readonly={!hasSession()}
+              accessibilityLabel={hasSession() ? `给 ${activeSnapshot()?.title ?? "Forge"} 发消息` : "输入消息"}
+              placeholder={hasSession()
+                ? running()
+                  ? runningSubmitMode() === "steer"
+                    ? "输入补充指令，立即插话纠偏…"
+                    : "输入下一条指令，加入执行队列…"
+                  : composerRunMode() === "plan"
+                    ? "描述要规划的需求（支持 /命令 和 @文件）…"
+                    : `给 ${activeSnapshot()?.title ?? "Forge"} 发消息`
+                : "先新建或选择一个线程…"}
+              class="rounded-(--radius) border-0 bg-transparent px-1 py-1 text-[14px] leading-6 text-foreground caret-primary placeholder:text-dim-foreground selection:bg-selection focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+              style={{ minHeight: 40, maxHeight: isRegular() ? 160 : 120 }}
+            />
+
+            <View class="flex-row items-center justify-between gap-2">
+              <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
                 <Button
                   variant="ghost"
-                  size="sm"
-                  label="后台发送并新建"
-                  tooltip="后台提交当前内容并开启新线程 (⌘↵)"
-                  onPress={() => void backgroundSubmitAndNew()}
-                  disabled={!canSend() || isBusy("create")}
-                />
-              </If>
-              <If when={running()}>
-                <Button
-                  variant="danger"
-                  size={isRegular() ? "xs" : "icon"}
-                  class={isRegular() ? undefined : "size-9 min-h-9"}
-                  icon={isRegular() ? "stop" : undefined}
-                  label={isRegular() ? (isBusy("cancel") ? "正在停止…" : "停止") : undefined}
-                  busy={isBusy("cancel")}
-                  onPress={() => void cancelActive()}
-                  disabled={isBusy("cancel")}
-                  accessibilityLabel="停止当前执行"
+                  size="icon"
+                  class={`shrink-0 rounded-full ${actionCircleSizeClass()}`}
+                  disabled={!hasSession() || composerImages().length >= 4}
+                  onPress={() => void pickImages()}
+                  accessibilityLabel="添加图片附件"
+                  tooltip="添加图片（最多 4 张）"
                 >
-                  <If when={!isRegular()}>
-                    <Icon name="stop" size="sm" tone="danger" />
-                  </If>
+                  <Icon
+                    name="paperclip"
+                    size="sm"
+                    tone={!hasSession() || composerImages().length >= 4 ? "disabled" : "muted"}
+                  />
                 </Button>
-              </If>
-              <Button
-                variant="monochrome"
-                size="sm"
-                icon="send"
-                label={submitLabel()}
-                busy={busySubmit()}
-                onPress={handleSubmit}
-                disabled={!canSend()}
-                accessibilityLabel={submitLabel()}
-              />
+
+                <ComposerConfigTrigger canSend={canSend} running={running} />
+              </View>
+
+              <View class="shrink-0 flex-row items-center gap-1.5">
+                <If when={running()}>
+                  <BaseButton
+                    disabled={isBusy("cancel")}
+                    onPress={() => void cancelActive()}
+                    accessibilityLabel="停止当前执行"
+                    tooltip={isBusy("cancel") ? "正在停止…" : "停止当前执行"}
+                    class={`${actionCircleSizeClass()} shrink-0 items-center justify-center rounded-full ${
+                      hasDraft()
+                        ? "border border-border bg-surface-raised hover:bg-surface-hover active:bg-surface-pressed"
+                        : "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80 disabled:bg-control-disabled"
+                    } ${motionClasses.color} ${focusRingClass}`}
+                  >
+                    <Icon
+                      name="stop"
+                      size="sm"
+                      tone={isBusy("cancel") ? "disabled" : hasDraft() ? "default" : "background"}
+                    />
+                  </BaseButton>
+                </If>
+
+                <If when={!running() || hasDraft()}>
+                  <BaseButton
+                    disabled={!canSend()}
+                    onPress={handleSubmit}
+                    accessibilityLabel={submitLabel()}
+                    tooltip={canSend() ? submitLabel() : "输入消息后发送"}
+                    class={`${actionCircleSizeClass()} shrink-0 items-center justify-center rounded-full ${motionClasses.color} ${focusRingClass} ${
+                      canSend()
+                        ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80"
+                        : "bg-surface-raised text-control-disabled-foreground"
+                    }`}
+                  >
+                    <Icon name="arrow-up" size="sm" tone={canSend() ? "background" : "disabled"} />
+                  </BaseButton>
+                </If>
+              </View>
             </View>
-          </View>
-        </Surface>
+          </Surface>
         </View>
       </View>
     </View>

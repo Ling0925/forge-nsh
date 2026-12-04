@@ -1,7 +1,6 @@
 import { Clipboard, effect, horizontalSizeClass, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { attentionDotClass, workspaceDisplayName } from "../fleet";
-import { formatTime, statusLabel } from "../format";
 import { paneAttentionForThread, panesForThread, spawnThreadPane, type StageMode, stageMode } from "../pty-store";
 import { checkoutGitBranch, gitDiffData, gitRepoData, gitStatusData, refreshGitForActive } from "../review-store";
 import {
@@ -10,7 +9,6 @@ import {
   activeProject,
   activeSessionId,
   activeSnapshot,
-  activeStatus,
   activeThreadMeta,
   applyThemePreference,
   archiveSession,
@@ -34,6 +32,7 @@ import {
   openSettings,
   removeWorktreeForThread,
   renameTargetSessionId,
+  reviewTab,
   setPermissionMode,
   settleSession,
   sidebarCollapsed,
@@ -41,15 +40,8 @@ import {
   snoozeSession,
   togglePinSession,
 } from "../store";
-import { focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
-import { Badge, type BadgeTone, Button, CascadeMenu, type CascadeMenuItem, Icon, SegmentedControl } from "../ui";
-
-function statusTone(status: string | undefined): BadgeTone {
-  if (status === "running") return "primary";
-  if (status === "awaiting_approval") return "warning";
-  if (status === "failed" || status === "cancelled" || status === "interrupted") return "danger";
-  return "neutral";
-}
+import { focusRingClass, motionClasses } from "../theme";
+import { Button, CascadeMenu, type CascadeMenuItem, Icon } from "../ui";
 
 export function CenterHeader() {
   effect(() => {
@@ -60,12 +52,21 @@ export function CenterHeader() {
     }
   });
 
-  const status = () => activeStatus();
   const isRegular = () => horizontalSizeClass() === "regular";
   const currentTheme = () => coreSettings()?.theme ?? "system";
   const currentMode = () => effectivePermission();
   const attention = () => activeAttention();
   const meta = () => activeThreadMeta();
+
+  const iconBtnClass = () =>
+    isRegular()
+      ? "relative size-8 min-h-8 items-center justify-center rounded-(--radius)"
+      : "relative size-9 min-h-9 items-center justify-center rounded-(--radius)";
+
+  const cascadeTriggerClass = (active = false) =>
+    `${iconBtnClass()} border border-transparent ${
+      active ? "bg-secondary text-foreground" : "bg-transparent hover:bg-surface-hover active:bg-surface-pressed"
+    } ${motionClasses.color} ${focusRingClass}`;
 
   const diffTotals = () => {
     const gitDiff = gitDiffData();
@@ -75,6 +76,8 @@ export function CenterHeader() {
     const forgeDiff = activeDiff();
     return { files: forgeDiff.files.length, added: forgeDiff.added, removed: forgeDiff.removed };
   };
+
+  const hasDirtyChanges = () => diffTotals().files > 0 || (gitStatusData()?.totalChanged ?? 0) > 0;
 
   const branchLabel = () => {
     if (meta()?.isolation === "scratch") return "scratch";
@@ -91,6 +94,9 @@ export function CenterHeader() {
   const branchMenuItems = (): readonly CascadeMenuItem[] => {
     const current = gitStatusData()?.branch;
     const branches = gitRepoData()?.branches ?? [];
+    if (branches.length === 0 && current) {
+      return [{ id: `branch:${current}`, label: current, selected: true }];
+    }
     return branches.slice(0, 12).map((branch) => ({
       id: `branch:${branch}`,
       label: branch,
@@ -105,6 +111,30 @@ export function CenterHeader() {
     } else {
       sidebarOpen.set(true);
     }
+  };
+
+  const toggleTerminalStage = () => {
+    const tid = activeSessionId();
+    if (isPtyThread(tid)) return;
+    const nextMode: StageMode = stageMode() === "chat" ? (isRegular() ? "split" : "terminal") : "chat";
+    stageMode.set(nextMode);
+    if (nextMode !== "chat" && panesForThread(tid).length === 0) {
+      const cwd = activeSnapshot()?.workspace || meta()?.worktreePath || meta()?.workspace;
+      void spawnThreadPane({
+        threadId: tid,
+        workspace: meta()?.repoRoot || cwd,
+        cwd,
+        preset: "shell",
+        openMode: nextMode,
+      });
+    }
+  };
+
+  const workspaceLabel = () => {
+    const snap = activeSnapshot();
+    if (!snap) return "";
+    if (meta()?.isolation === "scratch") return "临时目录";
+    return workspaceDisplayName(meta()?.repoRoot || snap.originWorkspace || snap.workspace);
   };
 
   const menuItems = (): readonly CascadeMenuItem[] => {
@@ -302,207 +332,206 @@ export function CenterHeader() {
     return items;
   };
 
+  const terminalActive = () => isPtyThread(activeSessionId()) || stageMode() !== "chat";
+  const ptyAttention = () => paneAttentionForThread(activeSessionId());
+  const hasBranchMenu = () => branchMenuItems().length > 0 && meta()?.isolation !== "scratch";
+
   return (
     <View
-      class={`group flex-row items-center border-b border-border-subtle bg-background ${
-        isRegular() ? "gap-3 px-4 py-2" : "gap-2 px-3 py-2"
+      class={`h-11 shrink-0 flex-row items-center justify-between border-b border-border-subtle bg-background ${
+        isRegular() ? "gap-3 px-4" : "gap-1 px-2"
       }`}
-      style={{ minHeight: 52 }}
+      style={{ minHeight: 44 }}
     >
-      <Button
-        variant="ghost"
-        size="icon"
-        onPress={toggleSidebar}
-        accessibilityLabel={isRegular() ? "展开或收起侧边栏" : "打开侧边栏"}
-        tooltip="侧边栏"
-      >
-        <Icon name="menu" size="sm" tone="muted" />
-      </Button>
-
       <View class="min-w-0 flex-1 flex-row items-center gap-2">
-        <If when={!isRegular() && activeSnapshot() !== undefined}>
-          <View class={`size-2 shrink-0 rounded-full ${attentionDotClass(attention()?.state ?? "idle")}`} />
-        </If>
-        <If when={isRegular() && activeSnapshot() !== undefined}>
-          <If
-            when={isBotSessionActive()}
-            else={(
-              <View class="shrink-0 flex-row items-center gap-2">
-                <If
-                  when={activeProject() !== undefined}
-                  else={(
-                    <View class="shrink-0 flex-row items-center gap-1">
-                      <Icon name="folder" size="xs" tone="muted" />
-                      <Text class="shrink-0 text-[13px] font-medium leading-5 text-muted-foreground">
-                        {meta()?.isolation === "scratch"
-                          ? "临时目录"
-                          : workspaceDisplayName(meta()?.repoRoot || activeSnapshot()!.originWorkspace || activeSnapshot()!.workspace)}
-                      </Text>
-                    </View>
-                  )}
-                >
-                  <BaseButton
-                    onPress={() => openProjectDialog(activeProject()!.id)}
-                    accessibilityLabel={`编辑项目 ${activeProject()!.name}`}
-                    tooltip="项目设置与目录"
-                    class={`shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-                  >
-                    <Icon name="layers" size="xs" tone="accent" />
-                    <Text class="text-[13px] font-semibold leading-5 text-accent-text">
-                      {activeProject()!.name}
-                    </Text>
-                    <If when={activeProject()!.additionalFolders.length > 0}>
-                      <Text class="font-mono text-[11px] leading-4 text-accent-text">
-                        +{activeProject()!.additionalFolders.length}
-                      </Text>
-                    </If>
-                  </BaseButton>
-                </If>
-                <Text class="text-[13px] leading-5 text-muted-foreground">/</Text>
-              </View>
-            )}
+        <If when={!isRegular() || sidebarCollapsed()}>
+          <Button
+            variant="ghost"
+            size="icon"
+            class={iconBtnClass()}
+            onPress={toggleSidebar}
+            accessibilityLabel={isRegular() ? "展开侧边栏" : "打开侧边栏"}
+            tooltip={isRegular() ? "展开侧边栏 (⌘B)" : "打开侧边栏"}
           >
-            <View class="shrink-0 flex-row items-center gap-1.5 rounded-(--radius) bg-primary-soft px-2.5 py-1">
-              <Icon name="bot" size="xs" tone="accent" />
-              <Text class="text-[12px] font-semibold leading-4 text-accent-text">
-                {botCounts().total > 0 ? `调度中心 · ${botCounts().total}` : "调度中心"}
-              </Text>
-            </View>
-          </If>
+            <Icon name="panel-left" size="sm" tone="muted" />
+          </Button>
         </If>
-        <If when={!isBotSessionActive() || !isRegular() || (activeSnapshot()?.title && activeSnapshot()!.title !== "Bot")}>
-          <Text
-            class={isRegular() ? textClasses.title : "text-[14px] font-semibold leading-5 text-foreground"}
-            style={{ numberOfLines: 1, textOverflow: "ellipsis", flexShrink: 1 }}
-          >
-            {activeSnapshot()?.title ?? "Forge NSH"}
-          </Text>
+
+        <If when={!isRegular() && activeSnapshot() !== undefined && attention()?.state !== "idle"}>
+          <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(attention()?.state ?? "idle")}`} />
         </If>
-        <If when={isRegular() && activeSnapshot() !== undefined}>
-          <Badge dot tone={statusTone(status())} label={attention()?.reason ?? statusLabel(status())} />
-          <If when={branchLabel() !== undefined}>
-            <If
-              when={branchMenuItems().length > 1 && meta()?.isolation !== "scratch"}
-              else={(
-                <View class="flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-2 py-1">
-                  <Icon name="git-branch" size="xs" tone="muted" />
-                  <Text class="font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
-                    {branchLabel()}
-                  </Text>
-                </View>
-              )}
+
+        <If
+          when={activeSnapshot() !== undefined}
+          else={(
+            <Text
+              class="min-w-0 flex-1 text-[13.5px] font-semibold leading-5 text-foreground"
+              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
             >
-              <CascadeMenu
-                items={branchMenuItems()}
-                accessibilityLabel="切换 Git 分支"
-                triggerClass={`h-7 flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-2 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-                trigger={(
-                  <View class="flex-row items-center gap-1">
-                    <Icon name="git-branch" size="xs" tone="muted" />
-                    <Text class="font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
-                      {branchLabel()}
-                    </Text>
-                    <Icon name="chevron-down" size="xs" tone="muted" />
+              Forge NSH
+            </Text>
+          )}
+        >
+          <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+            <If when={isRegular()}>
+              <If
+                when={isBotSessionActive()}
+                else={(
+                  <View class="shrink-0 flex-row items-center gap-1.5">
+                    <If
+                      when={activeProject() !== undefined}
+                      else={(
+                        <Text
+                          class="max-w-[180px] shrink-0 text-[13px] font-medium leading-5 text-muted-foreground"
+                          style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                        >
+                          {workspaceLabel()}
+                        </Text>
+                      )}
+                    >
+                      <BaseButton
+                        onPress={() => openProjectDialog(activeProject()!.id)}
+                        accessibilityLabel={`编辑项目 ${activeProject()!.name}`}
+                        tooltip="项目设置与目录"
+                        class={`min-h-7 max-w-[180px] shrink-0 flex-row items-center gap-1 rounded-(--radius) px-1.5 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      >
+                        <Text
+                          class="min-w-0 truncate text-[13px] font-medium leading-5 text-muted-foreground hover:text-foreground"
+                          style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                        >
+                          {activeProject()!.name}
+                        </Text>
+                      </BaseButton>
+                    </If>
+                    <Text class="shrink-0 text-[13px] leading-5 text-dim-foreground">/</Text>
                   </View>
                 )}
-              />
+              >
+                <View class="shrink-0 flex-row items-center gap-1.5">
+                  <View class="shrink-0 flex-row items-center gap-1 rounded-(--radius) bg-primary-soft px-2 py-0.5">
+                    <Icon name="bot" size="xs" tone="accent" />
+                    <Text class="text-[12px] font-semibold leading-4 text-accent-text">
+                      {botCounts().total > 0 ? `调度中心 · ${botCounts().total}` : "调度中心"}
+                    </Text>
+                  </View>
+                  <If when={activeSnapshot()?.title && activeSnapshot()!.title !== "Bot"}>
+                    <Text class="shrink-0 text-[13px] leading-5 text-dim-foreground">/</Text>
+                  </If>
+                </View>
+              </If>
             </If>
-          </If>
-          <Text
-            class={`${textClasses.secondary} min-w-0 flex-1`}
-            style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-          >
-            {activeSnapshot()?.model ?? "—"} · {formatTime(activeSnapshot()?.updatedAt)}
-          </Text>
+            <If when={!isBotSessionActive() || !isRegular() || (activeSnapshot()?.title !== undefined && activeSnapshot()!.title !== "Bot")}>
+              <Text
+                class="min-w-0 flex-1 text-[13.5px] font-semibold leading-5 text-foreground"
+                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+              >
+                {activeSnapshot()?.title ?? "未命名线程"}
+              </Text>
+            </If>
+          </View>
         </If>
       </View>
 
-      <View class="shrink-0 flex-row items-center gap-2">
-        <If when={!isPtyThread(activeSessionId())}>
-          <SegmentedControl
-            accessibilityLabel="视图切换"
-            value={!isRegular() && stageMode() === "split" ? "terminal" : stageMode()}
-            options={(isRegular() ? (["chat", "split", "terminal"] as readonly StageMode[]) : (["chat", "terminal"] as readonly StageMode[])).map((mode) => {
-              const paneCount = panesForThread(activeSessionId()).length;
-              const ptyAtt = paneAttentionForThread(activeSessionId());
-              const label = mode === "chat" ? "对话" : mode === "split" ? "分屏" : "终端";
-              return {
-                value: mode,
-                label,
-                dotClass: mode === "terminal" && paneCount > 0 ? attentionDotClass(ptyAtt) : undefined,
-                count: mode === "terminal" && isRegular() ? paneCount : undefined,
-                accessibilityLabel: `切换到${label}视图`,
-              };
-            })}
-            onChange={(mode) => {
-              const targetMode: StageMode = !isRegular() && mode === "split" ? "terminal" : mode;
-              stageMode.set(targetMode);
-              const tid = activeSessionId();
-              if (targetMode !== "chat" && panesForThread(tid).length === 0) {
-                const cwd = activeSnapshot()?.workspace || meta()?.worktreePath || meta()?.workspace;
-                void spawnThreadPane({
-                  threadId: tid,
-                  workspace: meta()?.repoRoot || cwd,
-                  cwd,
-                  preset: "shell",
-                  openMode: targetMode,
-                });
-              }
-            }}
-          />
-        </If>
-
-        <If when={diffTotals().files > 0}>
-          <BaseButton
-            onPress={() => openReview("changes")}
-            accessibilityLabel={`查看 ${diffTotals().files} 个变更文件`}
-            tooltip="查看代码变更 (⌘⇧R)"
-            class={`flex-row items-center gap-1.5 rounded-(--radius) bg-surface-soft px-2.5 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-          >
-            <Text class="font-mono text-[12px] font-medium leading-4 text-foreground">
-              +{diffTotals().added}
-            </Text>
-            <Text class="font-mono text-[12px] font-medium leading-4 text-danger-foreground">
-              -{diffTotals().removed}
-            </Text>
-          </BaseButton>
-        </If>
-
-        <If when={isRegular() && activeSessionId() !== undefined && attention()?.dismissable === true}>
-          <Button
-            variant="secondary"
-            size="xs"
-            icon="check"
-            label={attention()?.state === "blocked" ? "忽略" : "已处理"}
-            onPress={() => {
-              const id = activeSessionId();
-              if (id) settleSession(id);
-            }}
-            accessibilityLabel={attention()?.state === "blocked" ? "忽略提醒" : "标记已处理"}
-          />
-        </If>
-
-        <If when={isRegular()}>
-          <View class={intentRevealClass}>
+      <View class={`shrink-0 flex-row items-center ${isRegular() ? "gap-1" : "gap-0"}`}>
+        <If
+          when={hasBranchMenu()}
+          else={(
             <Button
               variant="ghost"
               size="icon"
-              onPress={() => void manualRefresh()}
-              disabled={isBusy("refresh") || connectionState() !== "online"}
-              busy={isBusy("refresh")}
-              accessibilityLabel="刷新线程"
-              tooltip="刷新"
+              class={iconBtnClass()}
+              disabled
+              accessibilityLabel={branchLabel() ? `Git 分支：${branchLabel()}` : "Git 分支（当前工作区不可切换）"}
+              tooltip={branchLabel() ? `分支：${branchLabel()}` : "当前工作区无可用 Git 分支"}
             >
-              <Icon name="refresh" size="sm" tone={isBusy("refresh") || connectionState() !== "online" ? "disabled" : "muted"} />
+              <Icon name="git-branch" size="sm" tone={branchLabel() ? "muted" : "disabled"} />
             </Button>
-          </View>
+          )}
+        >
+          <CascadeMenu
+            items={branchMenuItems()}
+            accessibilityLabel={branchLabel() ? `切换 Git 分支（当前：${branchLabel()}）` : "切换 Git 分支"}
+            triggerClass={cascadeTriggerClass(false)}
+            trigger={<Icon name="git-branch" size="sm" tone="muted" />}
+          />
+        </If>
+
+        <Button
+          variant={inspectorOpen() && reviewTab() === "changes" ? "secondary" : "ghost"}
+          size="icon"
+          class={iconBtnClass()}
+          onPress={() => openReview("changes")}
+          accessibilityLabel={
+            hasDirtyChanges()
+              ? `查看代码变更（${diffTotals().files} 个文件，+${diffTotals().added} -${diffTotals().removed}）`
+              : "查看代码变更"
+          }
+          tooltip={
+            diffTotals().files > 0
+              ? `代码变更 +${diffTotals().added} -${diffTotals().removed} (⌘⇧R)`
+              : "代码变更 (⌘⇧R)"
+          }
+        >
+          <Icon name="diff" size="sm" tone={hasDirtyChanges() ? "default" : "muted"} />
+          <If when={hasDirtyChanges()}>
+            <View class="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />
+          </If>
+        </Button>
+
+        <Button
+          variant={terminalActive() ? "secondary" : "ghost"}
+          size="icon"
+          class={iconBtnClass()}
+          disabled={isPtyThread(activeSessionId())}
+          onPress={toggleTerminalStage}
+          accessibilityLabel={
+            isPtyThread(activeSessionId())
+              ? "终端视图（当前为独立终端线程）"
+              : isRegular()
+                ? (stageMode() === "chat" ? "打开分屏终端" : "收起分屏终端")
+                : (stageMode() === "chat" ? "切换到终端视图" : "返回对话视图")
+          }
+          tooltip={
+            isPtyThread(activeSessionId())
+              ? "当前为独立终端线程"
+              : isRegular() ? "切换分屏终端 (⌘`)" : "切换终端视图"
+          }
+        >
+          <Icon
+            name="terminal"
+            size="sm"
+            tone={isPtyThread(activeSessionId()) ? "disabled" : terminalActive() ? "default" : "muted"}
+          />
+          <If when={ptyAttention() !== "idle" && panesForThread(activeSessionId()).length > 0}>
+            <View class={`pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full ${attentionDotClass(ptyAttention())}`} />
+          </If>
+        </Button>
+
+        <If when={isRegular()}>
+          <Button
+            variant={inspectorOpen() && reviewTab() === "files" ? "secondary" : "ghost"}
+            size="icon"
+            class={iconBtnClass()}
+            onPress={() => {
+              if (inspectorOpen() && reviewTab() === "files") {
+                inspectorOpen.set(false);
+              } else {
+                openReview("files");
+              }
+            }}
+            accessibilityLabel="查看工作区文件"
+            tooltip="工作区文件"
+          >
+            <Icon name="folder" size="sm" tone={inspectorOpen() && reviewTab() === "files" ? "default" : "muted"} />
+          </Button>
         </If>
 
         <Button
           variant={inspectorOpen() ? "secondary" : "ghost"}
           size="icon"
+          class={iconBtnClass()}
           onPress={() => inspectorOpen.update((v) => !v)}
-          accessibilityLabel="展开或收起审阅抽屉"
+          accessibilityLabel={inspectorOpen() ? "收起审阅抽屉" : "展开审阅抽屉"}
           tooltip="审阅抽屉 (⌘⇧R)"
         >
           <Icon name="panel-right" size="sm" tone={inspectorOpen() ? "default" : "muted"} />
@@ -511,7 +540,8 @@ export function CenterHeader() {
         <CascadeMenu
           items={menuItems()}
           accessibilityLabel="工作台菜单"
-          trigger={<Icon name="more" size="sm" />}
+          triggerClass={cascadeTriggerClass(false)}
+          trigger={<Icon name="more" size="sm" tone="muted" />}
         />
       </View>
     </View>

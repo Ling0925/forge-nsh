@@ -159,7 +159,7 @@ describe("nsh.json monochrome palette & WCAG AA contrast", () => {
     assert.match(transcriptSrc, /variant="monochrome"[\s\S]{0,120}label="打开调度中心"/);
 
     const composerSrc = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
-    assert.match(composerSrc, /variant="monochrome"[\s\S]{0,120}label=\{submitLabel\(\)\}/);
+    assert.match(composerSrc, /rounded-full[\s\S]{0,240}bg-foreground text-background[\s\S]{0,240}name="arrow-up"/);
   });
 
   it("uses AA-safe accent-text (>= 4.5:1) on primary-soft in both themes with zero bare text-primary in src/", async () => {
@@ -1050,5 +1050,53 @@ describe("sidebar-model: 3-bucket deduplicated thread grouping", () => {
       ),
       "/tmp/forge-nsh/workspace",
     );
+  });
+});
+
+describe("CenterHeader & Composer M2 minimal redesign", () => {
+  it("renders all 7 Reicon monochrome icons across Sidebar, CenterHeader, and Composer", async () => {
+    const sidebarSrc = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
+    const headerSrc = await readFile(join(REPO_ROOT, "src/components/CenterHeader.tsx"), "utf8");
+    const composerSrc = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+    const combined = `${sidebarSrc}\n${headerSrc}\n${composerSrc}`;
+
+    for (const icon of ["paperclip", "arrow-up", "chevron-left", "panel-left", "kanban", "sliders", "diff"]) {
+      assert.match(
+        combined,
+        new RegExp(`name="${icon}"`),
+        `Expected icon "${icon}" to be rendered in Sidebar/CenterHeader/Composer`,
+      );
+    }
+  });
+
+  it("CenterHeader uses 44px height, breadcrumb layout, and monochrome icon-only actions with Chinese labels", async () => {
+    const headerSrc = await readFile(join(REPO_ROOT, "src/components/CenterHeader.tsx"), "utf8");
+    assert.match(headerSrc, /minHeight:\s*44/);
+    assert.match(headerSrc, /name="git-branch"/);
+    assert.match(headerSrc, /name="diff"/);
+    assert.match(headerSrc, /name="terminal"/);
+    assert.match(headerSrc, /name="folder"/);
+    assert.match(headerSrc, /name="panel-right"/);
+    assert.match(headerSrc, /name="more"/);
+    assert.match(headerSrc, /hasDirtyChanges\(\)/);
+    assert.match(headerSrc, /accessibilityLabel="工作台菜单"/);
+    assert.match(headerSrc, /accessibilityLabel="查看工作区文件"/);
+  });
+
+  it("Composer uses centered 780px box, paperclip + single compact config popover, and circular arrow-up/stop controls", async () => {
+    const composerSrc = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+    assert.match(composerSrc, /max-w-\[780px\]/);
+    assert.match(composerSrc, /name="paperclip"/);
+    assert.match(composerSrc, /name="sliders"/);
+    assert.match(composerSrc, /name="arrow-up"/);
+    assert.match(composerSrc, /name="stop"/);
+    assert.match(composerSrc, /ComposerConfigTrigger/);
+    assert.match(composerSrc, /accessibilityLabel="运行配置面板"/);
+    assert.match(composerSrc, /后台发送并新建 \(⌘↵\)/);
+    assert.match(composerSrc, /推理强度/);
+    assert.match(composerSrc, /执行权限/);
+    assert.match(composerSrc, /运行模式/);
+    assert.match(composerSrc, /运行中发送/);
+    assert.match(composerSrc, /上下文/);
   });
 });
