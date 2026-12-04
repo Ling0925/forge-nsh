@@ -437,7 +437,7 @@ function ApprovalCard() {
               disabled={busy()}
             />
             <Button
-              variant="primary"
+              variant="monochrome"
               size="sm"
               icon="bolt"
               label="切换自动模式"
@@ -1070,7 +1070,7 @@ export function Composer() {
                 </Button>
               </If>
               <Button
-                variant="primary"
+                variant="monochrome"
                 size="sm"
                 icon="send"
                 label={submitLabel()}

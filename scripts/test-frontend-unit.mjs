@@ -60,13 +60,15 @@ describe("nsh.json monochrome palette & WCAG AA contrast", () => {
     const config = JSON.parse(raw);
     const { light, dark } = config.theme.cssVars;
 
-    // Preserve white-on-blue button fills
+    // Preserve white-on-blue button fills and AA-safe dim tokens
     assert.equal(dark.primary, "#2563eb");
     assert.equal(dark["primary-hover"], "#1d4ed8");
     assert.equal(dark["primary-foreground"], "#ffffff");
+    assert.equal(dark["dim-foreground"], "#91919a");
     assert.equal(light.primary, "#2563eb");
     assert.equal(light["primary-hover"], "#1d4ed8");
     assert.equal(light["primary-foreground"], "#ffffff");
+    assert.equal(light["dim-foreground"], "#63636a");
 
     const paintedSurfaces = [
       "background",
@@ -131,6 +133,33 @@ describe("nsh.json monochrome palette & WCAG AA contrast", () => {
     assert.match(paneSrc, /compactActions/);
     assert.match(paneSrc, /overflowMenuItems/);
     assert.match(paneSrc, /CascadeMenu/);
+  });
+
+  it("uses neutral monochrome CTA styling on empty/main workbench canvas with >= 4.5:1 contrast", async () => {
+    const raw = await readFile(join(REPO_ROOT, "nsh.json"), "utf8");
+    const config = JSON.parse(raw);
+    const { light, dark } = config.theme.cssVars;
+
+    for (const [mode, palette] of [["dark", dark], ["light", light]]) {
+      const ratio = contrastRatio(palette.background, palette.foreground);
+      assert.ok(
+        ratio >= 4.5,
+        `${mode} monochrome CTA (${palette.background} on ${palette.foreground}) contrast ${ratio.toFixed(2)}:1 is below WCAG AA 4.5:1`,
+      );
+    }
+
+    const buttonSrc = await readFile(join(REPO_ROOT, "src/ui/button.tsx"), "utf8");
+    assert.match(buttonSrc, /monochrome:[^\n]*bg-foreground[^\n]*text-background/);
+    assert.match(buttonSrc, /variant === "monochrome"\) return "background"/);
+
+    const iconSrc = await readFile(join(REPO_ROOT, "src/ui/icon.tsx"), "utf8");
+    assert.match(iconSrc, /case "background":\s*return token\("background"\)/);
+
+    const transcriptSrc = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
+    assert.match(transcriptSrc, /variant="monochrome"[\s\S]{0,120}label="打开调度中心"/);
+
+    const composerSrc = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+    assert.match(composerSrc, /variant="monochrome"[\s\S]{0,120}label=\{submitLabel\(\)\}/);
   });
 });
 

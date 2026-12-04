@@ -358,7 +358,7 @@ function EmptyTranscript() {
           <View class="items-center gap-4">
             <View class="flex-row flex-wrap justify-center gap-3">
               <Button
-                variant="primary"
+                variant="monochrome"
                 size="md"
                 icon="bot"
                 label="打开调度中心"

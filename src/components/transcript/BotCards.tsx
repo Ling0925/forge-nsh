@@ -339,7 +339,7 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
                 onPress={() => void answerChildApproval(notice().childSessionId, notice().runId, notice().approval!.id, false)}
               />
               <Button
-                variant="primary"
+                variant="monochrome"
                 size="xs"
                 icon="check"
                 label={busy() ? "Sending…" : "Approve"}

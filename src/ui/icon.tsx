@@ -89,7 +89,7 @@ const ICONS = {
 } as const satisfies Record<string, ImageAsset>;
 
 export type IconName = keyof typeof ICONS;
-export type IconTone = "default" | "muted" | "accent" | "inverse" | "danger" | "success" | "warning" | "disabled";
+export type IconTone = "default" | "muted" | "accent" | "inverse" | "background" | "danger" | "success" | "warning" | "disabled";
 export type IconSize = "xs" | "sm" | "md" | "lg" | "xl";
 
 const ICON_METRICS: Record<IconSize, { frameClass: string; glyphSize: number }> = {
@@ -110,6 +110,8 @@ function toneColor(tone: IconTone): string {
       return token("primary");
     case "inverse":
       return token("primary-foreground");
+    case "background":
+      return token("background");
     case "danger":
       return token("danger-foreground");
     case "success":
