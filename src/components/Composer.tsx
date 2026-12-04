@@ -204,7 +204,7 @@ function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => b
           configOpen() ? "bg-surface-raised text-foreground" : "bg-transparent text-muted-foreground"
         } ${motionClasses.color} ${focusRingClass}`}
       >
-        <Icon name="sliders" size="sm" tone={configOpen() ? "default" : "muted"} />
+        <Icon name="sliders" size="md" tone={configOpen() ? "default" : "muted"} />
         <Text
           class={`min-w-0 flex-1 text-[12px] font-medium leading-4 ${configOpen() ? "text-foreground" : "text-muted-foreground"}`}
           style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
@@ -1042,7 +1042,7 @@ export function Composer() {
                 >
                   <Icon
                     name="paperclip"
-                    size="sm"
+                    size="md"
                     tone={!hasSession() || composerImages().length >= 4 ? "disabled" : "muted"}
                   />
                 </Button>
@@ -1083,7 +1083,7 @@ export function Composer() {
                         : "bg-surface-raised text-control-disabled-foreground"
                     }`}
                   >
-                    <Icon name="arrow-up" size="sm" tone={canSend() ? "background" : "disabled"} />
+                    <Icon name="arrow-up" size="md" tone={canSend() ? "background" : "disabled"} />
                   </BaseButton>
                 </If>
               </View>

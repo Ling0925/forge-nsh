@@ -247,16 +247,50 @@ describe("Reicon monochrome SVG icons", () => {
     "diff",
   ];
 
-  it("includes all 7 monochrome 24x24 SVG assets and registers them in src/ui/icon.tsx", async () => {
+  it("renders all 7 additions as inline 24x24 currentColor SVGs with 18px glyph geometry", async () => {
     const iconRegistry = await readFile(join(REPO_ROOT, "src/ui/icon.tsx"), "utf8");
+    const inlineIcons = await readFile(join(REPO_ROOT, "src/ui/inline-icon.ts"), "utf8");
+    assert.match(inlineIcons, /createElementNS/);
+    assert.match(inlineIcons, /"http:\/\/www\.w3\.org\/2000\/svg"/);
+    assert.match(inlineIcons, /"stroke",\s*"currentColor"/);
+    assert.match(inlineIcons, /"stroke-width",\s*"1\.5"/);
+    assert.match(inlineIcons, /"width",\s*"24"/);
+    assert.match(inlineIcons, /"height",\s*"24"/);
+    assert.match(inlineIcons, /"viewBox",\s*"0 0 24 24"/);
+    assert.match(iconRegistry, /INLINE_ICON_NAMES/);
     for (const name of expectedIcons) {
       const svg = await readFile(join(REPO_ROOT, "src/assets/icons", `${name}.svg`), "utf8");
       assert.match(svg, /viewBox="0 0 24 24"/, `${name}.svg must use 24x24 viewBox`);
       assert.match(svg, /#000000/, `${name}.svg must use monochrome #000000 for tintColor`);
       assert.doesNotMatch(svg, /linearGradient|radialGradient/i, `${name}.svg must not use gradients`);
-      assert.ok(
-        iconRegistry.includes(`"${name}"`) || iconRegistry.includes(`${name}:`),
-        `src/ui/icon.tsx must register "${name}"`,
+      assert.ok(inlineIcons.includes(`"${name}"`), `inline-icon.ts must define "${name}"`);
+    }
+  });
+
+  it("uses the 24px frame at every reviewed placement of the 7 inline icons", async () => {
+    const files = [
+      "src/components/Sidebar.tsx",
+      "src/components/CenterHeader.tsx",
+      "src/components/Composer.tsx",
+      "src/components/PendingBoardDialog.tsx",
+      "src/components/Inspector.tsx",
+    ];
+    for (const file of files) {
+      const source = await readFile(join(REPO_ROOT, file), "utf8");
+      assert.doesNotMatch(
+        source,
+        /<Icon\s+name="(?:paperclip|arrow-up|chevron-left|panel-left|kanban|sliders|diff)"\s+size="(?:xs|sm)"/,
+        `${file} must not render a new inline icon in a 14px or 16px glyph box`,
+      );
+    }
+    const inspector = await readFile(join(REPO_ROOT, "src/components/Inspector.tsx"), "utf8");
+    assert.match(inspector, /<Icon name=\{tab\.icon\} size="md"/);
+    const sidebar = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
+    for (const label of ["上一个工作区", "下一个工作区"]) {
+      assert.match(
+        sidebar,
+        new RegExp(`accessibilityLabel="${label}"[\\s\\S]{0,240}size-6 min-h-6`),
+        `${label} must contain the 24px inline chevron without clipping`,
       );
     }
   });
@@ -1070,6 +1104,41 @@ describe("sidebar-model: 3-bucket deduplicated thread grouping", () => {
   });
 });
 
+describe("CenterHeader worktree status and three-mode stage control", () => {
+  it("cycles chat, split, and terminal on desktop while preserving compact chat/terminal switching", async () => {
+    const mod = await import("../src/header-model.ts");
+    assert.equal(mod.nextHeaderStageMode("chat", true), "split");
+    assert.equal(mod.nextHeaderStageMode("split", true), "terminal");
+    assert.equal(mod.nextHeaderStageMode("terminal", true), "chat");
+    assert.equal(mod.nextHeaderStageMode("chat", false), "terminal");
+    assert.equal(mod.nextHeaderStageMode("split", false), "chat");
+    assert.equal(mod.nextHeaderStageMode("terminal", false), "chat");
+  });
+
+  it("labels every desktop stage action accurately in Chinese", async () => {
+    const mod = await import("../src/header-model.ts");
+    assert.equal(mod.headerStageActionLabel("chat", true), "打开分屏终端（当前：对话视图）");
+    assert.equal(mod.headerStageActionLabel("split", true), "切换到终端视图（当前：分屏终端）");
+    assert.equal(mod.headerStageActionLabel("terminal", true), "返回对话视图（当前：终端视图）");
+    assert.equal(mod.headerStageActionLabel("chat", false), "切换到终端视图");
+    assert.equal(mod.headerStageActionLabel("terminal", false), "返回对话视图");
+  });
+
+  it("derives the dirty indicator only from live uncommitted worktree status", async () => {
+    const mod = await import("../src/header-model.ts");
+    assert.equal(mod.hasUncommittedWorktreeChanges({ totalChanged: 0 }), false);
+    assert.equal(mod.hasUncommittedWorktreeChanges({ totalChanged: 2 }), true);
+    assert.equal(mod.hasUncommittedWorktreeChanges(undefined), false);
+  });
+
+  it("reserves a readable thread title and lets the workspace prefix shrink first", async () => {
+    const source = await readFile(join(REPO_ROOT, "src/components/CenterHeader.tsx"), "utf8");
+    assert.match(source, /min-w-\[120px\]/);
+    assert.match(source, /max-w-\[180px\] shrink/);
+    assert.match(source, /max-w-\[212px\]/);
+    assert.match(source, /hasUncommittedWorktreeChanges\(gitStatusData\(\)\)/);
+  });
+});
 describe("CenterHeader & Composer M2 minimal redesign", () => {
   it("renders all 7 Reicon monochrome icons across Sidebar, CenterHeader, and Composer", async () => {
     const sidebarSrc = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");

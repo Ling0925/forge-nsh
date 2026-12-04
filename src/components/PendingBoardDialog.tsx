@@ -49,7 +49,7 @@ export function PendingBoardDialog() {
       >
         <View class="flex-row items-center justify-between gap-3">
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            <Icon name="kanban" size="sm" tone="muted" />
+            <Icon name="kanban" size="md" tone="muted" />
             <Text class={textClasses.heading}>待处理 / 看板</Text>
           </View>
           <Button

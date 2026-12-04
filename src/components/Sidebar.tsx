@@ -418,7 +418,7 @@ export function Sidebar(props: { compact?: boolean }) {
             accessibilityLabel={props.compact ? "关闭侧边栏" : "收起侧边栏"}
             tooltip={props.compact ? "关闭侧边栏" : "收起侧边栏 (⌘B)"}
           >
-            <Icon name="panel-left" size="sm" tone="muted" />
+            <Icon name="panel-left" size="md" tone="muted" />
           </Button>
           <Button
             variant="ghost"
@@ -429,7 +429,7 @@ export function Sidebar(props: { compact?: boolean }) {
             accessibilityLabel="后退到上一个线程"
             tooltip="后退"
           >
-            <Icon name="chevron-left" size="sm" tone={canNavigateBack() ? "muted" : "disabled"} />
+            <Icon name="chevron-left" size="md" tone={canNavigateBack() ? "muted" : "disabled"} />
           </Button>
           <Button
             variant="ghost"
@@ -577,7 +577,7 @@ export function Sidebar(props: { compact?: boolean }) {
           } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            <Icon name="kanban" size="xs" tone={fleetCounts().blocked > 0 ? "danger" : "muted"} />
+            <Icon name="kanban" size="md" tone={fleetCounts().blocked > 0 ? "danger" : "muted"} />
             <Text class="text-[12px] font-medium leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
               待处理 / 看板
             </Text>
@@ -634,9 +634,9 @@ export function Sidebar(props: { compact?: boolean }) {
                     <BaseButton
                       onPress={() => stepCarouselCard(-1)}
                       accessibilityLabel="上一个工作区"
-                      class={`size-5 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      class={`size-6 min-h-6 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
-                      <Icon name="chevron-left" size="xs" tone="muted" />
+                      <Icon name="chevron-left" size="md" tone="muted" />
                     </BaseButton>
                   </If>
                   <Text class="font-mono text-[11px] leading-4 text-dim-foreground">
@@ -646,7 +646,7 @@ export function Sidebar(props: { compact?: boolean }) {
                     <BaseButton
                       onPress={() => stepCarouselCard(1)}
                       accessibilityLabel="下一个工作区"
-                      class={`size-5 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      class={`size-6 min-h-6 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
                       <Icon name="chevron-right" size="xs" tone="muted" />
                     </BaseButton>

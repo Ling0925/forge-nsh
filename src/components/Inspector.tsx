@@ -418,7 +418,7 @@ export function Inspector(props: { compact?: boolean }) {
                   onPress={() => reviewTab.set(tab.id)}
                   class={`shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1.5 min-h-8 ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
                 >
-                  <Icon name={tab.icon} size="xs" tone={active() ? "default" : "muted"} />
+                  <Icon name={tab.icon} size="md" tone={active() ? "default" : "muted"} />
                   <Text
                     class={`text-[12.5px] leading-4 ${
                       active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"

@@ -1,7 +1,8 @@
 import { Clipboard, effect, horizontalSizeClass, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { attentionDotClass, workspaceDisplayName } from "../fleet";
-import { paneAttentionForThread, panesForThread, spawnThreadPane, type StageMode, stageMode } from "../pty-store";
+import { hasUncommittedWorktreeChanges, headerStageActionLabel, nextHeaderStageMode } from "../header-model";
+import { paneAttentionForThread, panesForThread, spawnThreadPane, stageMode } from "../pty-store";
 import { checkoutGitBranch, gitDiffData, gitRepoData, gitStatusData, refreshGitForActive } from "../review-store";
 import {
   activeAttention,
@@ -77,7 +78,7 @@ export function CenterHeader() {
     return { files: forgeDiff.files.length, added: forgeDiff.added, removed: forgeDiff.removed };
   };
 
-  const hasDirtyChanges = () => diffTotals().files > 0 || (gitStatusData()?.totalChanged ?? 0) > 0;
+  const hasDirtyChanges = () => hasUncommittedWorktreeChanges(gitStatusData());
 
   const branchLabel = () => {
     if (meta()?.isolation === "scratch") return "scratch";
@@ -116,7 +117,7 @@ export function CenterHeader() {
   const toggleTerminalStage = () => {
     const tid = activeSessionId();
     if (isPtyThread(tid)) return;
-    const nextMode: StageMode = stageMode() === "chat" ? (isRegular() ? "split" : "terminal") : "chat";
+    const nextMode = nextHeaderStageMode(stageMode(), isRegular());
     stageMode.set(nextMode);
     if (nextMode !== "chat" && panesForThread(tid).length === 0) {
       const cwd = activeSnapshot()?.workspace || meta()?.worktreePath || meta()?.workspace;
@@ -353,7 +354,7 @@ export function CenterHeader() {
             accessibilityLabel={isRegular() ? "展开侧边栏" : "打开侧边栏"}
             tooltip={isRegular() ? "展开侧边栏 (⌘B)" : "打开侧边栏"}
           >
-            <Icon name="panel-left" size="sm" tone="muted" />
+            <Icon name="panel-left" size="md" tone="muted" />
           </Button>
         </If>
 
@@ -377,12 +378,12 @@ export function CenterHeader() {
               <If
                 when={isBotSessionActive()}
                 else={(
-                  <View class="shrink-0 flex-row items-center gap-1.5">
+                  <View class="min-w-0 max-w-[180px] shrink flex-row items-center gap-1.5">
                     <If
                       when={activeProject() !== undefined}
                       else={(
                         <Text
-                          class="max-w-[180px] shrink-0 text-[13px] font-medium leading-5 text-muted-foreground"
+                          class="min-w-0 max-w-[180px] shrink text-[13px] font-medium leading-5 text-muted-foreground"
                           style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                         >
                           {workspaceLabel()}
@@ -393,7 +394,7 @@ export function CenterHeader() {
                         onPress={() => openProjectDialog(activeProject()!.id)}
                         accessibilityLabel={`编辑项目 ${activeProject()!.name}`}
                         tooltip="项目设置与目录"
-                        class={`min-h-7 max-w-[180px] shrink-0 flex-row items-center gap-1 rounded-(--radius) px-1.5 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                        class={`min-h-7 min-w-0 max-w-[180px] shrink flex-row items-center gap-1 rounded-(--radius) px-1.5 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                       >
                         <Text
                           class="min-w-0 truncate text-[13px] font-medium leading-5 text-muted-foreground hover:text-foreground"
@@ -422,7 +423,7 @@ export function CenterHeader() {
             </If>
             <If when={!isBotSessionActive() || !isRegular() || (activeSnapshot()?.title !== undefined && activeSnapshot()!.title !== "Bot")}>
               <Text
-                class="min-w-0 flex-1 text-[13.5px] font-semibold leading-5 text-foreground"
+                class={isRegular() ? "min-w-[120px] flex-1 text-[13.5px] font-semibold leading-5 text-foreground" : "min-w-0 flex-1 text-[13.5px] font-semibold leading-5 text-foreground"}
                 style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
               >
                 {activeSnapshot()?.title ?? "未命名线程"}
@@ -432,7 +433,7 @@ export function CenterHeader() {
         </If>
       </View>
 
-      <View class={`shrink-0 flex-row items-center ${isRegular() ? "gap-1" : "gap-0"}`}>
+      <View class={`max-w-[212px] shrink-0 flex-row items-center ${isRegular() ? "gap-1" : "gap-0"}`}>
         <If
           when={hasBranchMenu()}
           else={(
@@ -472,7 +473,7 @@ export function CenterHeader() {
               : "代码变更 (⌘⇧R)"
           }
         >
-          <Icon name="diff" size="sm" tone={hasDirtyChanges() ? "default" : "muted"} />
+          <Icon name="diff" size="md" tone={hasDirtyChanges() ? "default" : "muted"} />
           <If when={hasDirtyChanges()}>
             <View class="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />
           </If>
@@ -487,14 +488,14 @@ export function CenterHeader() {
           accessibilityLabel={
             isPtyThread(activeSessionId())
               ? "终端视图（当前为独立终端线程）"
-              : isRegular()
-                ? (stageMode() === "chat" ? "打开分屏终端" : "收起分屏终端")
-                : (stageMode() === "chat" ? "切换到终端视图" : "返回对话视图")
+              : headerStageActionLabel(stageMode(), isRegular())
           }
           tooltip={
             isPtyThread(activeSessionId())
               ? "当前为独立终端线程"
-              : isRegular() ? "切换分屏终端 (⌘`)" : "切换终端视图"
+              : isRegular()
+                ? `${headerStageActionLabel(stageMode(), true)} (⌘1/⌘2/⌘3)`
+                : headerStageActionLabel(stageMode(), false)
           }
         >
           <Icon

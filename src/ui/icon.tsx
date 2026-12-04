@@ -1,4 +1,4 @@
-import { colorScheme, Image, split, token, View } from "nsh";
+import { colorScheme, effect, Image, platform, split, token, View } from "nsh";
 import type { ImageAsset } from "nsh";
 import alertIcon from "../assets/icons/alert.svg";
 import arrowDownIcon from "../assets/icons/arrow-down.svg";
@@ -42,6 +42,12 @@ import sparklesIcon from "../assets/icons/sparkles.svg";
 import stopIcon from "../assets/icons/stop.svg";
 import terminalIcon from "../assets/icons/terminal.svg";
 import trashIcon from "../assets/icons/trash.svg";
+import {
+  createInlineIconHostId,
+  INLINE_ICON_NAMES,
+  type InlineIconName,
+  mountInlineIcon,
+} from "./inline-icon";
 
 const ICONS = {
   alert: alertIcon,
@@ -132,10 +138,30 @@ export interface IconProps {
   class?: string;
 }
 
+function isInlineIcon(name: IconName): name is InlineIconName {
+  return (INLINE_ICON_NAMES as readonly string[]).includes(name);
+}
+
 /** Reicon icon inside a compact transparent frame. */
 export function Icon(props: IconProps) {
   const [own] = split(props, ["name", "tone", "size", "class"]);
   const metrics = () => ICON_METRICS[own.size ?? "sm"];
+  if (platform.os === "web" && isInlineIcon(own.name)) {
+    const name = own.name;
+    const hostId = createInlineIconHostId(name);
+    effect(() => {
+      const color = toneColor(own.tone ?? "default");
+      const timer = setTimeout(() => mountInlineIcon(hostId, name, color), 0);
+      return () => clearTimeout(timer);
+    });
+    return (
+      <View
+        testID={hostId}
+        onLayout={() => mountInlineIcon(hostId, name, toneColor(own.tone ?? "default"))}
+        class={`size-6 shrink-0 items-center justify-center ${own.class ?? ""}`}
+      />
+    );
+  }
   return (
     <View class={`shrink-0 items-center justify-center ${metrics().frameClass} ${own.class ?? ""}`}>
       <Image
