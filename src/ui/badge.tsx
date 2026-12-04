@@ -22,10 +22,10 @@ const surfaceToneClasses: Record<BadgeTone, string> = {
 
 const textToneClasses: Record<BadgeTone, string> = {
   neutral: "text-muted-foreground",
-  primary: "text-primary",
+  primary: "text-accent-text",
   danger: "text-danger-foreground",
   success: "text-foreground",
-  warning: "text-primary",
+  warning: "text-accent-text",
   outline: "text-foreground",
 };
 

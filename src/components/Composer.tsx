@@ -139,7 +139,7 @@ function PermissionSwitcher() {
                   tone={current() === "unrestricted" ? "accent" : "default"}
                 />
               </If>
-              <Text class={`text-[11.5px] font-semibold leading-4 ${current() === "unrestricted" ? "text-primary" : "text-foreground"}`}>
+              <Text class={`text-[11.5px] font-semibold leading-4 ${current() === "unrestricted" ? "text-accent-text" : "text-foreground"}`}>
                 {activeOption().label}
               </Text>
               <Icon name="chevron-down" size="xs" tone={current() === "unrestricted" ? "accent" : "muted"} />
@@ -181,7 +181,7 @@ function RunModeSwitcher() {
           }`}
         >
           <Icon name={mode() === "build" ? "code" : "compass"} size="xs" tone={mode() === "plan" ? "accent" : "default"} />
-          <Text class={`text-[12px] font-semibold leading-4 ${mode() === "plan" ? "text-primary" : "text-foreground"}`}>
+          <Text class={`text-[12px] font-semibold leading-4 ${mode() === "plan" ? "text-accent-text" : "text-foreground"}`}>
             {mode() === "build" ? "构建" : "规划"}
           </Text>
         </BaseButton>
@@ -637,7 +637,7 @@ function SlashCommandTray(props: {
                 props.activeIndex() === index() ? "bg-surface-hover" : "bg-transparent"
               }`}
             >
-              <Text class="font-mono text-[12px] font-semibold leading-4 text-primary">{item().cmd}</Text>
+              <Text class="font-mono text-[12px] font-semibold leading-4 text-accent-text">{item().cmd}</Text>
               <Text class="min-w-0 flex-1 text-right text-[11.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                 {item().label}
               </Text>

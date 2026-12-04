@@ -19,6 +19,7 @@ import {
 import { focusRingClass, intentRevealClass, motionClasses, textClasses } from "../../theme";
 import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
+import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
 
 const MOBILE_QUICK_KEYS: readonly { label: string; seq: string; title: string }[] = [
   { label: "Esc", seq: "\x1b", title: "Escape" },
@@ -52,9 +53,12 @@ export function TerminalPane(props: {
   const mobileDraft = signal("");
   const showInputBar = signal(false);
   const copiedTail = signal(false);
+  const paneWidth = signal(0);
+  const actionsMenuOpen = signal(false);
   const pane = (): PtyPaneSummary | undefined => ptyPanes().find((p) => p.id === props.paneId);
   const isRegular = () => horizontalSizeClass() === "regular";
   const isZoomed = () => zoomedPaneId() === props.paneId;
+  const compactActions = () => paneWidth() < 520;
   const inputBarVisible = () => !isRegular() || showInputBar();
 
   const fitScreenNow = () => {
@@ -214,8 +218,53 @@ export function TerminalPane(props: {
     });
   };
 
+  const overflowMenuItems = (): readonly CascadeMenuItem[] => [
+    {
+      id: "copy-tail",
+      label: copiedTail() ? "已复制最近输出" : "复制最近输出",
+      icon: copiedTail() ? "check" : "copy",
+      onSelect: () => void copyScreenTail(),
+    },
+    {
+      id: "clear-screen",
+      label: "清屏",
+      icon: "trash",
+      onSelect: () => termRef?.reset(),
+    },
+    {
+      id: "font-decrease",
+      label: `缩小字号 (${terminalFontSize()}px → ${Math.max(9, terminalFontSize() - 1)}px)`,
+      onSelect: () => adjustTerminalFontSize(-1),
+    },
+    {
+      id: "font-increase",
+      label: `放大字号 (${terminalFontSize()}px → ${Math.min(24, terminalFontSize() + 1)}px)`,
+      onSelect: () => adjustTerminalFontSize(1),
+    },
+    {
+      id: "toggle-input-bar",
+      label: showInputBar() ? "隐藏中文输入辅助框" : "显示中文输入辅助框",
+      selected: showInputBar(),
+      onSelect: () => showInputBar.update((v) => !v),
+    },
+    {
+      id: "split-horizontal",
+      label: "向右分屏",
+      icon: "layers",
+      onSelect: () => splitHere("horizontal"),
+    },
+    {
+      id: "toggle-zoom",
+      label: isZoomed() ? "还原窗格" : "放大窗格",
+      onSelect: () => togglePaneZoom(props.paneId),
+    },
+  ];
+
   return (
-    <View class="group min-h-0 flex-1 overflow-hidden bg-terminal-bg text-terminal-fg">
+    <View
+      class="group min-h-0 flex-1 overflow-hidden bg-terminal-bg text-terminal-fg"
+      onLayout={(event) => paneWidth.set(event.bounds.size.width)}
+    >
       <If when={props.compactHeader !== true}>
         <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-2.5 py-1" style={{ minHeight: 28 }}>
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
@@ -236,76 +285,126 @@ export function TerminalPane(props: {
 
           <View class="relative shrink-0 flex-row items-center justify-end gap-0.5">
             <If when={isRegular()}>
-              <View class={`pointer-events-none absolute right-full top-0 bottom-0 mr-0.5 flex-row items-center gap-0.5 rounded-(--radius) bg-surface-soft pl-2 group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`}>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  label={copiedTail() ? "已复制" : "复制"}
-                  onPress={() => void copyScreenTail()}
-                  tooltip="复制最近终端输出"
-                />
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  label="清屏"
-                  onPress={() => termRef?.reset()}
-                  tooltip="清空终端显示缓冲"
-                />
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  label="A-"
-                  onPress={() => adjustTerminalFontSize(-1)}
-                  accessibilityLabel="缩小终端字号"
-                  tooltip={`当前字号 ${terminalFontSize()}px`}
-                />
-                <Text class="px-0.5 font-mono text-[11px] leading-4 text-muted-foreground">
-                  {terminalFontSize()}
-                </Text>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  label="A+"
-                  onPress={() => adjustTerminalFontSize(1)}
-                  accessibilityLabel="放大终端字号"
-                  tooltip={`当前字号 ${terminalFontSize()}px`}
-                />
-                <Button
-                  variant={showInputBar() ? "secondary" : "ghost"}
-                  size="xs"
-                  label="输入框"
-                  onPress={() => showInputBar.update((v) => !v)}
-                  tooltip="展开或收起中文输入法辅助框"
-                />
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  label="分屏"
-                  onPress={() => splitHere("horizontal")}
-                  accessibilityLabel="向右分屏"
-                  tooltip="向右分屏 (⌘D)"
-                />
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  label={isZoomed() ? "还原" : "放大"}
-                  onPress={() => togglePaneZoom(props.paneId)}
-                  accessibilityLabel="放大或还原窗格"
-                  tooltip="放大窗格 (⌘⇧Z)"
-                />
-              </View>
+              <If
+                when={compactActions()}
+                else={(
+                  <View class={`pointer-events-none absolute right-full top-0 bottom-0 mr-0.5 flex-row items-center gap-0.5 rounded-(--radius) bg-surface-soft pl-2 group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`}>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      label={copiedTail() ? "已复制" : "复制"}
+                      onPress={() => void copyScreenTail()}
+                      tooltip="复制最近终端输出"
+                    />
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      label="清屏"
+                      onPress={() => termRef?.reset()}
+                      tooltip="清空终端显示缓冲"
+                    />
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      label="A-"
+                      onPress={() => adjustTerminalFontSize(-1)}
+                      accessibilityLabel="缩小终端字号"
+                      tooltip={`当前字号 ${terminalFontSize()}px`}
+                    />
+                    <Text class="px-0.5 font-mono text-[11px] leading-4 text-muted-foreground">
+                      {terminalFontSize()}
+                    </Text>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      label="A+"
+                      onPress={() => adjustTerminalFontSize(1)}
+                      accessibilityLabel="放大终端字号"
+                      tooltip={`当前字号 ${terminalFontSize()}px`}
+                    />
+                    <Button
+                      variant={showInputBar() ? "secondary" : "ghost"}
+                      size="xs"
+                      label="输入框"
+                      onPress={() => showInputBar.update((v) => !v)}
+                      tooltip="展开或收起中文输入法辅助框"
+                    />
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      label="分屏"
+                      onPress={() => splitHere("horizontal")}
+                      accessibilityLabel="向右分屏"
+                      tooltip="向右分屏 (⌘D)"
+                    />
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      label={isZoomed() ? "还原" : "放大"}
+                      onPress={() => togglePaneZoom(props.paneId)}
+                      accessibilityLabel="放大或还原窗格"
+                      tooltip="放大窗格 (⌘⇧Z)"
+                    />
+                  </View>
+                )}
+              >
+                <View
+                  class={`absolute right-full top-0 bottom-0 mr-0.5 flex-row items-center gap-0.5 rounded-(--radius) bg-surface-soft pl-1.5 ${
+                    actionsMenuOpen()
+                      ? "pointer-events-auto opacity-100"
+                      : `pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`
+                  }`}
+                >
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-7 min-h-7"
+                    onPress={() => void copyScreenTail()}
+                    accessibilityLabel={copiedTail() ? "已复制" : "复制"}
+                    tooltip="复制最近终端输出"
+                  >
+                    <Icon name={copiedTail() ? "check" : "copy"} size="xs" tone={copiedTail() ? "accent" : "muted"} />
+                  </Button>
+                  <CascadeMenu
+                    items={overflowMenuItems()}
+                    placement="bottom"
+                    align="end"
+                    onOpenChange={(open) => actionsMenuOpen.set(open)}
+                    accessibilityLabel="更多终端操作"
+                    triggerClass={`size-7 min-h-7 items-center justify-center rounded-(--radius) border border-transparent bg-transparent hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
+                    trigger={<Icon name="more" size="xs" tone="muted" />}
+                  />
+                </View>
+              </If>
             </If>
 
             <If when={pane()?.exited === true}>
-              <Button
-                variant="secondary"
-                size="xs"
-                icon="refresh"
-                label="重启"
-                disabled={ptyBusy()}
-                onPress={() => void restartPaneById(props.paneId)}
-                accessibilityLabel="重启已退出终端"
-              />
+              <If
+                when={compactActions()}
+                else={(
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    icon="refresh"
+                    label="重启"
+                    disabled={ptyBusy()}
+                    onPress={() => void restartPaneById(props.paneId)}
+                    accessibilityLabel="重启已退出终端"
+                  />
+                )}
+              >
+                <Button
+                  variant="secondary"
+                  size="icon"
+                  class="size-7 min-h-7"
+                  disabled={ptyBusy()}
+                  onPress={() => void restartPaneById(props.paneId)}
+                  accessibilityLabel="重启已退出终端"
+                  tooltip="重启终端"
+                >
+                  <Icon name="refresh" size="xs" tone="default" />
+                </Button>
+              </If>
             </If>
             <If when={pane()?.state === "done" || pane()?.state === "blocked"}>
               <Button

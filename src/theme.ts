@@ -76,7 +76,7 @@ export const markdownClasses: TextViewClasses = {
   list: "gap-1.5",
   listItem: "gap-2",
   listMarker: "font-medium text-muted-foreground",
-  link: "text-primary underline",
+  link: "text-accent-text underline",
   table: "overflow-hidden rounded-(--radius-lg) border border-border",
   tableHead: "bg-surface-soft",
   tableRow: "border-border",

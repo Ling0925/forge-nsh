@@ -482,7 +482,7 @@ export function CommandPalette() {
           renderItem={(entry) => (
             <View class="w-full flex-row items-center justify-between gap-2">
               <Text
-                class={`min-w-0 flex-1 text-[12px] leading-4 ${entry.checked ? "font-semibold text-primary" : "text-foreground"}`}
+                class={`min-w-0 flex-1 text-[12px] leading-4 ${entry.checked ? "font-semibold text-accent-text" : "text-foreground"}`}
                 style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
               >
                 {entry.label}

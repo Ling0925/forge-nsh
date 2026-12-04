@@ -384,14 +384,19 @@ export interface CascadeMenuProps {
   triggerClass?: string;
   placement?: "top" | "bottom";
   align?: "start" | "center" | "end";
+  onOpenChange?: (open: boolean) => void;
 }
 
 /** Desktop cascading menu with open/close delays and safe-triangle pointer protection. */
 export function CascadeMenu(props: CascadeMenuProps) {
   const open = signal(false);
   let triggerRef: ViewRef | undefined;
+  const setOpen = (next: boolean) => {
+    open.set(next);
+    props.onOpenChange?.(next);
+  };
   const closeAll = () => {
-    open.set(false);
+    setOpen(false);
     queueMicrotask(() => triggerRef?.focus());
   };
   return (
@@ -399,7 +404,7 @@ export function CascadeMenu(props: CascadeMenuProps) {
       <BaseButton
         ref={(ref) => { triggerRef = ref; }}
         selected={open()}
-        onPress={() => open.update((value) => !value)}
+        onPress={() => setOpen(!open())}
         accessibilityLabel={props.accessibilityLabel}
         class={props.triggerClass ?? `size-7 items-center justify-center rounded-(--radius) border border-border bg-transparent hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
       >

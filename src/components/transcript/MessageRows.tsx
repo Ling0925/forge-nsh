@@ -106,7 +106,7 @@ function useSmoothedStreamText(getText: () => string, getLive: () => boolean) {
 
 function StreamingCaret() {
   return (
-    <Text class="text-[12px] font-bold leading-[18px] text-primary animate-pulse motion-reduce:animate-none">
+    <Text class="text-[12px] font-bold leading-[18px] text-accent-text animate-pulse motion-reduce:animate-none">
       ▍
     </Text>
   );

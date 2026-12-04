@@ -73,7 +73,7 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
             <Text
               class={`${isXs() ? "text-[12px]" : "text-[13px]"} leading-4 ${
                 active()
-                  ? (useAccent() ? "font-semibold text-primary" : "font-semibold text-foreground")
+                  ? (useAccent() ? "font-semibold text-accent-text" : "font-semibold text-foreground")
                   : "font-medium text-muted-foreground"
               }`}
             >

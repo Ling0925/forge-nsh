@@ -55,10 +55,30 @@ describe("nsh.json monochrome palette & WCAG AA contrast", () => {
     }
   });
 
-  it("satisfies WCAG AA >= 4.5:1 contrast across primary, dim-foreground, muted-foreground, and terminal tokens", async () => {
+  it("satisfies WCAG AA >= 4.5:1 contrast across button fills, accent text, and all painted interactive surfaces", async () => {
     const raw = await readFile(join(REPO_ROOT, "nsh.json"), "utf8");
     const config = JSON.parse(raw);
     const { light, dark } = config.theme.cssVars;
+
+    // Preserve white-on-blue button fills
+    assert.equal(dark.primary, "#2563eb");
+    assert.equal(dark["primary-hover"], "#1d4ed8");
+    assert.equal(dark["primary-foreground"], "#ffffff");
+    assert.equal(light.primary, "#2563eb");
+    assert.equal(light["primary-hover"], "#1d4ed8");
+    assert.equal(light["primary-foreground"], "#ffffff");
+
+    const paintedSurfaces = [
+      "background",
+      "sidebar",
+      "card",
+      "surface-soft",
+      "surface-raised",
+      "sidebar-accent",
+      "surface-hover",
+      "surface-inset",
+      "popover",
+    ];
 
     const checks = [
       ["dark.primary-foreground on dark.primary", dark["primary-foreground"], dark.primary],
@@ -67,29 +87,25 @@ describe("nsh.json monochrome palette & WCAG AA contrast", () => {
       ["light.primary-foreground on light.primary-hover", light["primary-foreground"], light["primary-hover"]],
       ["dark.destructive-foreground on dark.destructive", dark["destructive-foreground"], dark.destructive],
       ["light.destructive-foreground on light.destructive", light["destructive-foreground"], light.destructive],
-      ["dark.foreground on dark.background", dark.foreground, dark.background],
-      ["dark.foreground on dark.sidebar", dark.foreground, dark.sidebar],
-      ["dark.foreground on dark.card", dark.foreground, dark.card],
-      ["dark.foreground on dark.surface-raised", dark.foreground, dark["surface-raised"]],
-      ["dark.muted-foreground on dark.background", dark["muted-foreground"], dark.background],
-      ["dark.muted-foreground on dark.surface-raised", dark["muted-foreground"], dark["surface-raised"]],
-      ["dark.dim-foreground on dark.background", dark["dim-foreground"], dark.background],
-      ["dark.dim-foreground on dark.sidebar", dark["dim-foreground"], dark.sidebar],
-      ["dark.dim-foreground on dark.card", dark["dim-foreground"], dark.card],
-      ["light.foreground on light.background", light.foreground, light.background],
-      ["light.foreground on light.sidebar", light.foreground, light.sidebar],
-      ["light.foreground on light.card", light.foreground, light.card],
-      ["light.foreground on light.surface-raised", light.foreground, light["surface-raised"]],
-      ["light.muted-foreground on light.background", light["muted-foreground"], light.background],
-      ["light.muted-foreground on light.surface-raised", light["muted-foreground"], light["surface-raised"]],
-      ["light.dim-foreground on light.background", light["dim-foreground"], light.background],
-      ["light.dim-foreground on light.sidebar", light["dim-foreground"], light.sidebar],
-      ["light.dim-foreground on light.card", light["dim-foreground"], light.card],
       ["light.terminal-fg on light.terminal-bg", light["terminal-fg"], light["terminal-bg"]],
       ["light.terminal-muted on light.terminal-bg", light["terminal-muted"], light["terminal-bg"]],
       ["dark.terminal-fg on dark.terminal-bg", dark["terminal-fg"], dark["terminal-bg"]],
       ["dark.terminal-muted on dark.terminal-bg", dark["terminal-muted"], dark["terminal-bg"]],
+      ["dark.accent-text on dark.primary-soft", dark["accent-text"], dark["primary-soft"]],
+      ["light.accent-text on light.primary-soft", light["accent-text"], light["primary-soft"]],
     ];
+
+    for (const [mode, palette] of [["dark", dark], ["light", light]]) {
+      for (const fgToken of ["foreground", "muted-foreground", "dim-foreground", "accent-text"]) {
+        for (const bgToken of paintedSurfaces) {
+          checks.push([
+            `${mode}.${fgToken} on ${mode}.${bgToken}`,
+            palette[fgToken],
+            palette[bgToken],
+          ]);
+        }
+      }
+    }
 
     for (const [label, fg, bg] of checks) {
       const ratio = contrastRatio(fg, bg);
@@ -98,6 +114,23 @@ describe("nsh.json monochrome palette & WCAG AA contrast", () => {
         `${label} (${fg} on ${bg}) contrast ${ratio.toFixed(2)}:1 is below WCAG AA 4.5:1`,
       );
     }
+  });
+
+  it("wires accent-text to Markdown links & Composer slash commands and keeps TerminalPane narrow-split controls reachable", async () => {
+    const themeSrc = await readFile(join(REPO_ROOT, "src/theme.ts"), "utf8");
+    assert.match(themeSrc, /link:\s*["']text-accent-text\b/);
+
+    const messageRowsSrc = await readFile(join(REPO_ROOT, "src/components/transcript/MessageRows.tsx"), "utf8");
+    assert.match(messageRowsSrc, /classes=\{markdownClasses\}/);
+
+    const composerSrc = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+    assert.match(composerSrc, /SlashCommandTray[\s\S]*text-accent-text[^>]*>\{item\(\)\.cmd\}/);
+
+    const paneSrc = await readFile(join(REPO_ROOT, "src/components/terminal/TerminalPane.tsx"), "utf8");
+    assert.match(paneSrc, /onLayout=\{/);
+    assert.match(paneSrc, /compactActions/);
+    assert.match(paneSrc, /overflowMenuItems/);
+    assert.match(paneSrc, /CascadeMenu/);
   });
 });
 
