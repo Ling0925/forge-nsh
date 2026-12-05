@@ -3,15 +3,22 @@ import type { ScrollEvent, ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ptyPresets } from "../pty-store";
 import {
+  applyReserveSpacerLayout,
+  armPendingReserveScroll,
   canConsumePendingReserveScroll,
   clearPendingPrependAnchor,
+  clearPendingReserveScroll,
   computePrependScrollPlan,
   createPrependAnchorRegistry,
+  createReserveScrollState,
   getPendingPrependAnchor,
-  type PendingReserveScroll,
+  isPendingReserveOwner,
   type PrependRowAnchorCandidate,
+  recordMeasuredReserveForToken,
   registerPendingPrependAnchor,
+  reserveTokenKey,
   shouldClearAnchorAfterLoad,
+  type TrailingReserveSpec,
 } from "../session-pagination";
 import {
   activePlan,
@@ -444,23 +451,22 @@ function isDurableEntry(entry: GroupedTranscriptEntry): boolean {
 export function Transcript() {
   let scrollRef: ScrollRef | undefined;
   let contentRef: ViewRef | undefined;
-  let reserveSpacerRef: ViewRef | undefined;
   let lastOffsetY = 0;
   let lastContentHeight = 0;
   let lastScrollContentHeight = 0;
   let lastViewportHeight = 0;
-  let lastMeasuredReserveHeight = 0;
   let lastRowsSessionId: string | undefined;
   let anchorRegistry = createPrependAnchorRegistry();
   const rowRefs = new Map<string, ViewRef>();
   const rowBounds = new Map<string, { y: number; height: number; messageOffset: number | undefined }>();
+  const reserveSpacerRefs = new Map<string, ViewRef>();
   let lastContentLayout: { height: number; messageOffset: number | undefined } = {
     height: 0,
     messageOffset: undefined,
   };
-  const trailingScrollReserve = signal(0);
-  let currentTrailingReserve = 0;
-  let pendingReserveScroll: PendingReserveScroll | undefined;
+  const trailingScrollReserve = signal<TrailingReserveSpec | undefined>(undefined);
+  let currentTrailingReserve: TrailingReserveSpec | undefined;
+  const reserveState = createReserveScrollState();
   let reserveRafOuter: number | undefined;
   let reserveRafInner: number | undefined;
   const cancelPendingReserveRafs = () => {
@@ -473,11 +479,23 @@ export function Transcript() {
       reserveRafInner = undefined;
     }
   };
-  const setTrailingScrollReserve = (nextReserve: number) => {
-    if (currentTrailingReserve !== nextReserve) {
-      currentTrailingReserve = nextReserve;
-      lastMeasuredReserveHeight = 0;
-      trailingScrollReserve.set(nextReserve);
+  const setTrailingScrollReserve = (nextReserve: TrailingReserveSpec | undefined) => {
+    const normalized = nextReserve && nextReserve.height > 0 ? nextReserve : undefined;
+    if (
+      currentTrailingReserve?.sessionId !== normalized?.sessionId ||
+      currentTrailingReserve?.requestId !== normalized?.requestId ||
+      currentTrailingReserve?.height !== normalized?.height
+    ) {
+      currentTrailingReserve = normalized;
+      if (!normalized) {
+        reserveSpacerRefs.clear();
+      } else {
+        const activeKey = reserveTokenKey(normalized.sessionId, normalized.requestId);
+        for (const key of reserveSpacerRefs.keys()) {
+          if (key !== activeKey) reserveSpacerRefs.delete(key);
+        }
+      }
+      trailingScrollReserve.set(normalized);
     }
   };
   const collectAnchorCandidates = (offsetY: number): readonly PrependRowAnchorCandidate[] => {
@@ -512,36 +530,35 @@ export function Transcript() {
   const scrollToBottom = (animated: boolean) => {
     pinnedToBottom.set(true);
     cancelPendingReserveRafs();
-    pendingReserveScroll = undefined;
-    if (currentTrailingReserve !== 0) {
-      setTrailingScrollReserve(0);
+    clearPendingReserveScroll(reserveState);
+    if (currentTrailingReserve !== undefined) {
+      setTrailingScrollReserve(undefined);
       requestAnimationFrame(() => scrollRef?.scrollToEnd({ animated }));
       return;
     }
     scrollRef?.scrollToEnd({ animated });
   };
-  const applyPendingReserveScroll = (measuredReserveHeight: number) => {
-    lastMeasuredReserveHeight = measuredReserveHeight;
-    const pending = pendingReserveScroll;
-    if (!pending) return;
-    if (activeSessionId() !== pending.sessionId) {
-      pendingReserveScroll = undefined;
-      return;
-    }
-    if (
-      !canConsumePendingReserveScroll(pending, {
-        activeSessionId: activeSessionId(),
-        sessionId: pending.sessionId,
-        requestId: pending.requestId,
-        measuredReserveHeight,
-      })
-    ) {
-      return;
-    }
-    const target = pending.targetY;
-    pendingReserveScroll = undefined;
-    scrollRef?.scrollTo({ y: target, animated: false });
-    lastOffsetY = target;
+  const applyPendingReserveScroll = (observation: {
+    readonly sessionId: string;
+    readonly requestId: number;
+    readonly measuredReserveHeight: number;
+  }) => {
+    const verticalPadding = isRegular() ? 48 : 32;
+    const reachableMaxScrollY =
+      lastContentHeight > 0 && lastViewportHeight > 0
+        ? Math.max(0, lastContentHeight + verticalPadding + observation.measuredReserveHeight - lastViewportHeight)
+        : undefined;
+    applyReserveSpacerLayout(reserveState, {
+      activeSessionId: activeSessionId(),
+      sessionId: observation.sessionId,
+      requestId: observation.requestId,
+      measuredReserveHeight: observation.measuredReserveHeight,
+      ...(reachableMaxScrollY !== undefined ? { reachableMaxScrollY } : {}),
+      onScrollTo: (target) => {
+        scrollRef?.scrollTo({ y: target, animated: false });
+        lastOffsetY = target;
+      },
+    });
   };
   const applyPrependScrollAnchor = (
     nextContentHeight: number,
@@ -597,40 +614,62 @@ export function Transcript() {
     if (plan.trailingReserve > 0) {
       const capturedSessionId = sid;
       const capturedRequestId = anchor.requestId;
+      const tokenKey = reserveTokenKey(capturedSessionId, capturedRequestId);
       cancelPendingReserveRafs();
-      pendingReserveScroll = {
+      lastContentHeight = nextContentHeight;
+      armPendingReserveScroll(reserveState, {
         sessionId: capturedSessionId,
         requestId: capturedRequestId,
         targetY,
         minReserve: plan.trailingReserve,
-      };
-      setTrailingScrollReserve(plan.trailingReserve);
-      lastContentHeight = nextContentHeight;
+      });
+      setTrailingScrollReserve({
+        sessionId: capturedSessionId,
+        requestId: capturedRequestId,
+        height: plan.trailingReserve,
+      });
       reserveRafOuter = requestAnimationFrame(() => {
         reserveRafOuter = undefined;
         reserveRafInner = requestAnimationFrame(() => {
           reserveRafInner = undefined;
           void (async () => {
-            const currentPending = pendingReserveScroll;
+            const currentPending = reserveState.pending;
             if (
-              !currentPending ||
-              activeSessionId() !== capturedSessionId ||
-              currentPending.sessionId !== capturedSessionId ||
-              currentPending.requestId !== capturedRequestId
+              !isPendingReserveOwner(
+                currentPending,
+                activeSessionId(),
+                capturedSessionId,
+                capturedRequestId,
+              )
             ) {
               return;
             }
-            let measuredReserve = lastMeasuredReserveHeight;
-            if (measuredReserve + 1 < currentPending.minReserve && reserveSpacerRef) {
-              const measured = await reserveSpacerRef.measure();
+            let measuredReserve = reserveState.measuredByToken.get(tokenKey) ?? 0;
+            if (measuredReserve + 1 < currentPending!.minReserve) {
+              const spacerRef = reserveSpacerRefs.get(tokenKey);
+              const measured = spacerRef ? await spacerRef.measure() : null;
+              if (
+                !isPendingReserveOwner(
+                  reserveState.pending,
+                  activeSessionId(),
+                  capturedSessionId,
+                  capturedRequestId,
+                )
+              ) {
+                return;
+              }
               if (measured) {
                 measuredReserve = measured.bounds.size.height;
-                lastMeasuredReserveHeight = measuredReserve;
+                recordMeasuredReserveForToken(reserveState, {
+                  activeSessionId: activeSessionId(),
+                  sessionId: capturedSessionId,
+                  requestId: capturedRequestId,
+                  measuredReserveHeight: measuredReserve,
+                });
               }
             }
-            const latestPending = pendingReserveScroll;
             if (
-              !canConsumePendingReserveScroll(latestPending, {
+              !canConsumePendingReserveScroll(reserveState.pending, {
                 activeSessionId: activeSessionId(),
                 sessionId: capturedSessionId,
                 requestId: capturedRequestId,
@@ -639,18 +678,19 @@ export function Transcript() {
             ) {
               return;
             }
-            const target = latestPending!.targetY;
-            pendingReserveScroll = undefined;
-            scrollRef?.scrollTo({ y: target, animated: false });
-            lastOffsetY = target;
+            applyPendingReserveScroll({
+              sessionId: capturedSessionId,
+              requestId: capturedRequestId,
+              measuredReserveHeight: measuredReserve,
+            });
           })();
         });
       });
       return;
     }
     cancelPendingReserveRafs();
-    setTrailingScrollReserve(0);
-    pendingReserveScroll = undefined;
+    setTrailingScrollReserve(undefined);
+    clearPendingReserveScroll(reserveState);
     scrollRef?.scrollTo({ y: targetY, animated: false });
     lastOffsetY = targetY;
     lastContentHeight = nextContentHeight;
@@ -666,8 +706,8 @@ export function Transcript() {
     }
     anchorRegistry = clearPendingPrependAnchor(anchorRegistry, sid);
     cancelPendingReserveRafs();
-    pendingReserveScroll = undefined;
-    setTrailingScrollReserve(0);
+    clearPendingReserveScroll(reserveState);
+    setTrailingScrollReserve(undefined);
     pinnedToBottom.set(true);
     lastOffsetY = 0;
     const frame = requestAnimationFrame(() => scrollRef?.scrollToEnd({ animated: false }));
@@ -729,7 +769,7 @@ export function Transcript() {
     activeRun().activity;
     activeRun().currentTool;
     activeRun().currentToolTarget;
-    if (!pinnedToBottom() || pendingReserveScroll !== undefined) return;
+    if (!pinnedToBottom() || reserveState.pending !== undefined) return;
     const frame = requestAnimationFrame(() => scrollRef?.scrollToEnd({ animated: false }));
     return () => cancelAnimationFrame(frame);
   });
@@ -754,7 +794,7 @@ export function Transcript() {
           if (event.size.height > 0) {
             lastViewportHeight = event.size.height;
           }
-          if (pendingReserveScroll !== undefined) {
+          if (reserveState.pending !== undefined) {
             lastOffsetY = y;
             return;
           }
@@ -884,13 +924,32 @@ export function Transcript() {
             </View>
           </If>
         </If>
-        <View
-          ref={(ref) => { reserveSpacerRef = ref; }}
-          style={{ height: hasTranscriptContent() ? trailingScrollReserve() : 0, flexShrink: 0 }}
-          onLayout={(event) => {
-            applyPendingReserveScroll(event.bounds.size.height);
+        <Each
+          of={hasTranscriptContent() && trailingScrollReserve() ? [trailingScrollReserve()!] : []}
+          key={(reserve) => reserveTokenKey(reserve.sessionId, reserve.requestId)}
+        >
+          {(reserve) => {
+            const initial = reserve();
+            const spacerSessionId = initial.sessionId;
+            const spacerRequestId = initial.requestId;
+            const spacerKey = reserveTokenKey(spacerSessionId, spacerRequestId);
+            return (
+              <View
+                ref={(ref) => {
+                  reserveSpacerRefs.set(spacerKey, ref);
+                }}
+                style={{ height: reserve().height, flexShrink: 0 }}
+                onLayout={(event) => {
+                  applyPendingReserveScroll({
+                    sessionId: spacerSessionId,
+                    requestId: spacerRequestId,
+                    measuredReserveHeight: event.bounds.size.height,
+                  });
+                }}
+              />
+            );
           }}
-        />
+        </Each>
       </Scroll>
       <If when={!pinnedToBottom() && hasTranscriptContent()}>
         <View class="pointer-events-none absolute inset-x-0 bottom-3 items-center">

@@ -1,6 +1,6 @@
 import { batch, signal } from "nsh";
 import { errorText } from "./format";
-import { isGitRefreshFresh, resolveGitRefreshSettlement } from "./header-model";
+import { isGitRefreshFresh, resolveGitCommitScope, resolveGitRefreshSettlement } from "./header-model";
 import {
   gatewayListFiles,
   gatewayReadFile,
@@ -64,6 +64,7 @@ export const selectedStagePaths = signal<readonly string[]>([]);
 export const gitStatusData = signal<GitStatusInfo | undefined>();
 export const gitRepoData = signal<GitRepoInfo | undefined>();
 export const gitDiffData = signal<GitDiffResult | undefined>();
+export const gitDiffError = signal<string | undefined>();
 export const gitCommitsData = signal<readonly GitCommitEntry[]>([]);
 export const selectedCommitHash = signal<string | undefined>();
 export const selectedCommitPatch = signal<string>("");
@@ -121,6 +122,7 @@ export async function refreshGitForActive(options?: { forceNetwork?: boolean }):
       gitStatusData.set(undefined);
       gitRepoData.set(undefined);
       gitDiffData.set(undefined);
+      gitDiffError.set(undefined);
       gitLoading.set(false);
     });
     return;
@@ -180,11 +182,13 @@ export async function refreshGitForActive(options?: { forceNetwork?: boolean }):
       scripts: scriptsRes,
       currentStatus: gitStatusData(),
       currentSelectedPaths: selectedStagePaths(),
+      mode,
     });
     batch(() => {
       if (resolved.gitStatus !== undefined) gitStatusData.set(resolved.gitStatus);
       if (resolved.gitRepo !== undefined) gitRepoData.set(resolved.gitRepo);
       gitDiffData.set(resolved.gitDiff);
+      gitDiffError.set(resolved.gitDiffError);
       gitCommitsData.set(resolved.gitCommits);
       if (resolved.prStatus !== undefined) prStatusData.set(resolved.prStatus);
       if (resolved.stashEntries !== undefined) stashEntries.set(resolved.stashEntries);
@@ -402,16 +406,25 @@ export async function saveEditedWorkspaceFile(filePath: string, content: string)
 export async function commitActiveGit(message: string): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || !message.trim() || gitActionBusy()) return false;
+  const scope = resolveGitCommitScope({
+    selectedStagePaths: selectedStagePaths(),
+    gitDiffAvailable: gitDiffData() !== undefined,
+    gitDiffError: gitDiffError(),
+  });
+  if (!scope.ok) {
+    gitActionError.set(scope.reason);
+    showToast(scope.reason, { tone: "danger" });
+    return false;
+  }
   gitActionBusy.set(true);
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
-    const chosen = selectedStagePaths();
     const result = await gitCommit({
       path,
       message: message.trim(),
-      stageAll: chosen.length === 0,
-      ...(chosen.length > 0 ? { paths: chosen } : {}),
+      stageAll: scope.stageAll,
+      ...(scope.paths ? { paths: scope.paths } : {}),
     });
     selectedStagePaths.set([]);
     gitActionMessage.set(`Committed ${result.commitHash}`);
@@ -662,6 +675,7 @@ export function resetFilesForSession(): void {
     gitStatusData.set(undefined);
     gitRepoData.set(undefined);
     gitDiffData.set(undefined);
+    gitDiffError.set(undefined);
     gitCommitsData.set([]);
     selectedCommitHash.set(undefined);
     selectedCommitPatch.set("");

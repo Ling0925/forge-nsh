@@ -8,7 +8,9 @@ import {
   diagnosticsData,
   gitActionBusy,
   gitDiffData,
+  gitDiffError,
   gitRepoData,
+  gitStatusData,
   loadWorkspaceDirectory,
   projectContextData,
   refreshContextAndDiagnostics,
@@ -385,7 +387,7 @@ export function Inspector(props: { compact?: boolean }) {
 
   const tabCountLabel = (id: ReviewTab): string => {
     if (id === "changes") {
-      const gitCount = gitDiffData()?.files.length;
+      const gitCount = gitDiffData()?.files.length ?? (gitDiffError() !== undefined ? gitStatusData()?.totalChanged : undefined);
       const n = gitCount !== undefined ? gitCount : activeDiff().files.length;
       return n > 0 ? `变更 ${n}` : "变更";
     }

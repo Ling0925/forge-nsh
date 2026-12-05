@@ -126,6 +126,8 @@ import {
   buildTranscriptItems,
   extractToolActivity,
   type ReasoningTranscriptItem,
+  reconcileRunFinishedState,
+  reconcileStartRunAck,
   resolveFailureRetryInput,
   type RunAttemptInputState,
   type TranscriptItem,
@@ -1937,19 +1939,17 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
           const handle = await client.rpc<RunHandle>("startRun", {
             input: { sessionId: snapshot.id, prompt, permission: perm, ...(model ? { model } : {}) },
           });
-          const prevAttempt = runFor(snapshot.id).lastAttempt;
-          updateRun(snapshot.id, {
+          const nextRun = reconcileStartRunAck(runFor(snapshot.id), {
             runId: handle.runId,
-            status: "running",
-            activity: "Run accepted",
-            lastAttempt: prevAttempt?.runId === handle.runId
-              ? prevAttempt
-              : {
-                  runId: handle.runId,
-                  input: prevAttempt?.input ?? attemptInput,
-                  journaled: prevAttempt?.journaled ?? false,
-                  baselineMessages,
-                },
+            attemptInput,
+            baselineMessages,
+            acceptedActivity: "Run accepted",
+          });
+          updateRun(snapshot.id, {
+            runId: nextRun.runId,
+            status: nextRun.status,
+            activity: nextRun.activity,
+            lastAttempt: nextRun.lastAttempt,
           });
         } catch (error) {
           const message = errorText(error);
@@ -2650,19 +2650,17 @@ export async function sendPrompt(): Promise<void> {
         ...(images.length > 0 ? { images } : {}),
       },
     });
-    const prevAttempt = runFor(sessionId).lastAttempt;
-    updateRun(sessionId, {
+    const nextRun = reconcileStartRunAck(runFor(sessionId), {
       runId: handle.runId,
-      status: "running",
-      activity: "Run accepted",
-      lastAttempt: prevAttempt?.runId === handle.runId
-        ? prevAttempt
-        : {
-            runId: handle.runId,
-            input: prevAttempt?.input ?? attemptInput,
-            journaled: prevAttempt?.journaled ?? false,
-            baselineMessages,
-          },
+      attemptInput,
+      baselineMessages,
+      acceptedActivity: "Run accepted",
+    });
+    updateRun(sessionId, {
+      runId: nextRun.runId,
+      status: nextRun.status,
+      activity: nextRun.activity,
+      lastAttempt: nextRun.lastAttempt,
     });
   } catch (error) {
     if (activeSessionId() === sessionId && composerText().trim().length === 0) {
@@ -2794,19 +2792,17 @@ export async function sendDirectPrompt(
         ...(images.length > 0 ? { images } : {}),
       },
     });
-    const prevAttempt = runFor(sessionId).lastAttempt;
-    updateRun(sessionId, {
+    const nextRun = reconcileStartRunAck(runFor(sessionId), {
       runId: handle.runId,
-      status: "running",
-      activity: "已受理请求",
-      lastAttempt: prevAttempt?.runId === handle.runId
-        ? prevAttempt
-        : {
-            runId: handle.runId,
-            input: prevAttempt?.input ?? attemptInput,
-            journaled: prevAttempt?.journaled ?? false,
-            baselineMessages,
-          },
+      attemptInput,
+      baselineMessages,
+      acceptedActivity: "已受理请求",
+    });
+    updateRun(sessionId, {
+      runId: nextRun.runId,
+      status: nextRun.status,
+      activity: nextRun.activity,
+      lastAttempt: nextRun.lastAttempt,
     });
     return true;
   } catch (error) {
@@ -3529,26 +3525,24 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   if (event.type === "run_finished" && event.status && event.status !== "superseded") {
     flushStreamBuffers();
     const current = runFor(sessionId);
-    const prevAttempt = current.lastAttempt;
-    const nextAttempt: RunAttemptInputState | undefined =
-      event.status === "completed"
-        ? undefined
-        : prevAttempt && (prevAttempt.runId === undefined || prevAttempt.runId === host.runId)
-          ? { ...prevAttempt, runId: host.runId }
-          : { runId: host.runId, journaled: false };
+    const nextRun = reconcileRunFinishedState(current, {
+      runId: host.runId,
+      status: event.status,
+    });
     const hasStreamed = Boolean(peekStreamText(sessionId).trim() || peekStreamReasoning(sessionId).trim());
     if (!hasStreamed) setStreamBuffersImmediate(sessionId, "", "");
     updateRun(sessionId, {
-      status: event.status,
+      runId: nextRun.runId,
+      status: nextRun.status,
       ...(hasStreamed
         ? { streamingSettling: true }
         : { streamingText: "", streamingReasoning: "", streamingSettling: false }),
-      lastAttempt: nextAttempt,
+      lastAttempt: nextRun.lastAttempt,
       pendingApproval: undefined,
       currentTool: undefined,
       currentToolTarget: undefined,
       toolPreviewStats: undefined,
-      activity: undefined,
+      activity: nextRun.activity,
       usageLabel: usageLabel(event),
       lastEventAt: event.timestamp,
     });

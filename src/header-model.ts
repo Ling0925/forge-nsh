@@ -35,6 +35,12 @@ export function isGitRefreshFresh(guard: GitRefreshGuard): boolean {
   );
 }
 
+export function formatSettledReason(reason: unknown): string {
+  if (reason instanceof Error && reason.message.trim()) return reason.message.trim();
+  if (typeof reason === "string" && reason.trim()) return reason.trim();
+  return "Git Diff 对比失败";
+}
+
 export type SettledOutcome<T> =
   | { status: "fulfilled"; value: T }
   | { status: "rejected"; reason?: unknown };
@@ -42,7 +48,8 @@ export type SettledOutcome<T> =
 export interface GitRefreshSettlement<TStatus, TRepo, TDiff, TCommit, TPr, TScript> {
   gitStatus?: TStatus;
   gitRepo?: TRepo;
-  gitDiff: TDiff;
+  gitDiff: TDiff | undefined;
+  gitDiffError?: string;
   gitCommits: readonly TCommit[];
   prStatus?: TPr;
   stashEntries?: readonly string[];
@@ -67,29 +74,60 @@ export function resolveGitRefreshSettlement<
   scripts: SettledOutcome<readonly TScript[]>;
   currentStatus: TStatus | undefined;
   currentSelectedPaths: readonly string[];
+  mode?: "working" | "branch";
 }): GitRefreshSettlement<TStatus, TRepo, TDiff, TCommit, TPr, TScript> {
   const nextStatus = input.status.status === "fulfilled" ? input.status.value : undefined;
-  const isGitRepo = nextStatus?.isGitRepo ?? input.currentStatus?.isGitRepo ?? false;
-  let nextDiff: TDiff;
+  let nextDiff: TDiff | undefined;
+  let nextDiffError: string | undefined;
   let nextSelectedPaths: readonly string[];
   if (input.diff.status === "fulfilled") {
     nextDiff = input.diff.value;
-    const validPaths = new Set(input.diff.value.files.map((file) => file.path));
-    nextSelectedPaths = input.currentSelectedPaths.filter((path) => validPaths.has(path));
+    nextDiffError = undefined;
+    if (input.mode === undefined || input.mode === "working") {
+      const validPaths = new Set(input.diff.value.files.map((file) => file.path));
+      nextSelectedPaths = input.currentSelectedPaths.filter((path) => validPaths.has(path));
+    } else {
+      nextSelectedPaths = [...input.currentSelectedPaths];
+    }
   } else {
-    nextDiff = { isGitRepo, files: [], totalAdded: 0, totalRemoved: 0 } as unknown as TDiff;
-    nextSelectedPaths = [];
+    nextDiff = undefined;
+    nextDiffError = formatSettledReason(input.diff.reason);
+    nextSelectedPaths = [...input.currentSelectedPaths];
   }
   return {
     ...(nextStatus !== undefined ? { gitStatus: nextStatus } : {}),
     ...(input.repo.status === "fulfilled" ? { gitRepo: input.repo.value } : {}),
     gitDiff: nextDiff,
+    ...(nextDiffError !== undefined ? { gitDiffError: nextDiffError } : {}),
     gitCommits: input.log.status === "fulfilled" ? input.log.value.commits : [],
     ...(input.pr.status === "fulfilled" ? { prStatus: input.pr.value } : {}),
     ...(input.stash.status === "fulfilled" ? { stashEntries: input.stash.value.entries ?? [] } : {}),
     ...(input.scripts.status === "fulfilled" ? { projectScripts: input.scripts.value } : {}),
     selectedStagePaths: nextSelectedPaths,
   };
+}
+
+export type GitCommitScopeResolution =
+  | { ok: true; stageAll: boolean; paths?: readonly string[] }
+  | { ok: false; reason: string };
+
+export function resolveGitCommitScope(input: {
+  selectedStagePaths: readonly string[];
+  gitDiffAvailable: boolean;
+  gitDiffError?: string;
+}): GitCommitScopeResolution {
+  if (!input.gitDiffAvailable || input.gitDiffError !== undefined) {
+    return {
+      ok: false,
+      reason: input.gitDiffError
+        ? `无法提交：Diff 对比失败（${input.gitDiffError}），请先刷新或切回工作区`
+        : "无法提交：工作区 Diff 尚未就绪，请稍候或刷新后重试",
+    };
+  }
+  if (input.selectedStagePaths.length > 0) {
+    return { ok: true, stageAll: false, paths: [...input.selectedStagePaths] };
+  }
+  return { ok: true, stageAll: true };
 }
 
 export function resolveAdoptedStageMode(input: {

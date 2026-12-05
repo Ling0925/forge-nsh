@@ -18,6 +18,7 @@ import {
   gitActionMessage,
   gitCommitsData,
   gitDiffData,
+  gitDiffError,
   gitLoading,
   gitStatusData,
   lastCreatedPrUrl,
@@ -103,6 +104,13 @@ export function ChangesTab() {
   const isScratch = () => activeThreadMeta()?.isolation === "scratch";
   const isGit = () => !isScratch() && gitStatusData()?.isGitRepo === true;
   const hasBaseRef = () => Boolean(activeThreadMeta()?.baseRevision || activeSnapshot()?.agentWorktree?.baseRevision);
+  const diffUnavailable = () => isGit() && (gitDiffError() !== undefined || gitDiffData() === undefined);
+  const showingGitComparison = () => isGit() && (changesSourceMode() === "working" || changesSourceMode() === "branch");
+  const diffCompareError = () => (showingGitComparison() ? gitDiffError() : undefined);
+  const dirtyWithoutDiff = () =>
+    showingGitComparison() && fileList().length === 0 && (gitStatusData()?.totalChanged ?? 0) > 0;
+  const isCleanEmpty = () =>
+    fileList().length === 0 && checkpoints().length === 0 && !diffCompareError() && !dirtyWithoutDiff();
 
   const fileList = () => {
     if (isGit() && changesSourceMode() !== "checkpoints") {
@@ -471,16 +479,28 @@ export function ChangesTab() {
         when={activePatch().trim().length > 0}
         else={(
           <EmptyState
-            icon={fileList().length === 0 && checkpoints().length === 0 ? "check" : "git-branch"}
-            iconTone={fileList().length === 0 && checkpoints().length === 0 ? "success" : "muted"}
-            title={fileList().length === 0 && checkpoints().length === 0
-              ? "Clean working tree"
-              : checkpointBusy() || gitLoading()
-                ? "Loading diff…"
-                : "Select a file or checkpoint"}
-            description={fileList().length === 0 && checkpoints().length === 0
-              ? "No uncommitted changes on this branch"
-              : undefined}
+            icon={diffCompareError() ? "alert" : isCleanEmpty() ? "check" : "git-branch"}
+            iconTone={diffCompareError() ? "warning" : isCleanEmpty() ? "success" : "muted"}
+            title={
+              diffCompareError()
+                ? "无法加载对比 Diff"
+                : dirtyWithoutDiff()
+                  ? (gitLoading() ? "正在加载对比…" : "当前对比无差异")
+                  : isCleanEmpty()
+                    ? "工作区干净"
+                    : checkpointBusy() || gitLoading()
+                      ? "正在加载 Diff…"
+                      : "请选择文件或检查点"
+            }
+            description={
+              diffCompareError()
+                ? diffCompareError()
+                : dirtyWithoutDiff() && !gitLoading()
+                  ? "工作区仍有未提交变更，可切回「工作区」查看"
+                  : isCleanEmpty()
+                    ? "当前分支没有未提交变更"
+                    : undefined
+            }
           />
         )}
       >
@@ -679,7 +699,7 @@ export function ChangesTab() {
               variant="ghost"
               size="icon"
               class="size-7 min-h-7 shrink-0"
-              disabled={(gitStatusData()?.totalChanged ?? 0) === 0}
+              disabled={(gitStatusData()?.totalChanged ?? 0) === 0 || diffUnavailable()}
               onPress={() => commitMsg.set(suggestCommitMessage())}
               accessibilityLabel="生成建议提交信息"
               tooltip="自动生成提交信息"
@@ -690,7 +710,7 @@ export function ChangesTab() {
               variant="primary"
               size="xs"
               label={selectedStagePaths().length > 0 ? `提交 (${selectedStagePaths().length})` : "提交"}
-              disabled={!commitMsg().trim() || gitActionBusy() || (gitStatusData()?.totalChanged ?? 0) === 0}
+              disabled={!commitMsg().trim() || gitActionBusy() || (gitStatusData()?.totalChanged ?? 0) === 0 || diffUnavailable()}
               busy={gitActionBusy()}
               onPress={() => void submitCommit()}
             />
@@ -705,7 +725,7 @@ export function ChangesTab() {
               </Text>
             </View>
             <View class="flex-row items-center gap-1.5">
-              <If when={commitMsg().trim().length > 0 && (gitStatusData()?.totalChanged ?? 0) > 0}>
+              <If when={commitMsg().trim().length > 0 && (gitStatusData()?.totalChanged ?? 0) > 0 && !diffUnavailable()}>
                 <Button
                   variant="secondary"
                   size="xs"

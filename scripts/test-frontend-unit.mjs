@@ -1247,11 +1247,64 @@ describe("CenterHeader worktree status and three-mode stage control", () => {
       scripts: { status: "fulfilled", value: [] },
       currentStatus: { isGitRepo: true, totalChanged: 0, branch: "main" },
       currentSelectedPaths: ["README.md"],
+      mode: "branch",
     });
     assert.deepEqual(settled.gitStatus, liveDirtyStatus);
     assert.equal(mod.hasUncommittedWorktreeChanges(settled.gitStatus), true);
-    assert.deepEqual(settled.gitDiff, { isGitRepo: true, files: [], totalAdded: 0, totalRemoved: 0 });
-    assert.deepEqual(settled.selectedStagePaths, []);
+    assert.equal(settled.gitDiff, undefined);
+    assert.equal(settled.gitDiffError, "bad revision baseRef");
+    assert.deepEqual(settled.selectedStagePaths, ["README.md"]);
+
+    // Switching to branch mode with a successful diff also preserves working-tree stage selection
+    const settledBranchOk = mod.resolveGitRefreshSettlement({
+      status: { status: "fulfilled", value: liveDirtyStatus },
+      repo: { status: "fulfilled", value: { isGitRepo: true, branches: ["main"] } },
+      diff: { status: "fulfilled", value: { isGitRepo: true, files: [], totalAdded: 0, totalRemoved: 0 } },
+      log: { status: "fulfilled", value: { isGitRepo: true, commits: [] } },
+      pr: { status: "fulfilled", value: { hasPr: false } },
+      stash: { status: "fulfilled", value: { ok: true, entries: [] } },
+      scripts: { status: "fulfilled", value: [] },
+      currentStatus: liveDirtyStatus,
+      currentSelectedPaths: ["README.md"],
+      mode: "branch",
+    });
+    assert.deepEqual(settledBranchOk.gitDiff, { isGitRepo: true, files: [], totalAdded: 0, totalRemoved: 0 });
+    assert.equal(settledBranchOk.gitDiffError, undefined);
+    assert.deepEqual(settledBranchOk.selectedStagePaths, ["README.md"]);
+
+    // Commit scope blocks committing while diff/stage state is unavailable and preserves explicit subset scope
+    assert.deepEqual(
+      mod.resolveGitCommitScope({
+        selectedStagePaths: ["README.md"],
+        gitDiffAvailable: false,
+        gitDiffError: "bad revision baseRef",
+      }),
+      {
+        ok: false,
+        reason: "无法提交：Diff 对比失败（bad revision baseRef），请先刷新或切回工作区",
+      },
+    );
+    assert.deepEqual(
+      mod.resolveGitCommitScope({
+        selectedStagePaths: ["README.md"],
+        gitDiffAvailable: true,
+      }),
+      {
+        ok: true,
+        stageAll: false,
+        paths: ["README.md"],
+      },
+    );
+    assert.deepEqual(
+      mod.resolveGitCommitScope({
+        selectedStagePaths: [],
+        gitDiffAvailable: true,
+      }),
+      {
+        ok: true,
+        stageAll: true,
+      },
+    );
 
     const cleanAfterCleanup = { isGitRepo: true, totalChanged: 0, branch: "main" };
     const settledClean = mod.resolveGitRefreshSettlement({
@@ -1264,11 +1317,14 @@ describe("CenterHeader worktree status and three-mode stage control", () => {
       scripts: { status: "fulfilled", value: [] },
       currentStatus: liveDirtyStatus,
       currentSelectedPaths: ["a.ts"],
+      mode: "working",
     });
     assert.deepEqual(settledClean.gitStatus, cleanAfterCleanup);
     assert.equal(mod.hasUncommittedWorktreeChanges(settledClean.gitStatus), false);
     assert.equal(settledClean.gitRepo, undefined);
     assert.deepEqual(settledClean.gitCommits, []);
+    assert.equal(settledClean.gitDiff, undefined);
+    assert.deepEqual(settledClean.selectedStagePaths, ["a.ts"]);
   });
 
   it("preserves newer explicit stageMode selections when an earlier PTY spawn completes", async () => {
@@ -2230,8 +2286,9 @@ describe("session-pagination: concurrency guard, refresh cursor, metadata merge,
     assert.equal(runIdDivider.durationMs, 60_000);
   });
 
-  it("VAL-STAGE-002: legacy unindexed starts with steering user rows never retry steering input and hide ambiguous retry", async () => {
+  it("VAL-STAGE-002: legacy unindexed starts with steering user rows preserve proven original in full history and hide ambiguous retry on projected tail", async () => {
     const mod = await import("../src/transcript.ts");
+    const coreShared = await import("../vendor/forge-core/dist/shared/index.js");
     const t0 = "2026-12-04T11:00:00.000Z";
     const t1 = "2026-12-04T11:01:00.000Z";
     const t2 = "2026-12-04T11:02:00.000Z";
@@ -2259,17 +2316,29 @@ describe("session-pagination: concurrency guard, refresh cursor, metadata merge,
       ],
     };
 
+    // Complete history (messageOffset === 0): reliably identifies "Original request" and never replays steering
     const items = mod.buildTranscriptItems(legacySteering);
     const replies = items.filter((item) => item.kind === "assistant");
     assert.equal(replies.length, 2);
-    assert.equal(replies[0].retryInput, undefined);
-    assert.equal(replies[1].retryInput, undefined);
-    assert.equal(mod.findLatestReplayableTurnInput(legacySteering), undefined);
+    assert.deepEqual(replies[0].retryInput, { prompt: "Original request", images: [] });
+    assert.deepEqual(replies[1].retryInput, { prompt: "Original request", images: [] });
+    assert.deepEqual(mod.findLatestReplayableTurnInput(legacySteering), { prompt: "Original request", images: [] });
     const legacyDividers = items.filter((item) => item.kind === "turn_divider");
     assert.equal(legacyDividers.length, 1);
     assert.equal(legacyDividers[0].durationMs, 60_000);
 
-    // Multi-run misaligned legacy prefix followed by an explicit anchored turn
+    // Production Core default tail projection (messageOffset=2, firstTurn=2, 1 user row + 1 unindexed start):
+    // must NOT treat local 1:1 count equality as proof -> hides retry on steering tail!
+    const coreProjected = coreShared.paginateSession(legacySteering, {});
+    assert.equal(coreProjected.page.messageOffset, 2);
+    assert.equal(coreProjected.page.firstTurn, 2);
+    const projectedTailSnap = { ...coreProjected.snapshot, transcript: coreProjected.page };
+    const tailReplies = mod.buildTranscriptItems(projectedTailSnap).filter((item) => item.kind === "assistant");
+    assert.equal(tailReplies.length, 1);
+    assert.equal(tailReplies[0].retryInput, undefined);
+    assert.equal(mod.findLatestReplayableTurnInput(projectedTailSnap), undefined);
+
+    // Multi-run legacy prefix followed by an explicit anchored turn
     const mixedLegacyAndExplicit = {
       ...legacySteering,
       id: "sess-legacy-mixed",
@@ -2286,11 +2355,20 @@ describe("session-pagination: concurrency guard, refresh cursor, metadata merge,
       ],
     };
     const mixedReplies = mod.buildTranscriptItems(mixedLegacyAndExplicit).filter((item) => item.kind === "assistant");
-    assert.equal(mixedReplies[1].retryInput, undefined);
+    assert.deepEqual(mixedReplies[1].retryInput, { prompt: "Original request", images: [] });
     assert.deepEqual(mixedReplies[2].retryInput, { prompt: "Explicit follow-up", images: [] });
     assert.deepEqual(mod.findLatestReplayableTurnInput(mixedLegacyAndExplicit), { prompt: "Explicit follow-up", images: [] });
 
-    // Aligned legacy turns (2 user rows === 2 unindexed starts) still allow retry cleanly
+    // Partial tail slice from messageOffset=2 through explicit turn keeps explicit follow-up replayable while hiding truncated legacy steering retry
+    const mixedFrom2 = coreShared.paginateSession(mixedLegacyAndExplicit, { from: 2 });
+    const mixedFrom2Snap = { ...mixedFrom2.snapshot, transcript: mixedFrom2.page };
+    const mixedFrom2Replies = mod.buildTranscriptItems(mixedFrom2Snap).filter((item) => item.kind === "assistant");
+    assert.equal(mixedFrom2Replies.length, 2);
+    assert.equal(mixedFrom2Replies[0].retryInput, undefined);
+    assert.deepEqual(mixedFrom2Replies[1].retryInput, { prompt: "Explicit follow-up", images: [] });
+    assert.deepEqual(mod.findLatestReplayableTurnInput(mixedFrom2Snap), { prompt: "Explicit follow-up", images: [] });
+
+    // Aligned complete legacy turns (2 user rows === 2 unindexed starts, messageOffset === 0) still allow retry cleanly
     const alignedLegacy = {
       ...legacySteering,
       id: "sess-legacy-aligned",
@@ -2381,10 +2459,83 @@ describe("session-pagination: concurrency guard, refresh cursor, metadata merge,
       { prompt: "Newer historical prompt", images: [] },
     );
 
-    // Verify store.ts wires canRetryLastTurn & retryLastTurn through resolveFailureRetryInput and captures lastAttempt
+    // Case 5: Both transport orders (ack-before-terminal AND terminal-before-ack) preserve failed state & exact retry input
+    const attemptInput = { prompt: "Older prompt", images: [validPng] };
+    const initialRunState = {
+      runId: undefined,
+      status: "running",
+      activity: "正在启动执行",
+      error: undefined,
+      lastAttempt: {
+        input: attemptInput,
+        journaled: false,
+        baselineMessages: 4,
+      },
+    };
+
+    // Order A: startRun ack arrives first, then run_finished failure arrives
+    const afterAckFirst = mod.reconcileStartRunAck(initialRunState, {
+      runId: "run-order-a",
+      attemptInput,
+      baselineMessages: 4,
+      acceptedActivity: "已受理请求",
+    });
+    assert.equal(afterAckFirst.status, "running");
+    assert.equal(afterAckFirst.runId, "run-order-a");
+    assert.equal(afterAckFirst.lastAttempt?.runId, "run-order-a");
+    const afterTerminalSecond = mod.reconcileRunFinishedState(
+      { ...afterAckFirst, error: "No provider configured" },
+      { runId: "run-order-a", status: "failed" },
+    );
+    assert.equal(afterTerminalSecond.status, "failed");
+    assert.equal(afterTerminalSecond.activity, undefined);
+    assert.deepEqual(mod.resolveFailureRetryInput(snapshot, afterTerminalSecond.lastAttempt), attemptInput);
+
+    // Order B: pre-journal run_finished failure arrives BEFORE startRun RPC ack resolves
+    const afterTerminalFirst = mod.reconcileRunFinishedState(
+      { ...initialRunState, error: "No provider configured" },
+      { runId: "run-order-b", status: "failed" },
+    );
+    assert.equal(afterTerminalFirst.status, "failed");
+    assert.equal(afterTerminalFirst.runId, "run-order-b");
+    assert.equal(afterTerminalFirst.lastAttempt?.runId, "run-order-b");
+    const afterLateAck = mod.reconcileStartRunAck(afterTerminalFirst, {
+      runId: "run-order-b",
+      attemptInput,
+      baselineMessages: 4,
+      acceptedActivity: "已受理请求",
+    });
+    assert.equal(afterLateAck.status, "failed");
+    assert.equal(afterLateAck.activity, undefined);
+    assert.equal(afterLateAck.error, "No provider configured");
+    assert.equal(afterLateAck.runId, "run-order-b");
+    assert.deepEqual(afterLateAck.lastAttempt, {
+      runId: "run-order-b",
+      input: attemptInput,
+      journaled: false,
+      baselineMessages: 4,
+    });
+    assert.deepEqual(mod.resolveFailureRetryInput(snapshot, afterLateAck.lastAttempt), attemptInput);
+
+    // Completed run_finished before startRun ack also stays completed without recreating lastAttempt
+    const afterCompletedFirst = mod.reconcileRunFinishedState(initialRunState, {
+      runId: "run-order-c",
+      status: "completed",
+    });
+    const afterLateAckCompleted = mod.reconcileStartRunAck(afterCompletedFirst, {
+      runId: "run-order-c",
+      attemptInput,
+      baselineMessages: 4,
+      acceptedActivity: "已受理请求",
+    });
+    assert.equal(afterLateAckCompleted.status, "completed");
+    assert.equal(afterLateAckCompleted.lastAttempt, undefined);
+
+    // Verify store.ts wires canRetryLastTurn & retryLastTurn through resolveFailureRetryInput and reconcileStartRunAck
     const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
     assert.match(storeSrc, /resolveFailureRetryInput/);
-    assert.match(storeSrc, /lastAttempt/);
+    assert.match(storeSrc, /reconcileStartRunAck/);
+    assert.match(storeSrc, /reconcileRunFinishedState/);
   });
 
   it("VAL-PAGINATION-001: deferred reserve scroll restore verifies { sessionId, requestId } and spacer readiness before consuming", async () => {
@@ -2438,9 +2589,79 @@ describe("session-pagination: concurrency guard, refresh cursor, metadata merge,
       true,
     );
 
+    // Reachable extent check rejects premature consumption when natural max cannot reach targetY yet
+    assert.equal(
+      mod.canConsumePendingReserveScroll(
+        { sessionId: "B", requestId: 2, targetY: 1000, minReserve: 400 },
+        {
+          activeSessionId: "B",
+          sessionId: "B",
+          requestId: 2,
+          measuredReserveHeight: 400,
+          reachableMaxScrollY: 600,
+        },
+      ),
+      false,
+    );
+    assert.equal(
+      mod.canConsumePendingReserveScroll(
+        { sessionId: "B", requestId: 2, targetY: 1000, minReserve: 400 },
+        {
+          activeSessionId: "B",
+          sessionId: "B",
+          requestId: 2,
+          measuredReserveHeight: 400,
+          reachableMaxScrollY: 1000,
+        },
+      ),
+      true,
+    );
+
+    // Simulate spacer onLayout & async measure ownership interleaving across A (500px) and B (400px, naturalMax=600, target=1000)
+    const state = mod.createReserveScrollState();
+    const scrolled = [];
+    let currentSession = "A";
+    let currentNaturalMax = 700;
+    const applyLayout = (sessionId, requestId, height) =>
+      mod.applyReserveSpacerLayout(state, {
+        activeSessionId: currentSession,
+        sessionId,
+        requestId,
+        measuredReserveHeight: height,
+        reachableMaxScrollY: currentNaturalMax + height,
+        onScrollTo: (y) => scrolled.push({ sessionId: currentSession, y }),
+      });
+
+    mod.armPendingReserveScroll(state, { sessionId: "A", requestId: 1, targetY: 1200, minReserve: 500 });
+    currentSession = "B";
+    currentNaturalMax = 600;
+    mod.armPendingReserveScroll(state, { sessionId: "B", requestId: 2, targetY: 1000, minReserve: 400 });
+
+    // Obsolete A(500) layout callback arrives after B is armed -> must be ignored!
+    assert.equal(applyLayout("A", 1, 500), false);
+    assert.equal(scrolled.length, 0);
+    assert.equal(state.pending?.sessionId, "B");
+    assert.equal(state.measuredByToken.get("B:2"), undefined);
+
+    // Same-thread obsolete B(requestId=1, 500px) layout callback -> must be ignored!
+    assert.equal(applyLayout("B", 1, 500), false);
+    assert.equal(scrolled.length, 0);
+    assert.equal(state.pending?.requestId, 2);
+
+    // B's initial 0px layout -> must wait
+    assert.equal(applyLayout("B", 2, 0), false);
+    assert.equal(scrolled.length, 0);
+
+    // B's matching 400px layout -> consumes and scrolls to targetY=1000
+    assert.equal(applyLayout("B", 2, 400), true);
+    assert.deepEqual(scrolled, [{ sessionId: "B", y: 1000 }]);
+    assert.equal(state.pending, undefined);
+
     const transcriptSrc = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
     assert.match(transcriptSrc, /canConsumePendingReserveScroll/);
-    assert.match(transcriptSrc, /capturedRequestId/);
+    assert.match(transcriptSrc, /applyReserveSpacerLayout/);
+    assert.match(transcriptSrc, /spacerSessionId/);
+    assert.match(transcriptSrc, /spacerRequestId/);
   });
 
   it("VAL-PAGINATION-001: row-anchored prepend scroll compensation ignores +120px growth below the anchored row", async () => {

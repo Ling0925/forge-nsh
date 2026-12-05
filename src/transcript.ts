@@ -6,6 +6,7 @@ import type {
   ImageAttachment,
   MessageCitation,
   SessionSnapshot,
+  SessionStatus,
   ToolCall,
 } from "./protocol";
 import type { IconName } from "./ui/icon";
@@ -567,6 +568,84 @@ export interface RunAttemptInputState {
   readonly baselineMessages?: number;
 }
 
+export interface RunAttemptLifecycleState {
+  readonly runId?: string;
+  readonly status?: SessionStatus;
+  readonly activity?: string;
+  readonly error?: string;
+  readonly lastAttempt?: RunAttemptInputState;
+}
+
+function isTerminalRunStatus(status: SessionStatus | undefined): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled" || status === "interrupted";
+}
+
+export function reconcileRunFinishedState<T extends RunAttemptLifecycleState>(
+  current: T,
+  input: {
+    readonly runId: string;
+    readonly status: SessionStatus;
+  },
+): T {
+  const prevAttempt = current.lastAttempt;
+  const nextAttempt: RunAttemptInputState | undefined =
+    input.status === "completed"
+      ? undefined
+      : prevAttempt && (prevAttempt.runId === undefined || prevAttempt.runId === input.runId)
+        ? { ...prevAttempt, runId: input.runId }
+        : { runId: input.runId, journaled: false };
+  return {
+    ...current,
+    runId: current.runId ?? input.runId,
+    status: input.status,
+    activity: undefined,
+    lastAttempt: nextAttempt,
+  };
+}
+
+export function reconcileStartRunAck<T extends RunAttemptLifecycleState>(
+  current: T,
+  input: {
+    readonly runId: string;
+    readonly attemptInput: RetryTurnInput;
+    readonly baselineMessages: number;
+    readonly acceptedActivity: string;
+  },
+): T {
+  const matchesAckRun =
+    current.runId === input.runId || current.lastAttempt?.runId === input.runId;
+  if (matchesAckRun && isTerminalRunStatus(current.status)) {
+    return {
+      ...current,
+      runId: current.runId ?? input.runId,
+      activity: undefined,
+    };
+  }
+  const nextAttempt: RunAttemptInputState =
+    current.lastAttempt?.runId === input.runId
+      ? current.lastAttempt
+      : {
+          runId: input.runId,
+          input: current.lastAttempt?.input ?? input.attemptInput,
+          journaled: current.lastAttempt?.journaled ?? false,
+          baselineMessages: current.lastAttempt?.baselineMessages ?? input.baselineMessages,
+        };
+  if (matchesAckRun && current.status === "awaiting_approval") {
+    return {
+      ...current,
+      runId: current.runId ?? input.runId,
+      lastAttempt: nextAttempt,
+    };
+  }
+  return {
+    ...current,
+    runId: input.runId,
+    status: "running",
+    activity: matchesAckRun && current.activity ? current.activity : input.acceptedActivity,
+    lastAttempt: nextAttempt,
+  };
+}
+
 interface ActiveTurnState {
   startAbsIndex: number;
   startIso?: string;
@@ -651,6 +730,8 @@ function executionTurnBoundaries(
   runStarts: readonly RunStartMarker[],
 ): Map<number, TurnBoundaryMeta> {
   const messageOffset = snapshot.transcript?.messageOffset ?? 0;
+  const firstTurn = snapshot.transcript?.firstTurn ?? 1;
+  const isCompleteLegacyPrefix = messageOffset === 0 && firstTurn === 1;
   const boundaries = new Map<number, TurnBoundaryMeta>();
   const firstExplicitAnchor =
     (runStarts.find((start) => start.messageIndex !== undefined)?.messageIndex ?? messageOffset + snapshot.messages.length) -
@@ -679,21 +760,18 @@ function executionTurnBoundaries(
     for (let i = 0; i < runStarts.length; i += 1) {
       if (runStarts[i]?.messageIndex === undefined) {
         const localUserIdx = legacyUserIndices[legacyOrdinal];
-        if (localUserIdx !== undefined) attachTurnBoundary(localUserIdx, i, true);
+        if (localUserIdx !== undefined) {
+          attachTurnBoundary(localUserIdx, i, isCompleteLegacyPrefix);
+        }
         legacyOrdinal += 1;
       }
     }
-  } else if (
-    legacyStarts.length === 1 &&
-    legacyUserIndices.length > 1 &&
-    messageOffset === 0 &&
-    (snapshot.transcript?.firstTurn ?? 1) === 1
-  ) {
+  } else if (legacyStarts.length === 1 && legacyUserIndices.length > 1 && isCompleteLegacyPrefix) {
     const firstStartIndex = runStarts.findIndex((start) => start.messageIndex === undefined);
     const firstUserIndex = legacyUserIndices[0];
     if (firstStartIndex >= 0 && firstUserIndex !== undefined) {
-      // Preserve single-run duration across legacy steering rows without misattributing retry input.
-      attachTurnBoundary(firstUserIndex, firstStartIndex, false);
+      // Complete legacy single-run prefix: user[0] is the proven original run input; later rows are steering.
+      attachTurnBoundary(firstUserIndex, firstStartIndex, true);
     }
   } else if (legacyStarts.length === 0 && legacyUserIndices.length === 1) {
     const onlyUserIdx = legacyUserIndices[0];

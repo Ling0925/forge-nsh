@@ -119,6 +119,17 @@ export interface PendingReserveScroll {
   readonly minReserve: number;
 }
 
+export interface TrailingReserveSpec {
+  readonly sessionId: string;
+  readonly requestId: number;
+  readonly height: number;
+}
+
+export interface ReserveScrollState {
+  pending: PendingReserveScroll | undefined;
+  readonly measuredByToken: Map<string, number>;
+}
+
 export interface PrependAnchorRegistry {
   readonly nextRequestId: number;
   readonly anchors: ReadonlyMap<string, PendingPrependAnchor>;
@@ -427,21 +438,128 @@ export function computePrependScrollPlan(input: PrependScrollPlanInput): Prepend
   };
 }
 
+export function reserveTokenKey(sessionId: string, requestId: number): string {
+  return `${sessionId}:${requestId}`;
+}
+
+export function createReserveScrollState(): ReserveScrollState {
+  return {
+    pending: undefined,
+    measuredByToken: new Map(),
+  };
+}
+
+export function armPendingReserveScroll(
+  state: ReserveScrollState,
+  pending: PendingReserveScroll,
+): void {
+  state.pending = pending;
+  state.measuredByToken.clear();
+}
+
+export function clearPendingReserveScroll(state: ReserveScrollState): void {
+  state.pending = undefined;
+  state.measuredByToken.clear();
+}
+
+export function isPendingReserveOwner(
+  pending: PendingReserveScroll | undefined,
+  activeSessionId: string | undefined,
+  sessionId: string,
+  requestId: number,
+): boolean {
+  return (
+    pending !== undefined &&
+    activeSessionId === sessionId &&
+    pending.sessionId === sessionId &&
+    pending.requestId === requestId
+  );
+}
+
 export function canConsumePendingReserveScroll(
   pending: PendingReserveScroll | undefined,
   check: {
     readonly activeSessionId: string | undefined;
-    readonly sessionId?: string;
-    readonly requestId?: number;
+    readonly sessionId: string;
+    readonly requestId: number;
+    readonly measuredReserveHeight: number;
+    readonly reachableMaxScrollY?: number;
+  },
+): boolean {
+  if (!isPendingReserveOwner(pending, check.activeSessionId, check.sessionId, check.requestId)) {
+    return false;
+  }
+  if (!Number.isFinite(check.measuredReserveHeight)) return false;
+  if (check.measuredReserveHeight + 1 < pending!.minReserve) return false;
+  if (check.reachableMaxScrollY !== undefined) {
+    if (!Number.isFinite(check.reachableMaxScrollY) || check.reachableMaxScrollY + 1 < pending!.targetY) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function recordMeasuredReserveForToken(
+  state: ReserveScrollState,
+  observation: {
+    readonly activeSessionId: string | undefined;
+    readonly sessionId: string;
+    readonly requestId: number;
     readonly measuredReserveHeight: number;
   },
 ): boolean {
+  if (
+    !isPendingReserveOwner(
+      state.pending,
+      observation.activeSessionId,
+      observation.sessionId,
+      observation.requestId,
+    )
+  ) {
+    return false;
+  }
+  if (!Number.isFinite(observation.measuredReserveHeight)) return false;
+  state.measuredByToken.set(
+    reserveTokenKey(observation.sessionId, observation.requestId),
+    observation.measuredReserveHeight,
+  );
+  return true;
+}
+
+export function applyReserveSpacerLayout(
+  state: ReserveScrollState,
+  observation: {
+    readonly activeSessionId: string | undefined;
+    readonly sessionId: string;
+    readonly requestId: number;
+    readonly measuredReserveHeight: number;
+    readonly reachableMaxScrollY?: number;
+    readonly onScrollTo: (targetY: number) => void;
+  },
+): boolean {
+  const pending = state.pending;
   if (!pending) return false;
-  if (check.activeSessionId !== pending.sessionId) return false;
-  if (check.sessionId !== undefined && check.sessionId !== pending.sessionId) return false;
-  if (check.requestId !== undefined && check.requestId !== pending.requestId) return false;
-  if (!Number.isFinite(check.measuredReserveHeight)) return false;
-  return check.measuredReserveHeight + 1 >= pending.minReserve;
+  if (observation.activeSessionId !== pending.sessionId) {
+    clearPendingReserveScroll(state);
+    return false;
+  }
+  if (
+    !recordMeasuredReserveForToken(state, {
+      activeSessionId: observation.activeSessionId,
+      sessionId: observation.sessionId,
+      requestId: observation.requestId,
+      measuredReserveHeight: observation.measuredReserveHeight,
+    })
+  ) {
+    return false;
+  }
+  if (!canConsumePendingReserveScroll(pending, observation)) {
+    return false;
+  }
+  const target = pending.targetY;
+  clearPendingReserveScroll(state);
+  observation.onScrollTo(target);
+  return true;
 }
 
 export function createPrependAnchorRegistry(): PrependAnchorRegistry {
