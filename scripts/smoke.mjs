@@ -90,6 +90,13 @@ try {
   await wasmResponse.arrayBuffer();
   results.push(`wasm ok (${wasm}, ${wasmType})`);
 
+  const faviconResponse = await fetch(`${url}/favicon.ico`, { cache: "no-store" });
+  if (faviconResponse.status !== 200 && faviconResponse.status !== 204) {
+    throw new Error(`favicon HTTP ${faviconResponse.status}`);
+  }
+  await faviconResponse.arrayBuffer();
+  results.push(`favicon ok (HTTP ${faviconResponse.status})`);
+
   const connect = await fetch(`${url}/api/connect`, {
     method: "POST",
     headers: {

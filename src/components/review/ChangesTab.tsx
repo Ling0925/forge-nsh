@@ -1,5 +1,5 @@
-import { Clipboard, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, DiffView, type DiffViewRef, Input } from "nsh/base";
+import { Clipboard, colorScheme, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, token, View } from "nsh";
+import { Button as BaseButton, DiffView, type DiffViewClasses, type DiffViewRef, type DiffViewStyles, Input } from "nsh/base";
 import {
   ARIA_LABELS,
   ariaInspectCommit,
@@ -83,9 +83,37 @@ function outboxSummary(item: ReturnType<typeof pendingOutbox>[number]): string {
   return oneLine(String(item.body.text ?? ""), 80);
 }
 
+const MONOCHROME_DIFF_CLASSES: DiffViewClasses = {
+  lineAdded: "bg-surface-hover",
+  wordAdded: "bg-surface-pressed",
+  indicatorAdded: "bg-muted-foreground text-foreground",
+  lineNumberAdded: "text-foreground",
+  lineDeleted: "bg-danger-soft",
+  wordDeleted: "bg-danger-hover",
+  indicatorDeleted: "bg-danger text-danger-foreground",
+  lineNumberDeleted: "text-danger-foreground",
+  separator: "bg-surface-soft text-muted-foreground",
+};
+
+function monochromeDiffStyles(): DiffViewStyles {
+  const isDark = colorScheme() === "dark";
+  return {
+    lineAdded: { backgroundColor: isDark ? "rgba(236, 236, 239, 0.06)" : "rgba(24, 24, 27, 0.05)" },
+    wordAdded: { backgroundColor: isDark ? "rgba(236, 236, 239, 0.14)" : "rgba(24, 24, 27, 0.12)" },
+    indicatorAdded: { backgroundColor: isDark ? "rgba(236, 236, 239, 0.55)" : "rgba(24, 24, 27, 0.55)" },
+    lineNumberAdded: { color: token("foreground") },
+    lineDeleted: { backgroundColor: token("danger-soft") },
+    wordDeleted: { backgroundColor: isDark ? "rgba(220, 38, 38, 0.28)" : "rgba(200, 30, 30, 0.16)" },
+    indicatorDeleted: { backgroundColor: token("danger") },
+    lineNumberDeleted: { color: token("danger-foreground") },
+    separator: { backgroundColor: token("surface-soft"), color: token("muted-foreground") },
+  };
+}
+
 export function ChangesTab() {
   let diffRef: DiffViewRef | undefined;
   const commitMsg = signal("");
+  const diffSoftWrap = signal(true);
   const prFormOpen = signal(false);
   const prTitle = signal("");
   const prBody = signal("");
@@ -302,17 +330,36 @@ export function ChangesTab() {
             <BaseButton
               onPress={() => diffLayoutMode.set(diffLayoutMode() === "unified" ? "split" : "unified")}
               accessibilityLabel="切换统一或分栏 Diff"
-              class={`rounded-(--radius) border border-border-subtle bg-background px-2.5 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              class={`items-center justify-center rounded-(--radius) border border-border-subtle bg-background px-2.5 py-1 ${
+                isRegular() ? "min-h-8" : "min-h-9"
+              } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
             >
               <Text class="text-[12px] font-medium leading-4 text-muted-foreground">
                 {diffLayoutMode() === "unified" ? "单栏" : "分栏"}
               </Text>
             </BaseButton>
           </If>
+          <BaseButton
+            selected={diffSoftWrap()}
+            onPress={() => diffSoftWrap.update((v) => !v)}
+            accessibilityLabel="切换代码差异自动换行"
+            tooltip={diffSoftWrap() ? "已开启自动换行，点击切换为横向滚动" : "已关闭自动换行，点击开启自动换行"}
+            class={`items-center justify-center rounded-(--radius) border px-2.5 py-1 ${
+              isRegular() ? "min-h-8" : "min-h-9"
+            } ${
+              diffSoftWrap()
+                ? "border-border bg-surface-raised text-foreground"
+                : "border-border-subtle bg-background text-muted-foreground hover:bg-surface-hover"
+            } ${motionClasses.color} ${focusRingClass}`}
+          >
+            <Text class={`text-[12px] font-medium leading-4 ${diffSoftWrap() ? "text-foreground" : "text-muted-foreground"}`}>
+              {diffSoftWrap() ? "折行" : "滚动"}
+            </Text>
+          </BaseButton>
           <Button
             variant="ghost"
             size="icon"
-            class="size-7 min-h-7 shrink-0"
+            class="shrink-0"
             busy={gitLoading() || checkpointsLoading()}
             onPress={() => {
               void refreshGitForActive({ forceNetwork: true });
@@ -375,13 +422,17 @@ export function ChangesTab() {
                       selected={staged()}
                       onPress={() => toggleStagePath(file().path)}
                       accessibilityLabel={ariaToggleStagePath(file().path)}
-                      class={`size-5 shrink-0 items-center justify-center rounded-(--radius-sm) ${motionClasses.color} ${focusRingClass} ${
-                        staged() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
-                      }`}
+                      class={`${isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"} shrink-0 items-center justify-center rounded-(--radius-sm) ${focusRingClass}`}
                     >
-                      <If when={staged()}>
-                        <Icon name="check" size="xs" tone="accent" />
-                      </If>
+                      <View
+                        class={`size-5 items-center justify-center rounded-(--radius-sm) ${motionClasses.color} ${
+                          staged() ? "bg-primary-soft" : "bg-surface-soft"
+                        }`}
+                      >
+                        <If when={staged()}>
+                          <Icon name="check" size="xs" tone="accent" />
+                        </If>
+                      </View>
                     </BaseButton>
                   </If>
                   <BaseButton
@@ -391,7 +442,9 @@ export function ChangesTab() {
                       selectedDiffPath.set(file().path);
                     }}
                     accessibilityLabel={ariaInspectDiff(file().path)}
-                    class={`min-w-0 flex-1 flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${motionClasses.color} ${focusRingClass} ${
+                    class={`min-w-0 flex-1 flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
+                      isRegular() ? "min-h-8" : "min-h-9"
+                    } ${motionClasses.color} ${focusRingClass} ${
                       selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                     }`}
                   >
@@ -423,7 +476,9 @@ export function ChangesTab() {
                   selected={selected()}
                   onPress={() => void selectCommitForDiff(commit().hash)}
                   accessibilityLabel={ariaInspectCommit(commit().shortHash, commit().subject)}
-                  class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${motionClasses.color} ${focusRingClass} ${
+                  class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
+                    isRegular() ? "min-h-8" : "min-h-9"
+                  } ${motionClasses.color} ${focusRingClass} ${
                     selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                   }`}
                 >
@@ -456,7 +511,9 @@ export function ChangesTab() {
                   selected={selected()}
                   onPress={() => void selectCheckpoint(cp().id)}
                   accessibilityLabel={ariaViewCheckpoint(cp().path)}
-                  class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${motionClasses.color} ${focusRingClass} ${
+                  class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
+                    isRegular() ? "min-h-8" : "min-h-9"
+                  } ${motionClasses.color} ${focusRingClass} ${
                     selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                   }`}
                 >
@@ -566,6 +623,10 @@ export function ChangesTab() {
               patch={activePatch()}
               language={activeLanguage()}
               layout={isRegular() ? diffLayoutMode() : "unified"}
+              background={false}
+              softWrap={diffSoftWrap()}
+              classes={MONOCHROME_DIFF_CLASSES}
+              styles={monochromeDiffStyles()}
               fontSize={11}
               lineHeight={17}
               class="h-full w-full"
@@ -718,7 +779,7 @@ export function ChangesTab() {
             <Button
               variant="ghost"
               size="icon"
-              class="size-7 min-h-7 shrink-0"
+              class="shrink-0"
               disabled={(gitStatusData()?.totalChanged ?? 0) === 0 || diffUnavailable()}
               onPress={() => commitMsg.set(suggestCommitMessage())}
               accessibilityLabel="生成建议提交信息"
@@ -728,7 +789,7 @@ export function ChangesTab() {
             </Button>
             <Button
               variant="primary"
-              size="xs"
+              size="sm"
               label={selectedStagePaths().length > 0 ? `提交 (${selectedStagePaths().length})` : "提交"}
               disabled={!commitMsg().trim() || gitActionBusy() || (gitStatusData()?.totalChanged ?? 0) === 0 || diffUnavailable()}
               busy={gitActionBusy()}
@@ -748,7 +809,7 @@ export function ChangesTab() {
               <If when={commitMsg().trim().length > 0 && (gitStatusData()?.totalChanged ?? 0) > 0 && !diffUnavailable()}>
                 <Button
                   variant="secondary"
-                  size="xs"
+                  size="sm"
                   label="提交并推送"
                   disabled={gitActionBusy()}
                   onPress={() => void submitCommitAndPush()}
@@ -756,14 +817,14 @@ export function ChangesTab() {
               </If>
               <Button
                 variant="secondary"
-                size="xs"
+                size="sm"
                 label="推送"
                 disabled={gitActionBusy()}
                 onPress={() => void pushActiveGit()}
               />
               <Button
                 variant={prFormOpen() ? "secondary" : "outline"}
-                size="xs"
+                size="sm"
                 icon="arrow-up-right"
                 label={prStatusData()?.hasPr ? `PR #${prStatusData()!.number ?? ""}` : "创建 PR"}
                 disabled={gitActionBusy()}

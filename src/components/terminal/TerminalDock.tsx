@@ -127,7 +127,7 @@ export function TerminalDock(props: { full?: boolean }) {
         class={`flex-row items-center justify-between gap-1.5 border-b border-border-subtle bg-sidebar ${
           isRegular() ? "border-t px-3 py-1.5" : "px-2 py-1"
         }`}
-        style={{ minHeight: isRegular() ? 34 : 36 }}
+        style={{ minHeight: isRegular() ? 36 : 40 }}
       >
         <Scroll horizontal contentClass="flex-row items-center gap-1" class="min-w-0 flex-1">
           <Each of={visiblePanes()} key={(p) => p.id}>
@@ -153,7 +153,9 @@ export function TerminalDock(props: { full?: boolean }) {
                       }
                     }}
                     accessibilityLabel={`切换到终端 ${pane().title}`}
-                    class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${motionClasses.color} ${focusRingClass} ${
+                    class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${
+                      isRegular() ? "min-h-8" : "min-h-9"
+                    } ${motionClasses.color} ${focusRingClass} ${
                       selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                     }`}
                   >
@@ -165,7 +167,6 @@ export function TerminalDock(props: { full?: boolean }) {
                   <Button
                     variant="ghost"
                     size="icon"
-                    class="size-6 min-h-6"
                     onPress={() => void closePane(pane().id)}
                     accessibilityLabel={`关闭终端 ${pane().title}`}
                     tooltip="关闭并结束终端进程"
@@ -186,7 +187,6 @@ export function TerminalDock(props: { full?: boolean }) {
             <Button
               variant="ghost"
               size="icon"
-              class="size-7 min-h-7"
               disabled={ptyBusy()}
               onPress={() => {
                 const id = primaryId();
@@ -201,7 +201,6 @@ export function TerminalDock(props: { full?: boolean }) {
             <Button
               variant="ghost"
               size="icon"
-              class="size-7 min-h-7"
               onPress={() => {
                 const id = primaryId();
                 if (id) void settlePaneById(id);
@@ -251,7 +250,6 @@ export function TerminalDock(props: { full?: boolean }) {
             <Button
               variant="ghost"
               size="icon"
-              class="size-7 min-h-7"
               onPress={() => setStageMode("chat")}
               accessibilityLabel="收起终端面板"
               tooltip="收起终端面板，后台进程保持运行 (⌘`)"

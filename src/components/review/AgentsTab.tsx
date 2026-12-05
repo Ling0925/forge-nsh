@@ -218,7 +218,6 @@ export function AgentsTab() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        class="size-5 min-h-5"
                         onPress={() => void closePane(pane().id)}
                         accessibilityLabel={ariaKillPane(pane().title)}
                       >

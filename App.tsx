@@ -153,7 +153,7 @@ function CenterStage() {
             onPress={() => inspectorOpen.set(true)}
             accessibilityLabel="展开审阅抽屉"
             tooltip="展开审阅抽屉 (⌘⇧R)"
-            class={`group pointer-events-auto h-14 w-5 items-center justify-center rounded-l-(--radius) hover:bg-surface-hover/60 ${motionClasses.color} ${focusRingClass}`}
+            class={`group pointer-events-auto h-14 w-8 items-center justify-center rounded-l-(--radius) hover:bg-surface-hover/60 ${motionClasses.color} ${focusRingClass}`}
           >
             <View class="h-8 w-[3px] rounded-full bg-border-strong transition-colors group-hover:bg-foreground/70" />
           </BaseButton>

@@ -400,7 +400,7 @@ export function SuperAgentSettings() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        class="size-6 min-h-6"
+                        class="shrink-0"
                         disabled={busy()}
                         onPress={() => {
                           const p = profile();
@@ -423,7 +423,7 @@ export function SuperAgentSettings() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            class="size-7 min-h-7"
+                            class="shrink-0"
                             disabled={busy()}
                             onPress={() => confirmRemoveProfileId.set(profile().id)}
                             accessibilityLabel={`删除角色 ${profile().name}`}

@@ -1,4 +1,4 @@
-import { split, Text, View } from "nsh";
+import { horizontalSizeClass, split, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Input, type InputProps } from "nsh/base";
 import type { SaveStatus } from "../../settings/common";
@@ -12,7 +12,7 @@ export function SettingsInput(props: InputProps & { invalid?: boolean }) {
     <Input
       {...rest}
       readonly={own.readonly}
-      class={`min-h-7 w-full rounded-(--radius) border px-2.5 py-1 text-[12px] leading-4 caret-primary placeholder:text-dim-foreground selection:bg-selection ${
+      class={`${horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"} w-full rounded-(--radius) border px-2.5 py-1 text-[12px] leading-4 caret-primary placeholder:text-dim-foreground selection:bg-selection ${
         own.readonly
           ? "border-border-subtle bg-control-disabled text-control-disabled-foreground"
           : `${own.invalid ? "border-danger" : "border-input"} bg-background text-foreground`

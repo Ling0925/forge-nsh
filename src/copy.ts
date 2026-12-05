@@ -330,3 +330,59 @@ export function ptyReasonLabelZh(reason?: string): string {
   return trimmed;
 }
 
+const UPSTREAM_ERROR_MAP: Readonly<Record<string, string>> = {
+  "Select a model before creating a session.": "请先在设置中选择模型，再创建会话。",
+  "Configure a provider endpoint before listing models.": "请先配置模型来源的 API 地址，再刷新模型列表。",
+  "Configure a provider endpoint before continuing.": "请先在「模型与来源」中配置有效的模型来源。",
+  "Configure a valid provider endpoint and timeout.": "请配置有效的模型服务地址与超时时间。",
+  "Settings are currently locked.": "设置正在保存中，请稍后重试。",
+  "This session is already locked.": "当前会话正在执行中，请稍后重试。",
+  "Session is already running.": "当前会话正在运行中。",
+  "Projects store is currently locked.": "项目存储正忙，请稍后重试。",
+  "Target session has no active run.": "目标会话当前没有运行中的任务。",
+  "Work item was not found.": "未找到对应的工作项。",
+  "Trigger was not found.": "未找到对应的触发器。",
+  "Thread was not found.": "未找到对应的线程。",
+  "Suggestion is not pending.": "该建议已处理，不再处于待确认状态。",
+  "Work item is stopped.": "该工作项已停止。",
+  "Checkpoint not found": "未找到该检查点。",
+  "Checkpoint is not restorable.": "该检查点当前不可恢复。",
+  "File changed during restore.": "恢复期间文件发生变更，请刷新后重试。",
+  "Readonly mode cannot create a worktree.": "只读模式下无法创建独立工作树。",
+  "This host does not provide agent worktrees.": "当前主机不支持创建代理工作树。",
+  "The repository has no committed HEAD. Commit the parent workspace before creating an isolated agent worktree.": "当前仓库尚无已提交的 HEAD，请先提交一次后再创建独立工作树。",
+  "Git could not be started.": "无法启动 Git，请检查本机 Git 环境。",
+  "Agent worktree Git command timed out.": "工作树 Git 操作超时，请重试。",
+  "Workspace must be a nonempty path.": "工作区路径不能为空。",
+  "Workspace is not accessible.": "无法访问该工作区路径。",
+  "Workspace must be a directory.": "工作区路径必须是一个有效目录。",
+  "MCP server was not found.": "未找到该 MCP 服务。",
+  "MCP server is not registered or not enabled.": "该 MCP 服务未注册或未启用。",
+  "The provider resource was not found. Check endpoint and model.": "未找到模型服务端点或资源，请检查 API 地址与模型 ID。",
+  "The provider connection failed.": "无法连接到模型服务，请检查网络或 API 地址。",
+  "The provider request was cancelled.": "模型请求已取消。",
+  "Run cancelled.": "运行已取消。",
+  "Operation cancelled.": "操作已取消。",
+  "This record is already locked.": "当前记录正在被写入，请稍后重试。",
+  "Invalid session identifier.": "无效的会话标识。",
+  "Invalid session snapshot.": "会话快照数据无效。",
+  "Session changed before saving.": "会话状态在保存前已更新，请重试。",
+};
+
+export function translateUpstreamErrorZh(message: string): string {
+  const trimmed = message.trim();
+  if (!trimmed) return message;
+  const exact = UPSTREAM_ERROR_MAP[trimmed];
+  if (exact) return exact;
+  if (trimmed.startsWith("The exact model ID was not found in configured sources.")) {
+    return "在已配置的模型来源中未找到该精确模型 ID，请检查端点或模型 ID。";
+  }
+  if (trimmed.startsWith("Session has an owned operation")) {
+    return "当前会话有正在进行的独占操作，请稍后重试。";
+  }
+  const projectMissing = trimmed.match(/^Project "(.+)" was not found\.$/);
+  if (projectMissing) {
+    return `未找到项目“${projectMissing[1]}”。`;
+  }
+  return message;
+}

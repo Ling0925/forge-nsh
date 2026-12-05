@@ -194,7 +194,7 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean }) {
               accessibilityLabel={`${titleText()} 的操作菜单`}
               triggerClass={
                 isRegular()
-                  ? `size-7 min-h-7 items-center justify-center rounded-(--radius-sm) bg-transparent hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`
+                  ? `size-8 min-h-8 items-center justify-center rounded-(--radius-sm) bg-transparent hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`
                   : `size-9 min-h-9 items-center justify-center rounded-(--radius-sm) bg-transparent hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`
               }
               trigger={<Icon name="more" size="xs" tone="muted" />}
@@ -483,7 +483,7 @@ export function Sidebar(props: { compact?: boolean }) {
             align="end"
             accessibilityLabel="工作台与项目管理菜单"
             triggerClass={`${
-              props.compact ? "size-9 min-h-9" : "size-7 min-h-7"
+              props.compact ? "size-9 min-h-9" : "size-8 min-h-8"
             } items-center justify-center rounded-(--radius-sm) bg-transparent hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
             trigger={<Icon name="more" size="xs" tone="muted" />}
           />
@@ -605,7 +605,9 @@ export function Sidebar(props: { compact?: boolean }) {
                 items={cardMenuItems(currentCard()!)}
                 align="end"
                 accessibilityLabel="管理工作区与项目"
-                triggerClass="size-6 min-h-6 items-center justify-center rounded-(--radius-sm) bg-transparent hover:bg-surface-hover"
+                triggerClass={`${
+                  props.compact ? "size-9 min-h-9" : "size-8 min-h-8"
+                } items-center justify-center rounded-(--radius-sm) bg-transparent hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                 trigger={<Icon name="more" size="xs" tone="muted" />}
               />
             </If>
@@ -634,7 +636,7 @@ export function Sidebar(props: { compact?: boolean }) {
                     <BaseButton
                       onPress={() => stepCarouselCard(-1)}
                       accessibilityLabel="上一个工作区"
-                      class={`group size-6 min-h-6 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      class={`group ${props.compact ? "size-9 min-h-9" : "size-8 min-h-8"} items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
                       <Icon name="chevron-left" size="md" tone="inherit" />
                     </BaseButton>
@@ -646,7 +648,7 @@ export function Sidebar(props: { compact?: boolean }) {
                     <BaseButton
                       onPress={() => stepCarouselCard(1)}
                       accessibilityLabel="下一个工作区"
-                      class={`size-6 min-h-6 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      class={`${props.compact ? "size-9 min-h-9" : "size-8 min-h-8"} items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
                       <Icon name="chevron-right" size="xs" tone="muted" />
                     </BaseButton>
@@ -670,7 +672,7 @@ export function Sidebar(props: { compact?: boolean }) {
                       onPress={() => openProjectDialog(currentCard()!.projectId)}
                       accessibilityLabel={`编辑项目 ${currentCard()!.title}`}
                       tooltip="项目设置"
-                      class={`size-6 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass} disabled:opacity-40`}
+                      class={`${props.compact ? "size-9 min-h-9" : "size-8 min-h-8"} items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass} disabled:opacity-40`}
                     >
                       <Icon name="settings" size="xs" tone="muted" />
                     </BaseButton>
@@ -680,7 +682,7 @@ export function Sidebar(props: { compact?: boolean }) {
                     onPress={() => openNewThreadDialog(currentCard()!.workspacePath, currentCard()!.projectId)}
                     accessibilityLabel={`在 ${currentCard()!.title} 新建线程`}
                     tooltip="在此工作区新建线程"
-                    class={`size-6 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass} disabled:opacity-40`}
+                    class={`${props.compact ? "size-9 min-h-9" : "size-8 min-h-8"} items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass} disabled:opacity-40`}
                   >
                     <Icon name="plus" size="xs" tone="muted" />
                   </BaseButton>
@@ -702,7 +704,7 @@ export function Sidebar(props: { compact?: boolean }) {
                       selected={isActive()}
                       onPress={() => setActiveCarouselCardKey(card().key)}
                       accessibilityLabel={`切换到工作区 ${card().title} (${card().indexLabel})`}
-                      class={`items-center justify-center rounded-full p-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      class={`${props.compact ? "size-9 min-h-9" : "size-8 min-h-8"} items-center justify-center rounded-full hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
                       <View
                         class={`size-1.5 rounded-full ${
@@ -793,7 +795,7 @@ export function Sidebar(props: { compact?: boolean }) {
                     <Button
                       variant="ghost"
                       size="icon"
-                      class={isRegular() ? "size-7 min-h-7" : "size-9 min-h-9"}
+                      class={isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"}
                       onPress={() => void closePane(pane().id)}
                       accessibilityLabel={`关闭终端 ${pane().title}`}
                     >

@@ -1,4 +1,4 @@
-import { createMotion, effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import type { ScrollEvent, ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ptyPresets } from "../pty-store";
@@ -359,12 +359,12 @@ function StarterPromptGrid(props: { cards: readonly StarterCard[] }) {
 function EmptyTranscript() {
   const hasSession = () => activeSessionId() !== undefined;
   const isBot = () => isBotSessionActive();
+  const isRegular = () => horizontalSizeClass() === "regular";
   const prompts = () => (isBot() ? BOT_STARTER_PROMPTS : STARTER_PROMPTS);
-  const enterMotion = createMotion({ enter: "fadeInUp", duration: 200 });
 
   return (
     <View class="flex-1 items-center justify-center p-8">
-      <View class="w-full max-w-[580px] items-center gap-6" style={enterMotion.style}>
+      <View class="w-full max-w-[580px] items-center gap-6">
         <View class="items-center gap-2">
           <Icon name={isBot() ? "bot" : hasSession() ? "sparkles" : "layers"} size="xl" tone={isBot() ? "accent" : "default"} />
           <Text class={textClasses.heading} style={{ textAlign: "center" }}>
@@ -411,7 +411,7 @@ function EmptyTranscript() {
                   {(preset) => (
                     <Button
                       variant="ghost"
-                      size="sm"
+                      size={isRegular() ? "sm" : "md"}
                       icon={preset().isAgent ? "bot" : "terminal"}
                       label={preset().label}
                       disabled={isBusy("create")}

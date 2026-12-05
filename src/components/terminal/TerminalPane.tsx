@@ -267,7 +267,7 @@ export function TerminalPane(props: {
       onLayout={(event) => paneWidth.set(event.bounds.size.width)}
     >
       <If when={props.compactHeader !== true}>
-        <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-2.5 py-1" style={{ minHeight: 28 }}>
+        <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-2.5 py-1" style={{ minHeight: isRegular() ? 32 : 36 }}>
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
             <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane()?.state ?? "idle")}`} />
             <Text
@@ -359,7 +359,6 @@ export function TerminalPane(props: {
                   <Button
                     variant="ghost"
                     size="icon"
-                    class="size-7 min-h-7"
                     onPress={() => void copyScreenTail()}
                     accessibilityLabel={copiedTail() ? "已复制" : "复制"}
                     tooltip="复制最近终端输出"
@@ -372,7 +371,7 @@ export function TerminalPane(props: {
                     align="end"
                     onOpenChange={(open) => actionsMenuOpen.set(open)}
                     accessibilityLabel="更多终端操作"
-                    triggerClass={`size-7 min-h-7 items-center justify-center rounded-(--radius) border border-transparent bg-transparent hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
+                    triggerClass={`size-8 min-h-8 items-center justify-center rounded-(--radius) border border-transparent bg-transparent hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
                     trigger={<Icon name="more" size="xs" tone="muted" />}
                   />
                 </View>
@@ -397,7 +396,6 @@ export function TerminalPane(props: {
                 <Button
                   variant="secondary"
                   size="icon"
-                  class="size-7 min-h-7"
                   disabled={ptyBusy()}
                   onPress={() => void restartPaneById(props.paneId)}
                   accessibilityLabel="重启已退出终端"
@@ -411,7 +409,6 @@ export function TerminalPane(props: {
               <Button
                 variant="ghost"
                 size="icon"
-                class="size-7 min-h-7"
                 onPress={() => void settlePaneById(props.paneId)}
                 accessibilityLabel="标记终端状态为已处理"
                 tooltip="已处理"
@@ -422,7 +419,6 @@ export function TerminalPane(props: {
             <Button
               variant="ghost"
               size="icon"
-              class={isRegular() ? "size-7 min-h-7" : "size-6 min-h-6"}
               onPress={() => void closePane(props.paneId)}
               accessibilityLabel="关闭并终止终端"
               tooltip="关闭并终止终端进程"
@@ -499,8 +495,8 @@ export function TerminalPane(props: {
               <BaseButton
                 onPress={() => sendRaw(key.seq)}
                 accessibilityLabel={key.title}
-                class={`rounded-(--radius) bg-surface-soft px-2 py-0.5 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-                style={{ minHeight: 26 }}
+                class={`rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                style={{ minHeight: isRegular() ? 28 : 36 }}
               >
                 <Text class="font-mono text-[11px] font-medium leading-4 text-foreground">
                   {key.label}
@@ -510,16 +506,16 @@ export function TerminalPane(props: {
             <BaseButton
               onPress={fitScreenNow}
               accessibilityLabel={ARIA_LABELS.terminalFit}
-              class={`rounded-(--radius) bg-surface-soft px-2 py-0.5 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-              style={{ minHeight: 26 }}
+              class={`rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              style={{ minHeight: isRegular() ? 28 : 36 }}
             >
               <Text class="font-mono text-[11px] font-medium leading-4 text-muted-foreground">适配</Text>
             </BaseButton>
             <BaseButton
               onPress={() => void copyScreenTail()}
               accessibilityLabel={ARIA_LABELS.terminalCopyTail}
-              class={`rounded-(--radius) bg-surface-soft px-2 py-0.5 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-              style={{ minHeight: 26 }}
+              class={`rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              style={{ minHeight: isRegular() ? 28 : 36 }}
             >
               <Text class="font-mono text-[11px] font-medium leading-4 text-muted-foreground">
                 {copiedTail() ? "已复制" : "复制"}
@@ -537,7 +533,7 @@ export function TerminalPane(props: {
               placeholder="输入命令或消息…"
               accessibilityLabel={ARIA_LABELS.terminalInput}
               class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              style={{ minHeight: 34 }}
+              style={{ minHeight: isRegular() ? 32 : 36 }}
             />
             <Button
               variant="primary"

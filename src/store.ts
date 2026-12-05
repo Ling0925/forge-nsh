@@ -3516,7 +3516,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
 
   if (event.type === "error" && event.error) {
     updateRun(sessionId, {
-      error: event.error.message,
+      error: errorText(event.error.message),
       activity: undefined,
       lastEventAt: event.timestamp,
     });

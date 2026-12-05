@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import type { Bounds, JSX, KeyEvent, Point, ViewRef } from "nsh";
 import { Overlay } from "nsh";
 import { Button as BaseButton } from "nsh/base";
@@ -407,7 +407,9 @@ export function CascadeMenu(props: CascadeMenuProps) {
         selected={open()}
         onPress={() => setOpen(!open())}
         accessibilityLabel={props.accessibilityLabel}
-        class={props.triggerClass ?? `size-7 items-center justify-center rounded-(--radius) border border-border bg-transparent hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
+        class={props.triggerClass ?? `${
+          horizontalSizeClass() === "regular" ? "size-8 min-h-8" : "size-9 min-h-9"
+        } items-center justify-center rounded-(--radius) border border-border bg-transparent hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
       >
         {props.trigger}
       </BaseButton>

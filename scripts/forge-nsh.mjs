@@ -210,6 +210,9 @@ function securityHeaders() {
   };
 }
 
+const FAVICON_SVG =
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#18181b"/><path d="M8 9l4 3-4 3m5 0h3" stroke="#f4f4f5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
 function writeError(response, status, message, request) {
   if (response.headersSent) return response.destroy();
   const body = JSON.stringify({ error: message });
@@ -737,6 +740,18 @@ async function main() {
         const handled = await handleControlRoute(request, response, target.pathname);
         if (handled) return;
         return proxyHttp(request, response, target, core);
+      }
+      if (target.pathname === "/favicon.ico") {
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          return writeError(response, 405, "Method not allowed", request);
+        }
+        response.writeHead(200, {
+          ...securityHeaders(),
+          "Content-Type": "image/svg+xml; charset=utf-8",
+          "Cache-Control": "public, max-age=86400",
+          "Content-Length": String(Buffer.byteLength(FAVICON_SVG)),
+        });
+        return response.end(request.method === "HEAD" ? undefined : FAVICON_SVG);
       }
       if (devMode && devUpstream) {
         return proxyHttp(request, response, target, devUpstream);

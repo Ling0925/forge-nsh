@@ -143,4 +143,3 @@ export function resolveAdoptedStageMode(input: {
   if (input.requestedOpenMode) return input.requestedOpenMode;
   return input.currentStageMode === "chat" ? "split" : undefined;
 }
-

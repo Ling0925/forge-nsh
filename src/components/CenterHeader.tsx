@@ -394,7 +394,7 @@ export function CenterHeader() {
                         onPress={() => openProjectDialog(activeProject()!.id)}
                         accessibilityLabel={`编辑项目 ${activeProject()!.name}`}
                         tooltip="项目设置与目录"
-                        class={`min-h-7 min-w-0 max-w-[180px] shrink flex-row items-center gap-1 rounded-(--radius) px-1.5 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                        class={`min-h-8 min-w-0 max-w-[180px] shrink flex-row items-center gap-1 rounded-(--radius) px-1.5 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                       >
                         <Text
                           class="min-w-0 truncate text-[13px] font-medium leading-5 text-muted-foreground hover:text-foreground"

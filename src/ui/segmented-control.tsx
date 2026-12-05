@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { horizontalSizeClass, Text, View } from "nsh";
 import { Toggle, ToggleGroup } from "nsh/base";
 import { focusRingClass, motionClasses, subtleShadow } from "../theme";
 import { Icon, type IconName } from "./icon";
@@ -27,6 +27,7 @@ export interface SegmentedControlProps<T extends string = string> {
 /** 纯色分段切换控件（支持键盘导航与 Tooltip 透传）。 */
 export function SegmentedControl<T extends string = string>(props: SegmentedControlProps<T>) {
   const isXs = () => (props.size ?? "sm") === "xs";
+  const isRegular = () => horizontalSizeClass() === "regular";
   return (
     <ToggleGroup
       disabled={props.disabled}
@@ -56,7 +57,7 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
                 : "border-transparent bg-transparent hover:bg-surface-hover"
             } disabled:opacity-50`}
             style={{
-              minHeight: isXs() ? 24 : 28,
+              minHeight: isRegular() ? 32 : 36,
               ...(active() ? { boxShadow: subtleShadow() } : {}),
             }}
           >

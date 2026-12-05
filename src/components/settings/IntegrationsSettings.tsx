@@ -189,7 +189,7 @@ export function IntegrationsSettings() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            class="size-7 min-h-7"
+                            class="shrink-0"
                             disabled={integrationsBusy()}
                             onPress={() => confirmRemoveMcpId.set(server().id)}
                             accessibilityLabel={`移除 MCP 服务 ${server().label}`}

@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { horizontalSizeClass, Text, View } from "nsh";
 import { Select as BaseSelect } from "nsh/base";
 import { ARIA_LABELS, ariaSearchSelect } from "../copy";
 import { elevatedShadow, focusRingClass, motionClasses } from "../theme";
@@ -53,7 +53,7 @@ export function OptionSelect(props: OptionSelectProps) {
       )}
       trigger={(
         <View
-          class={`min-h-7 w-full flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5 py-1 hover:bg-surface-hover disabled:bg-control-disabled ${motionClasses.color} ${focusRingClass}`}
+          class={`${horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"} w-full flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5 py-1 hover:bg-surface-hover disabled:bg-control-disabled ${motionClasses.color} ${focusRingClass}`}
         >
           <Text
             class={`text-[12px] leading-4 ${title() ? "text-foreground" : "text-dim-foreground"}`}

@@ -932,7 +932,7 @@ export function Composer() {
         <View class="mx-auto mb-1.5 w-full max-w-[780px] gap-1 rounded-(--radius-lg) border border-border bg-popover p-1.5" style={{ boxShadow: elevatedShadow() }}>
           <View class="flex-row items-center justify-between px-1.5">
             <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">近期提示词</Text>
-            <Button variant="ghost" size="icon" class="size-5 min-h-5" onPress={() => historyOpen.set(false)} accessibilityLabel="关闭历史">
+            <Button variant="ghost" size="icon" onPress={() => historyOpen.set(false)} accessibilityLabel="关闭历史">
               <Icon name="close" size="xs" tone="muted" />
             </Button>
           </View>
@@ -996,7 +996,6 @@ export function Composer() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        class="size-6 min-h-6"
                         onPress={() => removeComposerImage(idx())}
                         accessibilityLabel={`移除图片 ${img().name}`}
                       >

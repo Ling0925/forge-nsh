@@ -459,7 +459,7 @@ export function ProjectDialog() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        class="size-6 min-h-6"
+                        class="shrink-0"
                         onPress={() => removeAdditionalFolder(folder())}
                         accessibilityLabel={ariaRemoveFolder(folder())}
                         tooltip="移除目录"

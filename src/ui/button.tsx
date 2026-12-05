@@ -1,4 +1,4 @@
-import { split, Text } from "nsh";
+import { horizontalSizeClass, split, Text } from "nsh";
 import type { JSX } from "nsh";
 import { Button as BaseButton, type ButtonProps } from "nsh/base";
 import { focusRingClass, motionClasses } from "../theme";
@@ -28,10 +28,17 @@ const variantClasses: Record<ButtonVariant, string> = {
 };
 
 const sizeClasses: Record<ButtonSize, string> = {
-  xs: "min-h-7 px-2.5 py-1",
+  xs: "min-h-8 px-2.5 py-1",
   sm: "min-h-8 px-3 py-1",
   md: "min-h-9 px-4 py-2",
   icon: "size-8 min-h-8 p-0",
+};
+
+const compactSizeClasses: Record<ButtonSize, string> = {
+  xs: "min-h-9 px-3 py-1.5",
+  sm: "min-h-9 px-3.5 py-1.5",
+  md: "min-h-9 px-4 py-2",
+  icon: "size-9 min-h-9 p-0",
 };
 
 const labelSizeClasses: Record<ButtonSize, string> = {
@@ -68,7 +75,8 @@ function iconToneFor(variant: ButtonVariant, disabled: boolean | undefined): Ico
 }
 
 function sizeClass(size: ButtonSize | undefined): string {
-  return sizeClasses[size ?? "md"];
+  const resolved = size ?? "md";
+  return horizontalSizeClass() === "regular" ? sizeClasses[resolved] : compactSizeClasses[resolved];
 }
 
 function textClass(variant: ButtonVariant | undefined, size: ButtonSize | undefined): string {

@@ -291,7 +291,7 @@ describe("Reicon monochrome SVG icons", () => {
     for (const label of ["上一个工作区", "下一个工作区"]) {
       assert.match(
         sidebar,
-        new RegExp(`accessibilityLabel="${label}"[\\s\\S]{0,240}size-6 min-h-6`),
+        new RegExp(`accessibilityLabel="${label}"[\\s\\S]{0,280}size-(?:6|7|8|9) min-h-(?:6|7|8|9)`),
         `${label} must contain the 24px inline chevron without clipping`,
       );
     }
@@ -2791,7 +2791,86 @@ describe("copy.ts: centralized Chinese localization & ARIA copy module (M3)", ()
     assert.equal(copy.ptyReasonLabelZh("Exit 1"), "退出 1");
     assert.equal(copy.ptyReasonLabelZh("zsh"), "zsh");
   });
+
+  it("translates common read-only vendor/forge-core upstream errors to Chinese", async () => {
+    const copy = await import(new URL("../src/copy.ts", import.meta.url).href);
+    assert.equal(
+      copy.translateUpstreamErrorZh("Select a model before creating a session."),
+      "请先在设置中选择模型，再创建会话。",
+    );
+    assert.equal(
+      copy.translateUpstreamErrorZh("Configure a provider endpoint before listing models."),
+      "请先配置模型来源的 API 地址，再刷新模型列表。",
+    );
+    assert.equal(
+      copy.translateUpstreamErrorZh("Configure a provider endpoint before continuing."),
+      "请先在「模型与来源」中配置有效的模型来源。",
+    );
+    assert.equal(
+      copy.translateUpstreamErrorZh("Configure a valid provider endpoint and timeout."),
+      "请配置有效的模型服务地址与超时时间。",
+    );
+    assert.equal(
+      copy.translateUpstreamErrorZh("Settings are currently locked."),
+      "设置正在保存中，请稍后重试。",
+    );
+    assert.equal(
+      copy.translateUpstreamErrorZh("This session is already locked."),
+      "当前会话正在执行中，请稍后重试。",
+    );
+    assert.equal(
+      copy.translateUpstreamErrorZh('Project "demo-proj" was not found.'),
+      "未找到项目“demo-proj”。",
+    );
+    assert.equal(
+      copy.translateUpstreamErrorZh("The exact model ID was not found in configured sources. Check endpoint."),
+      "在已配置的模型来源中未找到该精确模型 ID，请检查端点或模型 ID。",
+    );
+    assert.equal(
+      copy.translateUpstreamErrorZh("已经配置好的中文错误提示"),
+      "已经配置好的中文错误提示",
+    );
+  });
 });
 
+describe("responsive, monochrome DiffView, favicon, and stacking polish (M4/M5)", () => {
+  it("uses monochrome DiffView classes and softWrap toggle in ChangesTab.tsx", async () => {
+    const changesSrc = await readFile(join(REPO_ROOT, "src/components/review/ChangesTab.tsx"), "utf8");
+    assert.match(changesSrc, /MONOCHROME_DIFF_CLASSES/);
+    assert.match(changesSrc, /classes=\{MONOCHROME_DIFF_CLASSES\}/);
+    assert.match(changesSrc, /softWrap=\{diffSoftWrap\(\)\}/);
+    assert.doesNotMatch(changesSrc, /163,\s*74|#16a34a/i);
+  });
 
+  it("keeps EmptyTranscript free of transform-creating createMotion so modals paint cleanly above it", async () => {
+    const transcriptSrc = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
+    const emptyBlock = transcriptSrc.slice(
+      transcriptSrc.indexOf("function EmptyTranscript"),
+      transcriptSrc.indexOf("function isDurableEntry"),
+    );
+    assert.doesNotMatch(emptyBlock, /createMotion/);
+  });
 
+  it("serves GET/HEAD /favicon.ico in scripts/forge-nsh.mjs before dev/static routing", async () => {
+    const serverSrc = await readFile(join(REPO_ROOT, "scripts/forge-nsh.mjs"), "utf8");
+    assert.match(serverSrc, /target\.pathname === "\/favicon\.ico"/);
+    assert.match(serverSrc, /FAVICON_SVG/);
+  });
+
+  it("keeps carousel dots and the Inspector edge handle at 32/36px hit targets", async () => {
+    const sidebarSrc = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
+    const appSrc = await readFile(join(REPO_ROOT, "App.tsx"), "utf8");
+    assert.match(
+      sidebarSrc,
+      /accessibilityLabel=\{`切换到工作区[\s\S]{0,280}props\.compact \? "size-9 min-h-9" : "size-8 min-h-8"/,
+    );
+    assert.match(appSrc, /group pointer-events-auto h-14 w-8/);
+  });
+
+  it("keeps shared compact controls at 32px desktop and 36px mobile minimums", async () => {
+    const buttonSrc = await readFile(join(REPO_ROOT, "src/ui/button.tsx"), "utf8");
+    const segmentedSrc = await readFile(join(REPO_ROOT, "src/ui/segmented-control.tsx"), "utf8");
+    assert.match(buttonSrc, /xs: "min-h-8 px-2\.5 py-1"/);
+    assert.match(segmentedSrc, /minHeight: isRegular\(\) \? 32 : 36/);
+  });
+});

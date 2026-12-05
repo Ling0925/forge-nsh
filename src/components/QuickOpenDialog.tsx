@@ -148,7 +148,7 @@ export function QuickOpenDialog() {
           <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground">
             {loading() ? "…" : `${totalCount()}`}
           </Text>
-          <Button variant="ghost" size="icon" class="size-6 min-h-6" onPress={close} accessibilityLabel="关闭快速打开">
+          <Button variant="ghost" size="icon" class="shrink-0" onPress={close} accessibilityLabel="关闭快速打开">
             <Icon name="close" size="xs" tone="muted" />
           </Button>
         </View>

@@ -1,4 +1,4 @@
-import { permissionLabelZh, statusLabelZh } from "./copy";
+import { permissionLabelZh, statusLabelZh, translateUpstreamErrorZh } from "./copy";
 
 export function shortId(id: string | undefined, length = 8): string {
   if (!id) return "—";
@@ -64,6 +64,6 @@ export function permissionLabel(permission: string | undefined): string {
 }
 
 export function errorText(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
+  const raw = error instanceof Error ? error.message : String(error);
+  return translateUpstreamErrorZh(raw);
 }

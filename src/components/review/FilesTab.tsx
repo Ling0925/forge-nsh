@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Editor, ResizablePanel, ResizablePanelGroup, Tree, type TreeItem } from "nsh/base";
 import { ARIA_LABELS } from "../../copy";
 import { workspaceDisplayName } from "../../fleet";
@@ -41,6 +41,7 @@ function buildTreeItems(dirPath: string): TreeItem[] {
 export function FilesTab() {
   const editing = signal(false);
   const editDraft = signal("");
+  const isRegular = () => horizontalSizeClass() === "regular";
 
   effect(() => {
     const id = activeSessionId();
@@ -72,7 +73,6 @@ export function FilesTab() {
           <Button
             variant="ghost"
             size="icon"
-            class="size-6 min-h-6"
             onPress={() => quickOpenDialogOpen.set(true)}
             accessibilityLabel={ARIA_LABELS.quickOpenFile}
             tooltip="快速打开 (⌘P)"
@@ -82,7 +82,6 @@ export function FilesTab() {
           <Button
             variant="ghost"
             size="icon"
-            class="size-6 min-h-6"
             busy={filesLoading()}
             onPress={() => {
               const current = fileRootPath();
@@ -101,7 +100,7 @@ export function FilesTab() {
           <BaseButton
             selected={!fileRootPath() || fileRootPath() === "."}
             onPress={() => void loadWorkspaceDirectory(undefined, true)}
-            class={`rounded-(--radius) px-2 py-0.5 ${motionClasses.color} ${focusRingClass} ${
+            class={`rounded-(--radius) px-2.5 py-1 ${isRegular() ? "min-h-8" : "min-h-9"} ${motionClasses.color} ${focusRingClass} ${
               !fileRootPath() || fileRootPath() === "." ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
             }`}
           >
@@ -116,7 +115,7 @@ export function FilesTab() {
                 <BaseButton
                   selected={active()}
                   onPress={() => void loadWorkspaceDirectory(folder(), true)}
-                  class={`rounded-(--radius) px-2 py-0.5 ${motionClasses.color} ${focusRingClass} ${
+                  class={`rounded-(--radius) px-2.5 py-1 ${isRegular() ? "min-h-8" : "min-h-9"} ${motionClasses.color} ${focusRingClass} ${
                     active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                   }`}
                 >
@@ -311,7 +310,6 @@ export function FilesTab() {
                   <Button
                     variant="ghost"
                     size="icon"
-                    class="size-7 min-h-7"
                     onPress={() => {
                       editing.set(false);
                       selectedFilePath.set(undefined);

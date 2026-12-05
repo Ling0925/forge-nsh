@@ -287,7 +287,9 @@ function InfoTab() {
                       openReview("files");
                       void loadWorkspaceDirectory(folder(), true);
                     }}
-                    class={`flex-row items-center justify-between gap-2 rounded-(--radius) bg-surface-soft px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                    class={`flex-row items-center justify-between gap-2 rounded-(--radius) bg-surface-soft px-2 py-1.5 ${
+                      horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
+                    } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                   >
                     <View class="min-w-0 flex-1 gap-0.5">
                       <Text class="text-[11px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
@@ -338,7 +340,6 @@ function InfoTab() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      class="size-6 min-h-6"
                       disabled={gitActionBusy()}
                       onPress={() => void removeRepoWorktree(wt().path)}
                       accessibilityLabel={ariaRemoveWorktree(wt().branch || wt().path)}
@@ -414,7 +415,9 @@ export function Inspector(props: { compact?: boolean }) {
                     selected={active()}
                     accessibilityLabel={tabCountLabel(tab.id)}
                     onPress={() => reviewTab.set(tab.id)}
-                    class={`group shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1 min-h-8 ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
+                    class={`group shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1 ${
+                      isRegular() ? "min-h-8" : "min-h-9"
+                    } ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
                   >
                     <Icon
                       name={tab.icon}
