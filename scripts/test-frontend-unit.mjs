@@ -257,7 +257,9 @@ describe("Reicon monochrome SVG icons", () => {
     assert.match(inlineIcons, /"width",\s*"24"/);
     assert.match(inlineIcons, /"height",\s*"24"/);
     assert.match(inlineIcons, /"viewBox",\s*"0 0 24 24"/);
+    assert.doesNotMatch(inlineIcons, /style\.color\s*=/, "inline-icon.ts must not override SVG foreground via style.color");
     assert.match(iconRegistry, /INLINE_ICON_NAMES/);
+    assert.match(iconRegistry, /"inherit"/);
     for (const name of expectedIcons) {
       const svg = await readFile(join(REPO_ROOT, "src/assets/icons", `${name}.svg`), "utf8");
       assert.match(svg, /viewBox="0 0 24 24"/, `${name}.svg must use 24x24 viewBox`);
@@ -284,7 +286,7 @@ describe("Reicon monochrome SVG icons", () => {
       );
     }
     const inspector = await readFile(join(REPO_ROOT, "src/components/Inspector.tsx"), "utf8");
-    assert.match(inspector, /<Icon name=\{tab\.icon\} size="md"/);
+    assert.match(inspector, /size=\{tab\.icon === "diff" \? "md" : "xs"\}/);
     const sidebar = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
     for (const label of ["上一个工作区", "下一个工作区"]) {
       assert.match(
@@ -292,6 +294,54 @@ describe("Reicon monochrome SVG icons", () => {
         new RegExp(`accessibilityLabel="${label}"[\\s\\S]{0,240}size-6 min-h-6`),
         `${label} must contain the 24px inline chevron without clipping`,
       );
+    }
+  });
+
+  it("mountInlineIcon appends a currentColor SVG with no inline style.color while preserving host text runs", async () => {
+    const mod = await import("../src/ui/inline-icon.ts");
+    const children = [{ className: "nsh-run" }];
+    const attrs = new Map();
+    const createdSvg = {
+      attrs,
+      style: { display: "", width: "", height: "", flex: "", pointerEvents: "" },
+      innerHTML: "",
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      setAttribute(k, v) { attrs.set(k, v); },
+      remove() {
+        const idx = children.indexOf(this);
+        if (idx >= 0) children.splice(idx, 1);
+      },
+    };
+    const host = {
+      querySelector(sel) {
+        if (sel === "svg[data-nsh-icon]") {
+          return children.find((c) => c === createdSvg && attrs.has("data-nsh-icon")) ?? null;
+        }
+        return null;
+      },
+      appendChild(node) { children.push(node); },
+    };
+    const prevDoc = globalThis.document;
+    globalThis.document = {
+      querySelector(sel) {
+        return sel === '[data-testid="host-diff"]' ? host : null;
+      },
+      createElementNS(_ns, _tag) {
+        return createdSvg;
+      },
+    };
+    try {
+      mod.mountInlineIcon("host-diff", "diff");
+      assert.equal(children.length, 2);
+      assert.equal(children[0].className, "nsh-run");
+      assert.equal(createdSvg.getAttribute("stroke"), "currentColor");
+      assert.equal(createdSvg.getAttribute("stroke-width"), "1.5");
+      assert.equal(createdSvg.getAttribute("width"), "24");
+      assert.equal(createdSvg.getAttribute("height"), "24");
+      assert.equal("color" in createdSvg.style, false);
+    } finally {
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
     }
   });
 });
@@ -1137,6 +1187,147 @@ describe("CenterHeader worktree status and three-mode stage control", () => {
     assert.match(source, /max-w-\[180px\] shrink/);
     assert.match(source, /max-w-\[212px\]/);
     assert.match(source, /hasUncommittedWorktreeChanges\(gitStatusData\(\)\)/);
+  });
+
+  it("publishes live worktree git status even when baseline diff rejects, while keeping session & checkout guards", async () => {
+    const mod = await import("../src/header-model.ts");
+    assert.equal(
+      mod.isGitRefreshFresh({
+        seq: 3,
+        currentSeq: 3,
+        sessionId: "sess-1",
+        currentSessionId: "sess-1",
+        checkoutPath: "/tmp/repo-a",
+        currentCheckoutPath: "/tmp/repo-a",
+      }),
+      true,
+    );
+    assert.equal(
+      mod.isGitRefreshFresh({
+        seq: 3,
+        currentSeq: 4,
+        sessionId: "sess-1",
+        currentSessionId: "sess-1",
+        checkoutPath: "/tmp/repo-a",
+        currentCheckoutPath: "/tmp/repo-a",
+      }),
+      false,
+    );
+    assert.equal(
+      mod.isGitRefreshFresh({
+        seq: 3,
+        currentSeq: 3,
+        sessionId: "sess-1",
+        currentSessionId: "sess-2",
+        checkoutPath: "/tmp/repo-a",
+        currentCheckoutPath: "/tmp/repo-a",
+      }),
+      false,
+    );
+    assert.equal(
+      mod.isGitRefreshFresh({
+        seq: 3,
+        currentSeq: 3,
+        sessionId: "sess-1",
+        currentSessionId: "sess-1",
+        checkoutPath: "/tmp/repo-a",
+        currentCheckoutPath: "/tmp/repo-b",
+      }),
+      false,
+    );
+
+    const liveDirtyStatus = { isGitRepo: true, totalChanged: 3, branch: "main" };
+    const settled = mod.resolveGitRefreshSettlement({
+      status: { status: "fulfilled", value: liveDirtyStatus },
+      repo: { status: "fulfilled", value: { isGitRepo: true, branches: ["main"] } },
+      diff: { status: "rejected", reason: new Error("bad revision baseRef") },
+      log: { status: "fulfilled", value: { isGitRepo: true, commits: [] } },
+      pr: { status: "fulfilled", value: { hasPr: false } },
+      stash: { status: "fulfilled", value: { ok: true, entries: [] } },
+      scripts: { status: "fulfilled", value: [] },
+      currentStatus: { isGitRepo: true, totalChanged: 0, branch: "main" },
+      currentSelectedPaths: ["README.md"],
+    });
+    assert.deepEqual(settled.gitStatus, liveDirtyStatus);
+    assert.equal(mod.hasUncommittedWorktreeChanges(settled.gitStatus), true);
+    assert.deepEqual(settled.gitDiff, { isGitRepo: true, files: [], totalAdded: 0, totalRemoved: 0 });
+    assert.deepEqual(settled.selectedStagePaths, []);
+
+    const cleanAfterCleanup = { isGitRepo: true, totalChanged: 0, branch: "main" };
+    const settledClean = mod.resolveGitRefreshSettlement({
+      status: { status: "fulfilled", value: cleanAfterCleanup },
+      repo: { status: "rejected", reason: new Error("repo-info failed") },
+      diff: { status: "rejected", reason: new Error("bad revision baseRef") },
+      log: { status: "rejected", reason: new Error("log failed") },
+      pr: { status: "fulfilled", value: { hasPr: false } },
+      stash: { status: "fulfilled", value: { ok: true, entries: [] } },
+      scripts: { status: "fulfilled", value: [] },
+      currentStatus: liveDirtyStatus,
+      currentSelectedPaths: ["a.ts"],
+    });
+    assert.deepEqual(settledClean.gitStatus, cleanAfterCleanup);
+    assert.equal(mod.hasUncommittedWorktreeChanges(settledClean.gitStatus), false);
+    assert.equal(settledClean.gitRepo, undefined);
+    assert.deepEqual(settledClean.gitCommits, []);
+  });
+
+  it("preserves newer explicit stageMode selections when an earlier PTY spawn completes", async () => {
+    const mod = await import("../src/header-model.ts");
+    // Rapid desktop click: chat -> split (starts async spawn) -> terminal (while ptyBusy)
+    assert.equal(
+      mod.resolveAdoptedStageMode({
+        requestedOpenMode: "split",
+        currentStageMode: "terminal",
+        startStageMode: "split",
+        currentStageSeq: 2,
+        startStageSeq: 1,
+      }),
+      undefined,
+    );
+    // Rapid 3-click cycle: chat -> split -> terminal -> chat
+    assert.equal(
+      mod.resolveAdoptedStageMode({
+        requestedOpenMode: "split",
+        currentStageMode: "chat",
+        startStageMode: "split",
+        currentStageSeq: 3,
+        startStageSeq: 1,
+      }),
+      undefined,
+    );
+    // Uninterrupted chat -> split click
+    assert.equal(
+      mod.resolveAdoptedStageMode({
+        requestedOpenMode: "split",
+        currentStageMode: "split",
+        startStageMode: "split",
+        currentStageSeq: 1,
+        startStageSeq: 1,
+      }),
+      "split",
+    );
+    // Uninterrupted background spawn from chat (e.g. AgentsTab "+ Shell")
+    assert.equal(
+      mod.resolveAdoptedStageMode({
+        requestedOpenMode: "split",
+        currentStageMode: "chat",
+        startStageMode: "chat",
+        currentStageSeq: 0,
+        startStageSeq: 0,
+      }),
+      "split",
+    );
+    // Return to chat then back to same mode while spawn was in flight still keeps seq guard
+    assert.equal(
+      mod.resolveAdoptedStageMode({
+        requestedOpenMode: "split",
+        currentStageMode: "chat",
+        startStageMode: "chat",
+        currentStageSeq: 2,
+        startStageSeq: 0,
+      }),
+      undefined,
+    );
   });
 });
 describe("CenterHeader & Composer M2 minimal redesign", () => {

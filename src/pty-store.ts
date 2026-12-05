@@ -2,6 +2,7 @@ import { batch, computed, signal, UrlScheme } from "nsh";
 import { ATTENTION_PRIORITY, type AttentionState, rollupAttention } from "./fleet";
 import { errorText } from "./format";
 import type { ThreadMeta } from "./git-client";
+import { resolveAdoptedStageMode } from "./header-model";
 import {
   authPair,
   authStatus,
@@ -30,6 +31,12 @@ export const ptyPanes = signal<readonly PtyPaneSummary[]>([]);
 export const ptyBusy = signal(false);
 
 export const stageMode = signal<StageMode>("chat");
+let stageModeSeq = 0;
+
+export function setStageMode(next: StageMode): void {
+  stageModeSeq += 1;
+  stageMode.set(next);
+}
 export const activePaneId = signal<string | undefined>();
 export const secondaryPaneId = signal<string | undefined>();
 export const paneSplitAxis = signal<PaneSplitAxis>("horizontal");
@@ -317,6 +324,8 @@ export async function spawnThreadPane(input: {
 }): Promise<PtyPaneSummary | undefined> {
   if (ptyBusy()) return undefined;
   ptyBusy.set(true);
+  const startStageSeq = stageModeSeq;
+  const startStageMode = stageMode();
   try {
     const pane = await ptySpawnPane({
       threadId: input.threadId,
@@ -336,8 +345,16 @@ export async function spawnThreadPane(input: {
       } else {
         activePaneId.set(pane.id);
       }
-      if (input.openMode) stageMode.set(input.openMode);
-      else if (stageMode() === "chat") stageMode.set("split");
+      const adoptedMode = resolveAdoptedStageMode({
+        requestedOpenMode: input.openMode,
+        currentStageMode: stageMode(),
+        startStageMode,
+        currentStageSeq: stageModeSeq,
+        startStageSeq,
+      });
+      if (adoptedMode !== undefined && adoptedMode !== stageMode()) {
+        setStageMode(adoptedMode);
+      }
     });
     return pane;
   } finally {
@@ -379,7 +396,7 @@ export async function settlePaneById(paneId: string): Promise<void> {
 export function focusPane(paneId: string, preferredMode: StageMode = "split"): void {
   batch(() => {
     activePaneId.set(paneId);
-    if (stageMode() === "chat") stageMode.set(preferredMode);
+    if (stageMode() === "chat") setStageMode(preferredMode);
   });
 }
 

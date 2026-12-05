@@ -13,6 +13,7 @@ import {
   ptyPresets,
   restartPaneById,
   secondaryPaneId,
+  setStageMode,
   settlePaneById,
   spawnThreadPane,
   stageMode,
@@ -243,7 +244,7 @@ export function TerminalDock(props: { full?: boolean }) {
               variant="ghost"
               size="xs"
               label={props.full ? "分栏" : "全屏"}
-              onPress={() => stageMode.set(props.full ? "split" : "terminal")}
+              onPress={() => setStageMode(props.full ? "split" : "terminal")}
             />
           </If>
           <If when={!isPurePty()}>
@@ -251,7 +252,7 @@ export function TerminalDock(props: { full?: boolean }) {
               variant="ghost"
               size="icon"
               class="size-7 min-h-7"
-              onPress={() => stageMode.set("chat")}
+              onPress={() => setStageMode("chat")}
               accessibilityLabel="收起终端面板"
               tooltip="收起终端面板，后台进程保持运行 (⌘`)"
             >

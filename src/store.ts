@@ -38,6 +38,7 @@ import {
   panesForThread,
   ptyAttentionCounts,
   refreshPtyState,
+  setStageMode,
   spawnThreadPane,
   stageMode,
 } from "./pty-store";
@@ -1631,7 +1632,7 @@ async function reconcileCurrentSelection(): Promise<string | undefined> {
       advanceSelectionSeq();
       batch(() => {
         activeSessionId.set(undefined);
-        if (stageMode() === "terminal") stageMode.set("chat");
+        if (stageMode() === "terminal") setStageMode("chat");
         composerText.set("");
         composerImages.set([]);
         composerModelOverride.set(undefined);
@@ -2080,7 +2081,7 @@ export function clearActiveSessionToEmptyWorkbench(): void {
   batch(() => {
     explicitEmptyWorkbench.set(next.explicitEmptyWorkbench);
     activeSessionId.set(next.activeSessionId);
-    stageMode.set(next.stageMode);
+    setStageMode(next.stageMode);
     composerText.set(next.composer.text);
     composerImages.set(next.composer.images);
     composerModelOverride.set(undefined);
@@ -2113,7 +2114,7 @@ async function reconcileAfterThreadRemoval(removedId: string): Promise<void> {
     batch(() => {
       explicitEmptyWorkbench.set(false);
       activeSessionId.set(undefined);
-      stageMode.set("chat");
+      setStageMode("chat");
       composerText.set("");
       composerImages.set([]);
       composerModelOverride.set(undefined);
@@ -2180,7 +2181,7 @@ export async function selectSession(
       workspace.set(resolvedWorkspace);
     }
     if (nextDraftState.stageMode !== stageMode()) {
-      stageMode.set(nextDraftState.stageMode);
+      setStageMode(nextDraftState.stageMode);
     }
     if (ptyOnly) {
       const firstPane = panesForThread(sessionId)[0];
@@ -2898,7 +2899,7 @@ export async function openBotSession(): Promise<void> {
   if (existing) {
     botSessionId.set(existing.id);
     await selectSession(existing.id);
-    stageMode.set("chat");
+    setStageMode("chat");
     return;
   }
   if (botOpening()) return;
@@ -2919,7 +2920,7 @@ export async function openBotSession(): Promise<void> {
     });
     if (!canApplyAsyncSelection(startSeq, selectionGuardState)) return;
     await selectSession(snapshot.id);
-    stageMode.set("chat");
+    setStageMode("chat");
   } catch (error) {
     lastError.set(errorText(error));
   } finally {

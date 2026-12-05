@@ -1,5 +1,6 @@
 import { batch, signal } from "nsh";
 import { errorText } from "./format";
+import { isGitRefreshFresh, resolveGitRefreshSettlement } from "./header-model";
 import {
   gatewayListFiles,
   gatewayReadFile,
@@ -148,26 +149,47 @@ export async function refreshGitForActive(options?: { forceNetwork?: boolean }):
           })
           .catch(() => [] as readonly ProjectScript[]);
 
-    const [statusInfo, repoInfo, diffInfo, logInfo, prInfo, stashInfo, scriptsList] = await Promise.all([
+    const [statusRes, repoRes, diffRes, logRes, prRes, stashRes, scriptsRes] = await Promise.allSettled([
       gitStatus(path),
       gitRepoInfo(path),
       gitDiff({ path, mode, ...(mode === "branch" && baseRef ? { baseRef } : {}) }),
-      gitLog(path, 15).catch(() => ({ isGitRepo: false, commits: [] as readonly GitCommitEntry[] })),
+      gitLog(path, 15),
       prPromise,
-      gitStash({ path, action: "list" }).catch(() => ({ ok: true, entries: [] as readonly string[] })),
+      gitStash({ path, action: "list" }),
       scriptsPromise,
     ]);
-    if (seq !== gitRefreshSeq || activeSessionId() !== sessionId) return;
+    if (
+      !isGitRefreshFresh({
+        seq,
+        currentSeq: gitRefreshSeq,
+        sessionId,
+        currentSessionId: activeSessionId(),
+        checkoutPath: path,
+        currentCheckoutPath: activeCheckoutPath(),
+      })
+    ) {
+      return;
+    }
+    const resolved = resolveGitRefreshSettlement({
+      status: statusRes,
+      repo: repoRes,
+      diff: diffRes,
+      log: logRes,
+      pr: prRes,
+      stash: stashRes,
+      scripts: scriptsRes,
+      currentStatus: gitStatusData(),
+      currentSelectedPaths: selectedStagePaths(),
+    });
     batch(() => {
-      gitStatusData.set(statusInfo);
-      gitRepoData.set(repoInfo);
-      gitDiffData.set(diffInfo);
-      gitCommitsData.set(logInfo.commits);
-      prStatusData.set(prInfo);
-      stashEntries.set(stashInfo.entries ?? []);
-      projectScriptsData.set(scriptsList);
-      const validPaths = new Set(diffInfo.files.map((f) => f.path));
-      selectedStagePaths.set(selectedStagePaths().filter((p) => validPaths.has(p)));
+      if (resolved.gitStatus !== undefined) gitStatusData.set(resolved.gitStatus);
+      if (resolved.gitRepo !== undefined) gitRepoData.set(resolved.gitRepo);
+      gitDiffData.set(resolved.gitDiff);
+      gitCommitsData.set(resolved.gitCommits);
+      if (resolved.prStatus !== undefined) prStatusData.set(resolved.prStatus);
+      if (resolved.stashEntries !== undefined) stashEntries.set(resolved.stashEntries);
+      if (resolved.projectScripts !== undefined) projectScriptsData.set(resolved.projectScripts);
+      selectedStagePaths.set(resolved.selectedStagePaths);
     });
   } catch {
     // Non-Git directories or transient errors leave Git UI hidden cleanly.

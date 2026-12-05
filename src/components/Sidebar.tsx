@@ -2,7 +2,7 @@ import { horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { attentionDotClass, workspaceDisplayName } from "../fleet";
 import type { SessionSummary } from "../protocol";
-import { closePane, focusPane, stageMode, standalonePanes } from "../pty-store";
+import { closePane, focusPane, setStageMode, stageMode, standalonePanes } from "../pty-store";
 import { gitThreadSummaries } from "../review-store";
 import { formatSidebarTime, getCarouselDotWindow, type WorkspaceCard } from "../sidebar-model";
 import {
@@ -235,7 +235,7 @@ export function Sidebar(props: { compact?: boolean }) {
   };
 
   const switchToWorkbench = () => {
-    stageMode.set("chat");
+    setStageMode("chat");
     if (isBotSessionActive() || isPtyThread(activeSessionId())) {
       const fallback = visibleSessions().find((s) => !isDispatcherSession(s) && !isPtyThread(s.id));
       if (fallback) {
@@ -250,7 +250,7 @@ export function Sidebar(props: { compact?: boolean }) {
   };
 
   const switchToTerminal = () => {
-    stageMode.set("terminal");
+    setStageMode("terminal");
     setExplicitEmptyWorkbench(false);
     if (!activeSessionId() && standalonePanes().length === 0) {
       const ptyFallback = visibleSessions().find((s) => isPtyThread(s.id));
@@ -418,7 +418,7 @@ export function Sidebar(props: { compact?: boolean }) {
             accessibilityLabel={props.compact ? "关闭侧边栏" : "收起侧边栏"}
             tooltip={props.compact ? "关闭侧边栏" : "收起侧边栏 (⌘B)"}
           >
-            <Icon name="panel-left" size="md" tone="muted" />
+            <Icon name="panel-left" size="md" tone="inherit" />
           </Button>
           <Button
             variant="ghost"
@@ -429,7 +429,7 @@ export function Sidebar(props: { compact?: boolean }) {
             accessibilityLabel="后退到上一个线程"
             tooltip="后退"
           >
-            <Icon name="chevron-left" size="md" tone={canNavigateBack() ? "muted" : "disabled"} />
+            <Icon name="chevron-left" size="md" tone="inherit" />
           </Button>
           <Button
             variant="ghost"
@@ -572,12 +572,12 @@ export function Sidebar(props: { compact?: boolean }) {
         <BaseButton
           onPress={openPendingBoard}
           accessibilityLabel="打开待处理与看板"
-          class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
+          class={`group w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
             props.compact ? "min-h-9" : "min-h-8"
           } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            <Icon name="kanban" size="md" tone={fleetCounts().blocked > 0 ? "danger" : "muted"} />
+            <Icon name="kanban" size="md" tone={fleetCounts().blocked > 0 ? "danger" : "inherit"} />
             <Text class="text-[12px] font-medium leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
               待处理 / 看板
             </Text>
@@ -634,9 +634,9 @@ export function Sidebar(props: { compact?: boolean }) {
                     <BaseButton
                       onPress={() => stepCarouselCard(-1)}
                       accessibilityLabel="上一个工作区"
-                      class={`size-6 min-h-6 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      class={`group size-6 min-h-6 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
-                      <Icon name="chevron-left" size="md" tone="muted" />
+                      <Icon name="chevron-left" size="md" tone="inherit" />
                     </BaseButton>
                   </If>
                   <Text class="font-mono text-[11px] leading-4 text-dim-foreground">

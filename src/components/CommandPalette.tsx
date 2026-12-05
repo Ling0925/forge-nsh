@@ -1,7 +1,7 @@
 import { Clipboard, horizontalSizeClass, signal, Text, View } from "nsh";
 import { Command, type CommandItem, Dialog } from "nsh/base";
 import { attentionLabel, workspaceDisplayName } from "../fleet";
-import { focusPane, ptyPanes, ptyPresets, spawnThreadPane, stageMode, togglePaneZoom } from "../pty-store";
+import { focusPane, ptyPanes, ptyPresets, setStageMode, spawnThreadPane, stageMode, togglePaneZoom } from "../pty-store";
 import { projectScriptsData } from "../review-store";
 import {
   activeSessionId,
@@ -393,7 +393,7 @@ export function CommandPalette() {
     else if (id === "action:new-scratch") void createThread({ isolation: "scratch" });
     else if (id === "action:next-blocked") jumpToNextBlocked();
     else if (id === "action:toggle-terminal") {
-      stageMode.set(stageMode() === "chat" ? "split" : "chat");
+      setStageMode(stageMode() === "chat" ? "split" : "chat");
     } else if (id === "action:split-terminal-h") {
       const cwd = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || workspace();
       void spawnThreadPane({ threadId: activeSessionId(), workspace: activeThreadMeta()?.repoRoot || cwd, cwd, preset: "shell", asSplit: "horizontal" });

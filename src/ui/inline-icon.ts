@@ -21,21 +21,22 @@ const INLINE_ICON_MARKUP: Record<InlineIconName, string> = {
 };
 
 interface InlineIconSvg {
+  getAttribute(name: string): string | null;
   setAttribute(name: string, value: string): void;
+  remove(): void;
   style: {
     display: string;
     width: string;
     height: string;
     flex: string;
     pointerEvents: string;
-    color: string;
   };
   innerHTML: string;
 }
 
 interface InlineIconHost {
   querySelector(selector: string): InlineIconSvg | null;
-  replaceChildren(node: InlineIconSvg): void;
+  appendChild(node: InlineIconSvg): void;
 }
 
 interface InlineIconDocument {
@@ -55,17 +56,19 @@ export function createInlineIconHostId(name: InlineIconName): string {
 }
 
 /** Mounts a real SVG inside its laid-out NSH host on the web. */
-export function mountInlineIcon(hostId: string, name: InlineIconName, color: string): void {
+export function mountInlineIcon(hostId: string, name: InlineIconName): void {
   const globals = globalThis as unknown as { window?: InlineIconWindow; document?: InlineIconDocument };
   const webWindow = globals.window;
   const renderedDocument = webWindow?.parent?.document ?? webWindow?.document ?? globals.document;
   if (!renderedDocument) return;
   const host = renderedDocument.querySelector(`[data-testid="${hostId}"]`);
   if (!host) return;
-  const existing = host.querySelector(`svg[data-nsh-icon="${name}"]`);
+  const existing = host.querySelector(`svg[data-nsh-icon]`);
   if (existing) {
-    existing.style.color = color;
-    return;
+    if (existing.getAttribute("data-nsh-icon") === name) {
+      return;
+    }
+    existing.remove();
   }
 
   const svg = renderedDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -84,7 +87,6 @@ export function mountInlineIcon(hostId: string, name: InlineIconName, color: str
   svg.style.height = "24px";
   svg.style.flex = "none";
   svg.style.pointerEvents = "none";
-  svg.style.color = color;
   svg.innerHTML = INLINE_ICON_MARKUP[name];
-  host.replaceChildren(svg);
+  host.appendChild(svg);
 }

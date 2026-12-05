@@ -2,7 +2,7 @@ import { Clipboard, effect, horizontalSizeClass, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { attentionDotClass, workspaceDisplayName } from "../fleet";
 import { hasUncommittedWorktreeChanges, headerStageActionLabel, nextHeaderStageMode } from "../header-model";
-import { paneAttentionForThread, panesForThread, spawnThreadPane, stageMode } from "../pty-store";
+import { paneAttentionForThread, panesForThread, setStageMode, spawnThreadPane, stageMode } from "../pty-store";
 import { checkoutGitBranch, gitDiffData, gitRepoData, gitStatusData, refreshGitForActive } from "../review-store";
 import {
   activeAttention,
@@ -118,7 +118,7 @@ export function CenterHeader() {
     const tid = activeSessionId();
     if (isPtyThread(tid)) return;
     const nextMode = nextHeaderStageMode(stageMode(), isRegular());
-    stageMode.set(nextMode);
+    setStageMode(nextMode);
     if (nextMode !== "chat" && panesForThread(tid).length === 0) {
       const cwd = activeSnapshot()?.workspace || meta()?.worktreePath || meta()?.workspace;
       void spawnThreadPane({
@@ -354,7 +354,7 @@ export function CenterHeader() {
             accessibilityLabel={isRegular() ? "展开侧边栏" : "打开侧边栏"}
             tooltip={isRegular() ? "展开侧边栏 (⌘B)" : "打开侧边栏"}
           >
-            <Icon name="panel-left" size="md" tone="muted" />
+            <Icon name="panel-left" size="md" tone="inherit" />
           </Button>
         </If>
 
@@ -473,7 +473,7 @@ export function CenterHeader() {
               : "代码变更 (⌘⇧R)"
           }
         >
-          <Icon name="diff" size="md" tone={hasDirtyChanges() ? "default" : "muted"} />
+          <Icon name="diff" size="md" tone={hasDirtyChanges() ? "default" : "inherit"} />
           <If when={hasDirtyChanges()}>
             <View class="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />
           </If>

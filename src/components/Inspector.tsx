@@ -401,12 +401,12 @@ export function Inspector(props: { compact?: boolean }) {
 
   return (
     <View class={props.compact ? "h-full w-[92%] max-w-[400px] border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
-      <View class="h-11 shrink-0 flex-row items-center justify-between gap-1.5 border-b border-border-subtle px-2.5" style={{ minHeight: 44 }}>
+      <View class="h-11 shrink-0 flex-row items-center justify-between gap-1 border-b border-border-subtle px-2" style={{ minHeight: 44 }}>
         <View class="min-w-0 flex-1 flex-row items-center">
           <Tabs
             orientation="horizontal"
             accessibilityLabel="审阅标签页"
-            class="w-full flex-row items-center gap-0.5"
+            class="w-full flex-row items-center gap-0"
             indicatorClass="bottom-0 h-[2px] bg-foreground"
           >
             {REVIEW_TABS.map((tab) => {
@@ -416,13 +416,18 @@ export function Inspector(props: { compact?: boolean }) {
                   selected={active()}
                   accessibilityLabel={tabCountLabel(tab.id)}
                   onPress={() => reviewTab.set(tab.id)}
-                  class={`shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1.5 min-h-8 ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
+                  class={`group shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1 min-h-8 ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
                 >
-                  <Icon name={tab.icon} size="md" tone={active() ? "default" : "muted"} />
+                  <Icon
+                    name={tab.icon}
+                    size={tab.icon === "diff" ? "md" : "xs"}
+                    tone={active() ? "default" : tab.icon === "diff" ? "inherit" : "muted"}
+                  />
                   <Text
-                    class={`text-[12.5px] leading-4 ${
+                    class={`text-[12px] leading-4 ${
                       active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
                     }`}
+                    style={{ numberOfLines: 1 }}
                   >
                     {tabCountLabel(tab.id)}
                   </Text>

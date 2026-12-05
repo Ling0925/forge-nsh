@@ -1,4 +1,4 @@
-import { colorScheme, effect, Image, platform, split, token, View } from "nsh";
+import { colorScheme, effect, Image, platform, split, Text, token, View } from "nsh";
 import type { ImageAsset } from "nsh";
 import alertIcon from "../assets/icons/alert.svg";
 import arrowDownIcon from "../assets/icons/arrow-down.svg";
@@ -95,7 +95,7 @@ const ICONS = {
 } as const satisfies Record<string, ImageAsset>;
 
 export type IconName = keyof typeof ICONS;
-export type IconTone = "default" | "muted" | "accent" | "inverse" | "background" | "danger" | "success" | "warning" | "disabled";
+export type IconTone = "inherit" | "default" | "muted" | "accent" | "inverse" | "background" | "danger" | "success" | "warning" | "disabled";
 export type IconSize = "xs" | "sm" | "md" | "lg" | "xl";
 
 const ICON_METRICS: Record<IconSize, { frameClass: string; glyphSize: number }> = {
@@ -104,6 +104,19 @@ const ICON_METRICS: Record<IconSize, { frameClass: string; glyphSize: number }> 
   md: { frameClass: "size-6", glyphSize: 18 },
   lg: { frameClass: "size-6", glyphSize: 20 },
   xl: { frameClass: "size-8", glyphSize: 24 },
+};
+
+const INLINE_TONE_CLASSES: Record<IconTone, string> = {
+  inherit: "text-muted-foreground group-hover:text-foreground group-disabled:text-control-disabled-foreground",
+  default: "text-foreground group-disabled:text-control-disabled-foreground",
+  muted: "text-muted-foreground group-hover:text-foreground group-disabled:text-control-disabled-foreground",
+  accent: "text-accent-text group-disabled:text-control-disabled-foreground",
+  inverse: "text-primary-foreground group-disabled:text-control-disabled-foreground",
+  background: "text-background group-disabled:text-control-disabled-foreground",
+  danger: "text-danger-foreground group-disabled:text-control-disabled-foreground",
+  success: "text-foreground group-disabled:text-control-disabled-foreground",
+  warning: "text-accent-text group-disabled:text-control-disabled-foreground",
+  disabled: "text-control-disabled-foreground",
 };
 
 function toneColor(tone: IconTone): string {
@@ -149,17 +162,23 @@ export function Icon(props: IconProps) {
   if (platform.os === "web" && isInlineIcon(own.name)) {
     const name = own.name;
     const hostId = createInlineIconHostId(name);
+    const toneClass = () => INLINE_TONE_CLASSES[own.tone ?? "inherit"];
     effect(() => {
-      const color = toneColor(own.tone ?? "default");
-      const timer = setTimeout(() => mountInlineIcon(hostId, name, color), 0);
+      const timer = setTimeout(() => mountInlineIcon(hostId, name), 0);
       return () => clearTimeout(timer);
     });
     return (
-      <View
-        testID={hostId}
-        onLayout={() => mountInlineIcon(hostId, name, toneColor(own.tone ?? "default"))}
-        class={`size-6 shrink-0 items-center justify-center ${own.class ?? ""}`}
-      />
+      <View class={`pointer-events-none size-6 shrink-0 items-center justify-center ${own.class ?? ""}`}>
+        <Text
+          testID={hostId}
+          accessibilityLabel=""
+          onLayout={() => mountInlineIcon(hostId, name)}
+          style={{ width: 24, height: 24 }}
+          class={`size-6 shrink-0 ${toneClass()}`}
+        >
+          {"\u200B"}
+        </Text>
+      </View>
     );
   }
   return (

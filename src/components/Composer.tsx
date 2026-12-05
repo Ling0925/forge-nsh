@@ -3,7 +3,7 @@ import { Button as BaseButton, Input } from "nsh/base";
 import { clampText, errorText, oneLine } from "../format";
 import { gatewaySearchFiles } from "../git-client";
 import type { ImageAttachment, PermissionPreference, ReasoningEffort } from "../protocol";
-import { stageMode } from "../pty-store";
+import { setStageMode, stageMode } from "../pty-store";
 import {
   activeAdvisorRequests,
   activeQueue,
@@ -200,11 +200,11 @@ function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => b
         }}
         accessibilityLabel={`运行配置：${triggerSummary()}`}
         tooltip="模型、推理强度、权限与运行模式"
-        class={`${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} min-w-0 max-w-full flex-row items-center gap-1.5 rounded-(--radius) px-2.5 hover:bg-surface-hover active:bg-surface-pressed ${
+        class={`group ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} min-w-0 max-w-full flex-row items-center gap-1.5 rounded-(--radius) px-2.5 hover:bg-surface-hover active:bg-surface-pressed ${
           configOpen() ? "bg-surface-raised text-foreground" : "bg-transparent text-muted-foreground"
         } ${motionClasses.color} ${focusRingClass}`}
       >
-        <Icon name="sliders" size="md" tone={configOpen() ? "default" : "muted"} />
+        <Icon name="sliders" size="md" tone={configOpen() ? "default" : "inherit"} />
         <Text
           class={`min-w-0 flex-1 text-[12px] font-medium leading-4 ${configOpen() ? "text-foreground" : "text-muted-foreground"}`}
           style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
@@ -631,7 +631,7 @@ function getSlashCommands(openHistory: () => void): readonly SlashCommandDef[] {
     {
       cmd: "/term",
       label: "切换底部终端视图",
-      run: () => stageMode.set(stageMode() === "chat" ? "split" : "chat"),
+      run: () => setStageMode(stageMode() === "chat" ? "split" : "chat"),
     },
     { cmd: "/new", label: "新建线程…", run: () => openNewThreadDialog() },
   ];
@@ -1043,7 +1043,7 @@ export function Composer() {
                   <Icon
                     name="paperclip"
                     size="md"
-                    tone={!hasSession() || composerImages().length >= 4 ? "disabled" : "muted"}
+                    tone="inherit"
                   />
                 </Button>
 

@@ -23,6 +23,7 @@ import {
   authState,
   gitPulseTick,
   panesForThread,
+  setStageMode,
   spawnThreadPane,
   stageMode,
   terminalDockSize,
@@ -174,7 +175,7 @@ function Workbench() {
   const toggleTerminalDock = () => {
     const mode = stageMode();
     if (mode === "chat") {
-      stageMode.set("split");
+      setStageMode("split");
       const tid = activeSessionId();
       if (panesForThread(tid).length === 0) {
         void spawnThreadPane({
@@ -186,7 +187,7 @@ function Workbench() {
         });
       }
     } else {
-      stageMode.set("chat");
+      setStageMode("chat");
     }
   };
 
@@ -268,13 +269,13 @@ function Workbench() {
     },
     "mod+shift+z": () => togglePaneZoom(),
     "mod+1": () => {
-      if (!isPtyThread(activeSessionId())) stageMode.set("chat");
+      if (!isPtyThread(activeSessionId())) setStageMode("chat");
     },
     "mod+2": () => {
-      if (!isPtyThread(activeSessionId())) stageMode.set(isRegular() ? "split" : "terminal");
+      if (!isPtyThread(activeSessionId())) setStageMode(isRegular() ? "split" : "terminal");
     },
     "mod+3": () => {
-      stageMode.set("terminal");
+      setStageMode("terminal");
     },
   });
 
