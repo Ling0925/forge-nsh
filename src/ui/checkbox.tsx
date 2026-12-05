@@ -1,4 +1,4 @@
-import { split, Text, View } from "nsh";
+import { horizontalSizeClass, split, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Checkbox as BaseCheckbox, type CheckboxProps } from "nsh/base";
 import { focusRingClass, motionClasses } from "../theme";
@@ -15,7 +15,9 @@ export function Checkbox(props: UiCheckboxProps) {
   return (
     <BaseCheckbox
       {...rest}
-      class={`flex-row items-center gap-2 rounded-(--radius) ${motionClasses.color} ${focusRingClass} ${own.class ?? ""}`}
+      class={`flex-row items-center gap-2 rounded-(--radius) ${
+        horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
+      } ${motionClasses.color} ${focusRingClass} ${own.class ?? ""}`}
       indicatorClass="size-4 items-center justify-center rounded-(--radius-sm) border border-input bg-background checked:border-primary checked:bg-primary disabled:border-border-subtle disabled:bg-control-disabled"
       indicator={(
         <If when={props.checked === true}>

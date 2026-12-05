@@ -234,7 +234,9 @@ function PlanStrip() {
           <BaseButton
             onPress={() => expanded.update((v) => !v)}
             accessibilityLabel="展开或收起任务计划"
-            class={`w-full flex-row items-center justify-between gap-2 ${focusRingClass}`}
+            class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) ${
+              horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
+            } ${focusRingClass}`}
           >
             <View class="min-w-0 flex-1 flex-row items-center gap-2">
               <Icon name="compass" size="xs" tone="accent" />
@@ -294,7 +296,9 @@ function SubAgentsStrip() {
         <BaseButton
           onPress={() => openReview("agents")}
           accessibilityLabel="查看子代理"
-          class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+          class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-1.5 ${
+            horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
+          } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
           <View class="flex-row items-center gap-2">
             <View

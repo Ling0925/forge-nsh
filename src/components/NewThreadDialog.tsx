@@ -28,9 +28,9 @@ import { Icon } from "../ui/icon";
 import { SegmentedControl } from "../ui/segmented-control";
 
 const ISOLATION_OPTIONS: readonly { value: ThreadIsolation; label: string }[] = [
-  { value: "worktree", label: "Worktree" },
-  { value: "shared", label: "Shared" },
-  { value: "scratch", label: "Scratch" },
+  { value: "worktree", label: "独立工作树" },
+  { value: "shared", label: "共享工作区" },
+  { value: "scratch", label: "临时目录" },
 ];
 
 export function NewThreadDialog() {
@@ -364,19 +364,20 @@ export function NewThreadDialog() {
               {ISOLATION_OPTIONS.map((opt) => {
                 const disabled = () => opt.value === "worktree" && !repoLoading() && !canUseWorktree();
                 const active = () => isolation() === opt.value;
-                const zhLabel = opt.value === "shared" ? "共享工作区" : opt.value === "worktree" ? "独立工作树" : "临时目录";
                 return (
                   <BaseButton
                     selected={active()}
                     disabled={disabled()}
                     onPress={() => isolation.set(opt.value)}
-                    accessibilityLabel={`隔离方式：${zhLabel}`}
-                    class={`flex-1 items-center justify-center rounded-(--radius-sm) px-3 py-1.5 ${motionClasses.color} ${focusRingClass} ${
+                    accessibilityLabel={`隔离方式：${opt.label}`}
+                    class={`flex-1 items-center justify-center rounded-(--radius-sm) px-3 py-1.5 ${
+                      isRegular() ? "min-h-8" : "min-h-9"
+                    } ${motionClasses.color} ${focusRingClass} ${
                       active() ? "bg-surface-raised" : "bg-transparent enabled:hover:bg-surface-hover"
                     } disabled:opacity-40`}
                   >
                     <Text class={`text-[13px] leading-4 ${active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"}`}>
-                      {zhLabel}
+                      {opt.label}
                     </Text>
                   </BaseButton>
                 );
@@ -399,7 +400,9 @@ export function NewThreadDialog() {
                         selectedWorkspace.set(ws());
                         void loadRepo(ws());
                       }}
-                      class={`rounded-(--radius) px-2.5 py-1 ${motionClasses.color} ${focusRingClass} ${
+                      class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${
+                        isRegular() ? "min-h-8" : "min-h-9"
+                      } ${motionClasses.color} ${focusRingClass} ${
                         active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                       }`}
                     >
@@ -426,7 +429,9 @@ export function NewThreadDialog() {
                       <BaseButton
                         selected={active()}
                         onPress={() => baseRef.set(branch())}
-                        class={`rounded-(--radius) px-2 py-1 ${motionClasses.color} ${focusRingClass} ${
+                        class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${
+                          isRegular() ? "min-h-8" : "min-h-9"
+                        } ${motionClasses.color} ${focusRingClass} ${
                           active() ? "bg-surface-hover" : "bg-surface-soft hover:bg-surface-hover"
                         }`}
                       >

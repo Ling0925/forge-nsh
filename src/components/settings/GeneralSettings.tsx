@@ -192,7 +192,7 @@ export function GeneralSettings() {
                       onChange={(event) => updateGeneralDraft({ contextBudgetTokens: event.value })}
                     />
                   </View>
-                  <Text class={textClasses.secondary}>tokens</Text>
+                  <Text class={textClasses.secondary}>Token</Text>
                 </View>
               </Field>
             </View>

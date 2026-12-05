@@ -2040,7 +2040,7 @@ export function exportActiveSessionMarkdown(): string | undefined {
   const snap = activeSnapshot();
   if (!snap) return undefined;
   const lines: string[] = [
-    `# ${snap.title || "Forge Thread"}`,
+    `# ${snap.title || "未命名对话"}`,
     "",
     `- Workspace: \`${snap.workspace}\``,
     `- Model: \`${snap.model}\``,

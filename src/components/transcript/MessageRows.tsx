@@ -381,7 +381,7 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
           onPress={() => open.update((value) => !value)}
           accessibilityLabel={isLive() ? "展开或收起实时思考" : "展开或收起思考过程"}
           class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-          style={{ minHeight: 32 }}
+          style={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
         >
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
             <Icon name="brain" size="xs" tone="muted" />

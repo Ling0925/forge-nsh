@@ -94,7 +94,7 @@ export function QuickOpenDialog() {
 
   const handleKeyDown = (event: KeyEvent) => {
     const list = results();
-    if (event.key === "Escape") {
+    if (event.key === "Escape" || event.key === "escape") {
       close();
       return;
     }
@@ -125,7 +125,7 @@ export function QuickOpenDialog() {
       class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-20 px-4" : "mt-6 px-2.5"}`}
     >
       <View
-        captureKeys={["up", "down", "shift+enter", "escape"]}
+        captureKeys={["up", "down", "shift+enter"]}
         onKeyDown={handleKeyDown}
         class="overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
         style={{ boxShadow: elevatedShadow() }}
@@ -178,7 +178,9 @@ export function QuickOpenDialog() {
                       selected={active()}
                       onPress={() => openFile(relPath())}
                       accessibilityLabel={`打开 ${relPath()}`}
-                      class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} ${focusRingClass}`}
+                      class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 ${
+                        isRegular() ? "min-h-8" : "min-h-9"
+                      } ${motionClasses.color} ${focusRingClass}`}
                     >
                       <Icon name="file" size="xs" tone={active() ? "accent" : "muted"} />
                       <Text

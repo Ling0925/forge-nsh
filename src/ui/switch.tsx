@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { horizontalSizeClass, Text, View } from "nsh";
 import { Switch as BaseSwitch } from "nsh/base";
 import { focusRingClass, motionClasses, subtleShadow, textClasses } from "../theme";
 
@@ -20,7 +20,9 @@ export function Switch(props: UiSwitchProps) {
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       onChange={(event) => props.onChange(event.checked)}
-      class={`flex-row items-center gap-2.5 rounded-(--radius) ${focusRingClass} ${props.class ?? ""}`}
+      class={`flex-row items-center gap-2.5 rounded-(--radius) ${
+        horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
+      } ${focusRingClass} ${props.class ?? ""}`}
       trackClass={`h-5 w-9 shrink-0 flex-row items-center rounded-full border border-transparent bg-input p-0.5 ${motionClasses.color} checked:bg-primary disabled:opacity-50`}
       thumbClass="size-4 rounded-full bg-background transition-transform duration-150 motion-reduce:transition-none checked:translate-x-4"
       thumbStyle={{ boxShadow: subtleShadow() }}

@@ -335,7 +335,7 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
           class={`w-full flex-row items-center gap-2 px-3 py-1.5 ${motionClasses.color} ${focusRingClass} ${
             isError() ? "enabled:hover:bg-danger-soft/60" : "enabled:hover:bg-surface-hover"
           }`}
-          style={{ minHeight: 32 }}
+          style={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
         >
           <View class={`size-1.5 shrink-0 rounded-full ${statusDotClass(props.call.status)}`} />
           <Icon name={props.call.icon} size="xs" tone={isError() ? "danger" : "muted"} />
@@ -413,7 +413,7 @@ export function ToolGroupRow(props: { item: ToolGroupTranscriptItem; embedded?: 
             onPress={() => groupOpen.update((value) => !value)}
             accessibilityLabel={`展开或收起 ${props.item.calls.length} 个工具步骤`}
             class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-            style={{ minHeight: 32 }}
+            style={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
           >
             <View class="min-w-0 flex-1 flex-row items-center gap-2">
               <View class={`size-1.5 shrink-0 rounded-full ${dotClass()}`} />
