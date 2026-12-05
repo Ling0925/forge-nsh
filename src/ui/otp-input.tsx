@@ -1,4 +1,5 @@
 import { OtpInput } from "nsh/base";
+import { ARIA_LABELS } from "../copy";
 import { motionClasses } from "../theme";
 
 export interface OtpCodeInputProps {
@@ -22,7 +23,7 @@ export function OtpCodeInput(props: OtpCodeInputProps) {
       groups={props.groups ?? 2}
       value={props.value}
       disabled={props.disabled}
-      accessibilityLabel={props.accessibilityLabel ?? "6-digit verification code"}
+      accessibilityLabel={props.accessibilityLabel ?? ARIA_LABELS.otpCodeInput}
       class="w-full flex-row items-center justify-center gap-3"
       groupClass="flex-row items-center gap-1.5"
       cellClass={`h-11 w-10 items-center justify-center rounded-(--radius-lg) border border-input bg-surface-inset font-mono text-[18px] font-semibold leading-6 text-foreground ${motionClasses.color} data-filled:border-primary data-filled:bg-primary-soft/50 focus:border-primary focus:outline-2 focus:outline-ring/40 disabled:opacity-50`}

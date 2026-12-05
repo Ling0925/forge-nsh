@@ -1,4 +1,12 @@
 import { Text, View } from "nsh";
+import { Radio, RadioGroup } from "nsh/base";
+import {
+  ARIA_LABELS,
+  ariaPermissionOption,
+  PERMISSION_OPTIONS_ZH,
+  REASONING_OPTIONS_ZH,
+  THEME_OPTIONS_ZH,
+} from "../../copy";
 import type { PermissionPreference, ReasoningEffort, ThemePreference } from "../../protocol";
 import {
   generalDirty,
@@ -12,7 +20,7 @@ import {
   updateGeneralDraft,
 } from "../../settings";
 import { settingsWritable } from "../../store";
-import { textClasses } from "../../theme";
+import { focusRingClass, motionClasses, textClasses } from "../../theme";
 import {
   Button,
   Card,
@@ -25,67 +33,44 @@ import {
   type IconName,
   OptionSelect,
   SegmentedControl,
-  Surface,
 } from "../../ui";
 import { Field, SaveStatusLine, SettingsInput, ValidationList } from "./SettingsControls";
 
-const themeOptions: readonly { value: ThemePreference; label: string }[] = [
-  { value: "system", label: "System" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-];
-
-const reasoningOptions: readonly { value: ReasoningEffort; title: string }[] = [
-  { value: "default", title: "Model default" },
-  { value: "none", title: "Off" },
-  { value: "minimal", title: "Minimal" },
-  { value: "low", title: "Low" },
-  { value: "medium", title: "Medium" },
-  { value: "high", title: "High" },
-  { value: "xhigh", title: "Extra high" },
-  { value: "max", title: "Maximum" },
-];
-
 const timeoutPresets = [
-  { value: "15000", label: "15s" },
-  { value: "30000", label: "30s" },
-  { value: "60000", label: "1m" },
-  { value: "120000", label: "2m" },
-  { value: "300000", label: "5m" },
-  { value: "600000", label: "10m" },
+  { value: "15000", label: "15秒" },
+  { value: "30000", label: "30秒" },
+  { value: "60000", label: "1分钟" },
+  { value: "120000", label: "2分钟" },
+  { value: "300000", label: "5分钟" },
+  { value: "600000", label: "10分钟" },
 ] as const;
 
-const permissionOptions: readonly {
-  value: PermissionPreference;
-  title: string;
-  subtitle: string;
-  icon: IconName;
-}[] = [
-  { value: "readonly", title: "Read only", subtitle: "Inspect code safely", icon: "file" },
-  { value: "workspace", title: "Ask", subtitle: "Prompt before commands", icon: "shield" },
-  { value: "unrestricted", title: "Auto", subtitle: "Full autonomous execution", icon: "bolt" },
-];
+const permissionIcons: Record<PermissionPreference, IconName> = {
+  readonly: "file",
+  workspace: "shield",
+  unrestricted: "bolt",
+};
 
 function PermissionCards(props: { disabled?: boolean }) {
   return (
-    <View class="flex-row flex-wrap gap-2" role="radiogroup" accessibilityLabel="Default permission">
-      {permissionOptions.map((option) => {
+    <RadioGroup class="flex-row flex-wrap gap-2" accessibilityLabel={ARIA_LABELS.defaultPermissionGroup}>
+      {PERMISSION_OPTIONS_ZH.map((option) => {
         const active = () => generalDraft().defaultPermission === option.value;
         return (
-          <Button
-            variant="outline"
-            size="sm"
-            selected={active()}
+          <Radio
+            checked={active()}
             disabled={props.disabled}
-            onPress={() => updateGeneralDraft({ defaultPermission: option.value })}
-            class={`min-w-[140px] flex-1 items-start justify-between rounded-(--radius-lg) px-3 py-2.5 text-left ${
+            onChange={(event) => {
+              if (event.checked) updateGeneralDraft({ defaultPermission: option.value });
+            }}
+            class={`min-w-[140px] flex-1 flex-row items-start justify-between rounded-(--radius-lg) border px-3 py-2.5 text-left ${motionClasses.color} ${focusRingClass} ${
               active() ? "border-primary bg-primary-soft/60" : "border-border bg-background hover:bg-surface-hover"
-            }`}
-            accessibilityLabel={`${option.title} permission`}
+            } disabled:opacity-50`}
+            accessibilityLabel={ariaPermissionOption(option.title)}
           >
             <View class="min-w-0 flex-1 gap-1">
               <View class="flex-row items-center gap-1.5">
-                <Icon name={option.icon} size="xs" tone={active() ? "accent" : "muted"} />
+                <Icon name={permissionIcons[option.value]} size="xs" tone={active() ? "accent" : "muted"} />
                 <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-foreground" : "font-medium text-foreground"}`}>
                   {option.title}
                 </Text>
@@ -95,10 +80,10 @@ function PermissionCards(props: { disabled?: boolean }) {
             <If when={active()}>
               <Icon name="check" size="xs" tone="accent" />
             </If>
-          </Button>
+          </Radio>
         );
       })}
-    </View>
+    </RadioGroup>
   );
 }
 
@@ -110,15 +95,15 @@ export function GeneralSettings() {
 
       <Card soft>
         <CardHeader>
-          <CardTitle>Appearance & Execution</CardTitle>
-          <CardDescription>Configure visual theme and default command approval behavior.</CardDescription>
+          <CardTitle>外观与执行权限</CardTitle>
+          <CardDescription>配置界面外观主题与默认命令审批策略。</CardDescription>
         </CardHeader>
         <CardContent>
           <Field label="外观主题">
             <SegmentedControl
               accessibilityLabel="外观主题"
               value={generalDraft().theme}
-              options={themeOptions}
+              options={THEME_OPTIONS_ZH}
               disabled={disabled()}
               onChange={(value) => updateGeneralDraft({ theme: value as ThemePreference })}
             />
@@ -149,7 +134,7 @@ export function GeneralSettings() {
             <View style={{ width: 220, maxWidth: "100%" }}>
               <OptionSelect
                 accessibilityLabel="默认推理深度"
-                items={reasoningOptions}
+                items={REASONING_OPTIONS_ZH}
                 value={generalDraft().reasoningEffort}
                 disabled={disabled()}
                 onChange={(value) => updateGeneralDraft({ reasoningEffort: (value ?? "default") as ReasoningEffort })}

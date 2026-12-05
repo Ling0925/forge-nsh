@@ -156,7 +156,7 @@ export async function registerOrchestratorMcp(): Promise<void> {
         requestTimeoutMs: 30000,
       },
     });
-    integrationsNotice.set("Registered Forge Orchestrator MCP");
+    integrationsNotice.set("已注册 Forge 编排 MCP 服务");
     await refreshIntegrations();
   } catch (error) {
     integrationsError.set(errorText(error));
@@ -187,7 +187,7 @@ export async function registerStdioMcp(input: {
         enabled: true,
       },
     });
-    integrationsNotice.set(`Registered ${input.label.trim()}`);
+    integrationsNotice.set(`已注册 ${input.label.trim()}`);
     await refreshIntegrations();
     return true;
   } catch (error) {
@@ -294,7 +294,7 @@ export async function runHerdrTerminal(input: { command: string; machine?: strin
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
     });
-    integrationsNotice.set(`Started "${input.command}" on ${input.machine || "local"}`);
+    integrationsNotice.set(`已在 ${input.machine === "local" || !input.machine ? "本机" : input.machine} 启动「${input.command}」`);
     await refreshHerdr();
   } catch (error) {
     integrationsError.set(errorText(error));

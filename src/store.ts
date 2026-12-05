@@ -1,4 +1,5 @@
 import { batch, computed, setColorScheme, signal, Storage } from "nsh";
+import { describeToolTitleZh, ptyReasonLabelZh } from "./copy";
 import {
   type AggregatedFileChange,
   aggregateSessionChanges,
@@ -517,7 +518,7 @@ export const activeSnapshot = computed<SessionSnapshot | undefined>(() => {
     return {
       version: 1,
       id,
-      title: meta.title || meta.preset || "Terminal",
+      title: meta.title || meta.preset || "终端",
       workspace: meta.worktreePath || meta.workspace,
       originWorkspace: meta.repoRoot || meta.workspace,
       model: meta.machine ? `hc:${meta.machine}` : (meta.preset || "terminal"),
@@ -652,7 +653,7 @@ export const sortedSessions = computed<readonly SessionSummary[]>(() => {
     syntheticPty.push({
       version: 1,
       id: meta.sessionId,
-      title: meta.title || meta.preset || "Terminal",
+      title: meta.title || meta.preset || "终端",
       workspace: meta.worktreePath || meta.workspace,
       originWorkspace: meta.repoRoot || meta.workspace,
       model: meta.machine ? `hc:${meta.machine}` : (meta.preset || "terminal"),
@@ -732,10 +733,10 @@ export function attentionFor(session: SessionSummary): SessionAttention {
       const childStatus = childRun?.status ?? child.status;
       if (childRun?.pendingApproval || childStatus === "awaiting_approval") {
         if (ATTENTION_PRIORITY.blocked < ATTENTION_PRIORITY[result.state]) {
-          result = { state: "blocked", reason: "Sub-agent approve", needsInbox: true, dismissable: false };
+          result = { state: "blocked", reason: "子代理待审批", needsInbox: true, dismissable: false };
         }
       } else if (childStatus === "running" && ATTENTION_PRIORITY.working < ATTENTION_PRIORITY[result.state]) {
-        result = { state: "working", reason: "Sub-agent working", needsInbox: true, dismissable: false };
+        result = { state: "working", reason: "子代理执行中", needsInbox: true, dismissable: false };
       }
     }
   }
@@ -746,7 +747,7 @@ export function attentionFor(session: SessionSummary): SessionAttention {
     const activePane = blockedPane ?? panesForThread(session.id).find((p) => p.state === ptyState);
     return {
       state: ptyState,
-      reason: activePane?.reason || (ptyState === "blocked" ? "Terminal" : ptyState === "working" ? "Running" : "Ready"),
+      reason: ptyReasonLabelZh(activePane?.reason) || (ptyState === "blocked" ? "终端" : ptyState === "working" ? "运行中" : "已就绪"),
       needsInbox: true,
       dismissable: ptyState === "done" || Boolean(activePane?.exited),
     };
@@ -1574,7 +1575,7 @@ export async function refreshProjects(): Promise<void> {
 }
 
 export async function saveProject(input: SaveProjectInput): Promise<Project> {
-  if (connectionState() !== "online") throw new Error("Forge Core is offline.");
+  if (connectionState() !== "online") throw new Error("Forge Core 当前离线。");
   projectsBusy.set(true);
   lastError.set(undefined);
   try {
@@ -1598,7 +1599,7 @@ export async function saveProject(input: SaveProjectInput): Promise<Project> {
 }
 
 export async function removeProject(input: RemoveProjectInput): Promise<Project> {
-  if (connectionState() !== "online") throw new Error("Forge Core is offline.");
+  if (connectionState() !== "online") throw new Error("Forge Core 当前离线。");
   projectsBusy.set(true);
   lastError.set(undefined);
   try {
@@ -1823,7 +1824,7 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
           workspace: scratch.path,
         };
       } else if (effectiveIsolation === "worktree") {
-        if (!baseWorkspace) throw new Error("Select a Git workspace first");
+        if (!baseWorkspace) throw new Error("请先选择一个 Git 工作区");
         const modelSuffix = targetModels.length > 1 && model ? `-${model.split("/").pop()?.slice(0, 10) ?? idx}` : "";
         const wt = await gitCreateWorktree({
           repoPath: baseWorkspace,
@@ -1850,7 +1851,7 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
         const title = options.title?.trim() || (
           isRemoteHerdr
             ? `${options.herdrMachine}: ${options.herdrCommand || "shell"}`
-            : `${options.ptyPreset ?? "Terminal"} thread`
+            : `${options.ptyPreset ?? "终端"} 会话`
         );
         const fullMeta: ThreadMeta = {
           ...meta,
@@ -1925,7 +1926,7 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
         updateRun(snapshot.id, {
           runId: undefined,
           status: "running",
-          activity: "Starting run",
+          activity: "正在启动执行",
           permission: perm,
           streamingText: "",
           streamingReasoning: "",
@@ -1943,7 +1944,7 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
             runId: handle.runId,
             attemptInput,
             baselineMessages,
-            acceptedActivity: "Run accepted",
+            acceptedActivity: "已受理请求",
           });
           updateRun(snapshot.id, {
             runId: nextRun.runId,
@@ -2251,7 +2252,7 @@ export async function listProviderCatalog(
       ...(refresh ? { refresh: true } : {}),
     },
   });
-  if (result.type !== "catalog") throw new Error("Forge Core returned the wrong catalog response.");
+  if (result.type !== "catalog") throw new Error("Forge Core 返回了错误的模型目录响应。");
   return result;
 }
 
@@ -2259,7 +2260,7 @@ export async function listProviderPresets(): Promise<readonly PublicProviderPres
   const result = await client.rpc<ModelAccessResult>("modelAccess", {
     input: { type: "presets" },
   });
-  if (result.type !== "presets") throw new Error("Forge Core returned the wrong preset response.");
+  if (result.type !== "presets") throw new Error("Forge Core 返回了错误的预设响应。");
   return result.presets;
 }
 
@@ -2616,7 +2617,7 @@ export async function sendPrompt(): Promise<void> {
       runId: undefined,
       status: "running",
       error: undefined,
-      activity: "Starting run",
+      activity: "正在启动执行",
       permission: perm,
       currentTool: undefined,
       currentToolTarget: undefined,
@@ -2654,7 +2655,7 @@ export async function sendPrompt(): Promise<void> {
       runId: handle.runId,
       attemptInput,
       baselineMessages,
-      acceptedActivity: "Run accepted",
+      acceptedActivity: "已受理请求",
     });
     updateRun(sessionId, {
       runId: nextRun.runId,
@@ -2856,7 +2857,7 @@ export async function steerActive(): Promise<void> {
       prompt,
       ...(images.length > 0 ? { images } : {}),
     });
-    updateRun(sessionId, { activity: "Steering message delivered" });
+    updateRun(sessionId, { activity: "已发送补充指令" });
   } catch (error) {
     if (activeSessionId() === sessionId && !composerText().trim()) {
       composerText.set(prompt);
@@ -2945,7 +2946,7 @@ export async function cancelActive(): Promise<void> {
     } else {
       await client.rpc<boolean>("cancelSession", { sessionId });
     }
-    updateRun(sessionId, { status: "cancelled", activity: "Cancellation requested" });
+    updateRun(sessionId, { status: "cancelled", activity: "已请求停止" });
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
@@ -2997,7 +2998,7 @@ export async function answerChildApproval(
   if (connectionState() !== "online") return;
   const targetRunId = runId || runFor(childSessionId).runId;
   if (!targetRunId) {
-    lastError.set("Target run is no longer active.");
+    lastError.set("目标运行已结束。");
     return;
   }
   if (childApprovalBusy().has(approvalId)) return;
@@ -3013,7 +3014,7 @@ export async function answerChildApproval(
     updateRun(childSessionId, {
       pendingApproval: undefined,
       status: "running",
-      activity: approved ? "Approval granted" : "Approval denied",
+      activity: approved ? "已批准执行" : "已拒绝执行",
     });
     const botId = botSummary()?.id ?? botSessionId();
     if (botId) {
@@ -3024,7 +3025,7 @@ export async function answerChildApproval(
         childSessionId,
         runId: targetRunId,
         kind: "approval_resolved",
-        title: childSummary?.title ?? "Session",
+        title: childSummary?.title ?? "会话",
         ...(childSummary?.projectId ? { projectId: childSummary.projectId } : {}),
         workspace: childSummary?.workspace ?? workspace() ?? "",
         status: "running",
@@ -3036,7 +3037,7 @@ export async function answerChildApproval(
         [botId]: [...prev, { timestamp: new Date().toISOString(), notice: synthetic }],
       });
     }
-    showToast(approved ? "Approved action" : "Rejected action", { tone: approved ? "primary" : "neutral" });
+    showToast(approved ? "已批准操作" : "已拒绝操作", { tone: approved ? "primary" : "neutral" });
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
@@ -3062,7 +3063,7 @@ export async function answerApproval(approved: boolean): Promise<void> {
     updateRun(sessionId, {
       pendingApproval: undefined,
       status: "running",
-      activity: approved ? "Approval granted" : "Approval denied",
+      activity: approved ? "已批准执行" : "已拒绝执行",
     });
   } catch (error) {
     lastError.set(errorText(error));
@@ -3231,7 +3232,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
       currentTool: undefined,
       currentToolTarget: undefined,
       toolPreviewStats: undefined,
-      activity: "Thinking…",
+      activity: "正在思考…",
       error: undefined,
       model: event.model,
       permission: event.permission,
@@ -3390,7 +3391,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
         ...(typeof event.linesAdded === "number" ? { linesAdded: event.linesAdded } : {}),
         ...(typeof event.linesRemoved === "number" ? { linesRemoved: event.linesRemoved } : {}),
       },
-      activity: `Preparing ${event.name || "tool"}`,
+      activity: `正在准备 ${describeToolTitleZh(event.name || "tool")}`,
       lastEventAt: event.timestamp,
     });
     return;
@@ -3417,8 +3418,8 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
       currentToolTarget: info?.target || undefined,
       toolPreviewStats: undefined,
       activity: info
-        ? (info.target ? `${info.name} · ${info.target}` : `Running ${info.name}`)
-        : "Running tool",
+        ? (info.target ? `${describeToolTitleZh(info.name)} · ${info.target}` : `正在运行 ${describeToolTitleZh(info.name)}`)
+        : "正在运行工具",
       lastEventAt: event.timestamp,
     });
     queueRefresh(pending, sessionId);
@@ -3429,7 +3430,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
     updateRun(sessionId, {
       currentTool: undefined,
       currentToolTarget: undefined,
-      activity: event.result?.isError ? "Tool failed" : "Tool finished",
+      activity: event.result?.isError ? "工具执行失败" : "工具执行完成",
       lastEventAt: event.timestamp,
     });
     queueRefresh(pending, sessionId);
@@ -3439,7 +3440,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   if (event.type === "permission_changed" && event.permission) {
     updateRun(sessionId, {
       permission: event.permission,
-      activity: `Mode: ${permissionLabel(event.permission)}`,
+      activity: `权限模式：${permissionLabel(event.permission)}`,
       lastEventAt: event.timestamp,
     });
     return;
@@ -3449,7 +3450,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
     updateRun(sessionId, {
       status: "awaiting_approval",
       pendingApproval: event.request,
-      activity: "Approval required",
+      activity: "等待确认",
       lastEventAt: event.timestamp,
     });
     updateSummary(sessionId, { status: "awaiting_approval" });
@@ -3463,7 +3464,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
       updateRun(sessionId, {
         pendingApproval: undefined,
         status: "running",
-        activity: event.approved ? "Approval granted" : "Approval denied",
+        activity: event.approved ? "已批准执行" : "已拒绝执行",
         lastEventAt: event.timestamp,
       });
     } else {
@@ -3474,7 +3475,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
 
   if (event.type === "provider_retry") {
     updateRun(sessionId, {
-      activity: `Retrying provider request (${event.attempt ?? 1}/${event.maxAttempts ?? 5})`,
+      activity: `正在重试模型请求 (${event.attempt ?? 1}/${event.maxAttempts ?? 5})`,
       lastEventAt: event.timestamp,
     });
     return;

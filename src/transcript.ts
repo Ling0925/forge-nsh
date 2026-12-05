@@ -1,3 +1,4 @@
+import { describeToolTitleZh } from "./copy";
 import { clampText, compactPath, oneLine, shortId } from "./format";
 import type {
   DiffPatch,
@@ -248,82 +249,70 @@ export function extractCommandActivity(call: ToolCall): { command: string; cwd: 
 }
 
 export function describeTool(name: string): { label: string; category: ToolCategory; icon: IconName } {
+  const label = describeToolTitleZh(name);
   switch (name) {
     case "read_file":
-      return { label: "Read", category: "read", icon: "file" };
+      return { label, category: "read", icon: "file" };
     case "list_files":
     case "list_directory":
-      return { label: "List", category: "read", icon: "folder" };
+      return { label, category: "read", icon: "folder" };
     case "search_files":
     case "grep":
     case "glob":
     case "find_files":
-      return { label: "Search", category: "read", icon: "search" };
+      return { label, category: "read", icon: "search" };
     case "lsp":
-      return { label: "LSP", category: "read", icon: "code" };
+      return { label, category: "read", icon: "code" };
     case "git_status":
-      return { label: "Git status", category: "read", icon: "git-branch" };
     case "git_diff":
-      return { label: "Git diff", category: "read", icon: "git-branch" };
     case "git_log":
-      return { label: "Git log", category: "read", icon: "git-branch" };
+      return { label, category: "read", icon: "git-branch" };
     case "get_memory":
     case "search_memory":
-      return { label: "Memory", category: "read", icon: "brain" };
+      return { label, category: "read", icon: "brain" };
     case "edit_file":
     case "patch_file":
     case "apply_patch":
-      return { label: "Edit", category: "write", icon: "edit" };
+      return { label, category: "write", icon: "edit" };
     case "write_file":
-      return { label: "Write", category: "write", icon: "code" };
     case "append_file":
-      return { label: "Append", category: "write", icon: "code" };
+      return { label, category: "write", icon: "code" };
     case "delete_file":
-      return { label: "Delete", category: "write", icon: "trash" };
+      return { label, category: "write", icon: "trash" };
     case "run_command":
-      return { label: "Run", category: "command", icon: "terminal" };
     case "command_task":
-      return { label: "Task", category: "command", icon: "terminal" };
     case "read_command_output":
-      return { label: "Output", category: "command", icon: "terminal" };
+      return { label, category: "command", icon: "terminal" };
     case "web_search":
-      return { label: "Web search", category: "web", icon: "search" };
+      return { label, category: "web", icon: "search" };
     case "web_fetch":
     case "fetch_url":
-      return { label: "Fetch", category: "web", icon: "arrow-up-right" };
+      return { label, category: "web", icon: "arrow-up-right" };
     case "spawn_agent":
     case "async_task":
-      return { label: "Agent", category: "agent", icon: "bot" };
     case "bot_dispatch":
-      return { label: "Dispatch", category: "agent", icon: "bot" };
+      return { label, category: "agent", icon: "bot" };
     case "bot_list_projects":
-      return { label: "Projects", category: "read", icon: "layers" };
+      return { label, category: "read", icon: "layers" };
     case "bot_list_sessions":
-      return { label: "Sessions", category: "read", icon: "inbox" };
+      return { label, category: "read", icon: "inbox" };
     case "bot_read_session":
-      return { label: "Inspect session", category: "read", icon: "info" };
+      return { label, category: "read", icon: "info" };
     case "bot_answer_approval":
-      return { label: "Approval", category: "agent", icon: "shield" };
+      return { label, category: "agent", icon: "shield" };
     case "bot_cancel_session":
-      return { label: "Stop session", category: "agent", icon: "close" };
+      return { label, category: "agent", icon: "close" };
     case "bot_archive_session":
-      return { label: "Archive session", category: "agent", icon: "folder" };
+      return { label, category: "agent", icon: "folder" };
     case "update_plan":
-      return { label: "Plan", category: "agent", icon: "compass" };
+      return { label, category: "agent", icon: "compass" };
     default: {
       if (name.startsWith("browser_")) {
-        return { label: "Browser", category: "web", icon: "compass" };
+        return { label, category: "web", icon: "compass" };
       }
       if (name.startsWith("mcp__")) {
-        const parts = name.slice(5).split("__").filter(Boolean);
-        return {
-          label: parts.length ? parts.join(" / ") : "MCP",
-          category: "other",
-          icon: "layers",
-        };
+        return { label, category: "other", icon: "layers" };
       }
-      const normalized = name.replace(/_/g, " ").trim();
-      const label = normalized ? normalized.charAt(0).toUpperCase() + normalized.slice(1) : "Tool";
       return { label, category: "other", icon: "sparkles" };
     }
   }

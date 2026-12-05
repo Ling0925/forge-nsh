@@ -1,3 +1,5 @@
+import { permissionLabelZh, statusLabelZh } from "./copy";
+
 export function shortId(id: string | undefined, length = 8): string {
   if (!id) return "—";
   return id.length <= length ? id : id.slice(0, length);
@@ -54,25 +56,11 @@ export function formatNumber(value: number | undefined): string {
 }
 
 export function statusLabel(status: string | undefined): string {
-  switch (status) {
-    case "running": return "运行中";
-    case "awaiting_approval": return "待审批";
-    case "completed": return "已完成";
-    case "cancelled": return "已取消";
-    case "failed": return "执行失败";
-    case "interrupted": return "已中断";
-    case "idle": return "空闲";
-    default: return "空闲";
-  }
+  return statusLabelZh(status);
 }
 
 export function permissionLabel(permission: string | undefined): string {
-  switch (permission) {
-    case "unrestricted": return "自动";
-    case "workspace": return "询问";
-    case "readonly": return "只读";
-    default: return "询问";
-  }
+  return permissionLabelZh(permission);
 }
 
 export function errorText(error: unknown): string {

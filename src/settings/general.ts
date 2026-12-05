@@ -88,9 +88,9 @@ export function resetGeneralDraft(): void {
 }
 
 function validateGeneralDraft(draft: GeneralDraft) {
-  const timeout = parseIntegerOption(draft.requestTimeoutMs, "Request timeout", 1000, 600000);
-  const budget = parseIntegerOption(draft.contextBudgetTokens, "Context budget", 4096, 10000000, true);
-  const chars = parseIntegerOption(draft.contextBudgetChars, "Legacy character budget", 4096, 2000000);
+  const timeout = parseIntegerOption(draft.requestTimeoutMs, "空闲请求超时", 1000, 600000);
+  const budget = parseIntegerOption(draft.contextBudgetTokens, "上下文压缩预算", 4096, 10000000, true);
+  const chars = parseIntegerOption(draft.contextBudgetChars, "字符预算回退", 4096, 2000000);
   const fieldErrors: GeneralFieldErrors = {
     ...(timeout.error ? { requestTimeoutMs: timeout.error } : {}),
     ...(budget.error ? { contextBudgetTokens: budget.error } : {}),
@@ -107,7 +107,7 @@ function buildGeneralPatch(): {
 } {
   const current = original();
   const draft = generalDraft();
-  if (!current) return { patch: {}, errors: ["Settings are not loaded yet."], fieldErrors: {} };
+  if (!current) return { patch: {}, errors: ["设置尚未加载完成。"], fieldErrors: {} };
 
   const { timeout, budget, chars, fieldErrors, errors } = validateGeneralDraft(draft);
   if (errors.length) return { patch: {}, errors, fieldErrors };
@@ -139,7 +139,7 @@ export async function saveGeneralSettings(): Promise<boolean> {
   if (errors.length) {
     generalValidation.set(errors);
     generalFieldErrors.set(fieldErrors);
-    generalStatus.set({ state: "error", message: "Check the highlighted values." });
+    generalStatus.set({ state: "error", message: "请检查高亮标记的参数值。" });
     return false;
   }
   if (!Object.keys(patch).length) {
@@ -152,13 +152,13 @@ export async function saveGeneralSettings(): Promise<boolean> {
   try {
     const settings = await saveSettings({ settings: patch });
     adoptGeneralSettings(settings, true);
-    generalStatus.set({ state: "saved", message: "General settings saved." });
+    generalStatus.set({ state: "saved", message: "通用设置已保存。" });
     markSaved();
     return true;
   } catch (error) {
     generalStatus.set({
       state: "error",
-      message: `Not saved; your edits are still here. ${errorText(error)}`,
+      message: `保存失败，当前修改仍保留：${errorText(error)}`,
     });
     return false;
   }

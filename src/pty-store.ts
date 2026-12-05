@@ -134,7 +134,7 @@ export async function checkAuthAndAutoPair(): Promise<boolean> {
       }
       if (pairToken) {
         try {
-          status = await authPair({ token: pairToken, label: "Web Browser" });
+          status = await authPair({ token: pairToken, label: "Web 浏览器" });
         } catch (err) {
           authError.set(errorText(err));
         }
@@ -160,7 +160,7 @@ export async function submitPairingCode(code: string): Promise<boolean> {
   authBusy.set(true);
   authError.set(undefined);
   try {
-    const status = await authPair({ code: cleaned, label: "Web Browser" });
+    const status = await authPair({ code: cleaned, label: "Web 浏览器" });
     authState.set(status);
     return status.authenticated;
   } catch (err) {

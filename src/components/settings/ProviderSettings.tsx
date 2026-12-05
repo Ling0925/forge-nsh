@@ -1,4 +1,5 @@
 import { horizontalSizeClass, Text, View } from "nsh";
+import { ARIA_LABELS, ariaEditProviderSource } from "../../copy";
 import type { ProviderProtocol, PublicProviderSource } from "../../protocol";
 import {
   activateProviderSource,
@@ -55,9 +56,9 @@ function compactEndpoint(value: string): string {
 }
 
 function sourceKeyLabel(source: PublicProviderSource): string {
-  if (source.hasApiKey) return "Key saved";
-  if (source.credentials?.some((credential) => credential.type === "account")) return "Account";
-  return "No key";
+  if (source.hasApiKey) return "已保存密钥";
+  if (source.credentials?.some((credential) => credential.type === "account")) return "账号认证";
+  return "未设置密钥";
 }
 
 function canWrite(): boolean {
@@ -80,7 +81,7 @@ function SourceCard(props: { source: PublicProviderSource }) {
           variant="ghost"
           class="min-w-0 flex-1 items-start justify-start px-0 py-0 text-left enabled:hover:bg-transparent"
           onPress={() => void selectProviderSource(id)}
-          accessibilityLabel={`Edit provider source ${props.source.label}`}
+          accessibilityLabel={ariaEditProviderSource(props.source.label)}
         >
           <View class="min-w-0 flex-1 gap-1">
             <View class="flex-row flex-wrap items-center gap-1.5">
@@ -91,7 +92,7 @@ function SourceCard(props: { source: PublicProviderSource }) {
                 {props.source.label}
               </Text>
               <If when={active()}>
-                <Badge dot tone="primary" label="Active" />
+                <Badge dot tone="primary" label="当前使用" />
               </If>
               <Badge tone="neutral" label={sourceKeyLabel(props.source)} />
             </View>
@@ -105,7 +106,7 @@ function SourceCard(props: { source: PublicProviderSource }) {
             variant="outline"
             size="xs"
             icon="refresh"
-            label={catalogState()?.loading ? "Refreshing…" : "Refresh models"}
+            label={catalogState()?.loading ? "刷新中…" : "刷新模型"}
             busy={catalogState()?.loading === true}
             disabled={!canWrite() || catalogState()?.loading === true}
             onPress={() => void refreshProviderCatalog(id, true)}
@@ -114,7 +115,7 @@ function SourceCard(props: { source: PublicProviderSource }) {
             <Button
               variant="secondary"
               size="xs"
-              label="Set active"
+              label="设为当前"
               disabled={!canWrite()}
               onPress={() => void activateProviderSource(id)}
             />
@@ -137,12 +138,12 @@ function SourceList() {
         when={providerSources().length > 0}
         else={(
           <Surface variant="soft" class="items-center gap-3 p-4">
-            <Text class={textClasses.body}>No provider sources</Text>
+            <Text class={textClasses.body}>暂无模型来源</Text>
             <Button
               variant="primary"
               size="xs"
               icon="plus"
-              label="Add source"
+              label="添加来源"
               disabled={!canWrite()}
               onPress={startNewProviderSource}
             />
@@ -167,12 +168,12 @@ function CatalogPicker() {
   return (
     <View class="gap-2">
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-[12px] font-medium leading-4 text-foreground">Catalog</Text>
+        <Text class="text-[12px] font-medium leading-4 text-foreground">模型目录</Text>
         <Button
           variant="outline"
           size="xs"
           icon="refresh"
-          label={state()?.loading ? "Refreshing…" : "Refresh"}
+          label={state()?.loading ? "刷新中…" : "刷新"}
           busy={state()?.loading === true}
           disabled={!canWrite() || draft()?.isNew === true || state()?.loading === true}
           onPress={() => void refreshProviderCatalog(id(), true)}
@@ -183,10 +184,10 @@ function CatalogPicker() {
       </If>
       <If when={items().length > 0}>
         <OptionSelect
-          accessibilityLabel="Choose a catalog model"
+          accessibilityLabel={ARIA_LABELS.chooseCatalogModel}
           items={items()}
           value={selectedValue()}
-          placeholder="Select a model…"
+          placeholder="选择模型…"
           searchable
           disabled={!canWrite()}
           onChange={(value) => {
@@ -209,24 +210,24 @@ function ProviderEditor() {
   const canSave = () => providerDirty() && providerProblems().length === 0 && canWrite();
   const chosenPreset = () => providerPresets().find((item) => item.id === (draft()?.preset ?? ""));
   const presetItems = () => [
-    { value: "", title: "Custom endpoint" },
+    { value: "", title: "自定义地址" },
     ...providerPresets().map((item) => ({ value: item.id, title: item.name })),
   ];
   const regionItems = () => [
-    { value: "", title: "Default" },
+    { value: "", title: "默认" },
     ...(chosenPreset()?.regions ?? []).map((item) => ({ value: item.id, title: item.name })),
   ];
   return (
     <If when={draft() !== undefined}>
       <Surface variant="soft" class="group gap-3.5 p-4">
         <View class="flex-row flex-wrap items-center justify-between gap-2">
-          <Text class={textClasses.title}>{draft()?.isNew ? "New source" : draft()?.label || "Source"}</Text>
+          <Text class={textClasses.title}>{draft()?.isNew ? "新建模型来源" : draft()?.label || "模型来源"}</Text>
           <View class="flex-row flex-wrap gap-1.5">
             <If when={!draft()?.isNew}>
-              <Badge tone="neutral" label={`rev ${draft()?.revision ?? 0}`} />
+              <Badge tone="neutral" label={`版本 ${draft()?.revision ?? 0}`} />
             </If>
             <If when={coreSettings()?.activeSourceId === draft()?.id}>
-              <Badge tone="primary" label="Active" />
+              <Badge tone="primary" label="当前使用" />
             </If>
           </View>
         </View>
@@ -236,25 +237,25 @@ function ProviderEditor() {
         <View class="flex-row flex-wrap gap-3">
           <View class="min-w-[180px] flex-1">
             <Field
-              label="Preset"
+              label="预设服务商"
               error={providerPresetState().error}
             >
               <OptionSelect
-                accessibilityLabel="Provider preset"
+                accessibilityLabel={ARIA_LABELS.providerPreset}
                 items={presetItems()}
                 value={draft()?.preset ?? ""}
                 disabled={disabled()}
                 searchable
-                placeholder={providerPresetState().loading ? "Loading…" : "Preset"}
+                placeholder={providerPresetState().loading ? "加载中…" : "选择预设"}
                 onChange={(value) => selectProviderPreset(value ?? "")}
               />
             </Field>
           </View>
           <If when={(chosenPreset()?.regions?.length ?? 0) > 0}>
             <View style={{ width: 220, maxWidth: "100%" }}>
-              <Field label={chosenPreset()?.regionLabel ?? "Region"}>
+              <Field label={chosenPreset()?.regionLabel ?? "服务区域"}>
                 <OptionSelect
-                  accessibilityLabel="Provider region"
+                  accessibilityLabel={ARIA_LABELS.providerRegion}
                   items={regionItems()}
                   value={draft()?.region ?? ""}
                   disabled={disabled()}
@@ -267,22 +268,22 @@ function ProviderEditor() {
 
         <View class="flex-row flex-wrap gap-3">
           <View class="min-w-[180px] flex-1">
-            <Field label="Name">
+            <Field label="来源名称">
               <SettingsInput
                 value={draft()?.label ?? ""}
                 readonly={disabled()}
-                placeholder="OpenAI, Anthropic…"
+                placeholder="例如 OpenAI、Anthropic…"
                 autoCorrect={false}
                 autoCapitalize="words"
-                accessibilityLabel="Provider source name"
+                accessibilityLabel={ARIA_LABELS.providerName}
                 onChange={(event) => updateProviderDraft({ label: event.value })}
               />
             </Field>
           </View>
           <View style={{ width: 240, maxWidth: "100%" }}>
-            <Field label="Protocol">
+            <Field label="接口协议">
               <OptionSelect
-                accessibilityLabel="Provider protocol"
+                accessibilityLabel={ARIA_LABELS.providerProtocol}
                 items={protocolOptions}
                 value={draft()?.apiMode ?? "chat-completions"}
                 disabled={disabled()}
@@ -293,7 +294,7 @@ function ProviderEditor() {
         </View>
 
         <Field
-          label="API base URL"
+          label="API 基础地址"
           error={endpointError() || undefined}
         >
           <SettingsInput
@@ -305,19 +306,19 @@ function ProviderEditor() {
             autoCorrect={false}
             autoCapitalize="none"
             autoComplete="url"
-            accessibilityLabel="Provider API base URL"
+            accessibilityLabel={ARIA_LABELS.providerBaseUrl}
             onChange={(event) => changeProviderBaseUrl(event.value)}
           />
         </Field>
 
-        <Field label="Model">
+        <Field label="模型 ID">
           <SettingsInput
             value={draft()?.model ?? ""}
             readonly={disabled()}
-            placeholder="model-id"
+            placeholder="例如 gpt-4o / claude-sonnet-4"
             autoCorrect={false}
             autoCapitalize="none"
-            accessibilityLabel="Provider model ID"
+            accessibilityLabel={ARIA_LABELS.providerModelId}
             onChange={(event) => updateProviderDraft({ model: event.value })}
           />
         </Field>
@@ -325,7 +326,7 @@ function ProviderEditor() {
         <CatalogPicker />
 
         <View class="gap-3">
-          <Field label="API key">
+          <Field label="API 密钥">
             <SettingsInput
               value={draft()?.apiKey ?? ""}
               readonly={disabled() || !draft()?.canEditKey || draft()?.clearKey === true}
@@ -335,10 +336,10 @@ function ProviderEditor() {
               autoComplete="off"
               placeholder={draft()?.canEditKey
                 ? draft()?.originalHasApiKey
-                  ? "Leave blank to keep saved key"
-                  : "API key"
-                : "Managed credential"}
-              accessibilityLabel="Provider API key"
+                  ? "留空则保留已保存的密钥"
+                  : "输入 API 密钥"
+                : "由账号凭据托管"}
+              accessibilityLabel={ARIA_LABELS.providerApiKey}
               onChange={(event) => updateProviderDraft({ apiKey: event.value, clearKey: false })}
             />
           </Field>
@@ -346,7 +347,7 @@ function ProviderEditor() {
             <Checkbox
               checked={draft()?.clearKey === true}
               disabled={disabled()}
-              label="Clear saved key"
+              label="清除已保存密钥"
               onChange={(event) => updateProviderDraft({ clearKey: event.checked, apiKey: event.checked ? "" : draft()?.apiKey ?? "" })}
             />
           </If>
@@ -362,7 +363,7 @@ function ProviderEditor() {
                 variant="danger"
                 size="xs"
                 icon="trash"
-                label="Delete"
+                label="删除"
                 disabled={!canWrite()}
                 onPress={() => void removeProviderSource(draft()?.id ?? "")}
               />
@@ -370,17 +371,17 @@ function ProviderEditor() {
             <Button
               variant="outline"
               size="xs"
-              label="Reset"
+              label="重置"
               disabled={!providerDirty() || disabled()}
               onPress={resetProviderDraft}
             />
-            <SaveStatusLine status={providerStatus()} idleText={providerDirty() ? "Unsaved changes" : ""} />
+            <SaveStatusLine status={providerStatus()} idleText={providerDirty() ? "有未保存更改" : ""} />
           </View>
           <Button
             variant="primary"
             size="sm"
             icon="check"
-            label={providerStatus().state === "saving" ? "Saving…" : "Save changes"}
+            label={providerStatus().state === "saving" ? "保存中…" : "保存更改"}
             busy={providerStatus().state === "saving"}
             disabled={!canSave()}
             onPress={() => void saveProviderSource()}
@@ -398,20 +399,20 @@ export function ProviderSettings() {
         <Surface variant="soft" class="flex-row items-center gap-2 p-3" role="alert">
           <Icon name="alert" size="xs" tone="accent" />
           <Text class="flex-1 text-[12px] leading-4 text-foreground">
-            FORGE_* environment override is active.
+            已启用 FORGE_* 环境变量覆盖，部分配置将由环境变量接管。
           </Text>
         </Surface>
       </If>
 
       <SettingsGroup
-        title="Provider sources"
+        title="模型来源列表"
         actions={(
           <If when={providerSources().length > 0}>
             <Button
               variant="secondary"
               size="xs"
               icon="plus"
-              label="Add source"
+              label="添加来源"
               disabled={!canWrite()}
               onPress={startNewProviderSource}
             />

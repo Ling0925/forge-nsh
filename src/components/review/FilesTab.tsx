@@ -1,5 +1,6 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Editor, ResizablePanel, ResizablePanelGroup, Tree, type TreeItem } from "nsh/base";
+import { ARIA_LABELS } from "../../copy";
 import { workspaceDisplayName } from "../../fleet";
 import { compactPath } from "../../format";
 import {
@@ -65,7 +66,7 @@ export function FilesTab() {
     <View class="min-h-0 flex-1 gap-3 px-3 py-3">
       <View class="flex-row items-center justify-between gap-2">
         <Text class="min-w-0 flex-1 text-[11.5px] font-semibold leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-          {fileRootPath() ? compactPath(fileRootPath(), 32) : "Files"}
+          {fileRootPath() ? compactPath(fileRootPath(), 32) : "文件"}
         </Text>
         <View class="flex-row items-center gap-1">
           <Button
@@ -73,8 +74,8 @@ export function FilesTab() {
             size="icon"
             class="size-6 min-h-6"
             onPress={() => quickOpenDialogOpen.set(true)}
-            accessibilityLabel="Quick open file"
-            tooltip="Quick open (⌘P)"
+            accessibilityLabel={ARIA_LABELS.quickOpenFile}
+            tooltip="快速打开 (⌘P)"
           >
             <Icon name="search" size="xs" tone="muted" />
           </Button>
@@ -87,8 +88,8 @@ export function FilesTab() {
               const current = fileRootPath();
               void loadWorkspaceDirectory(current && current !== "." ? current : undefined, true);
             }}
-            accessibilityLabel="Refresh workspace files"
-            tooltip="Refresh"
+            accessibilityLabel={ARIA_LABELS.refreshFiles}
+            tooltip="刷新"
           >
             <Icon name="refresh" size="xs" tone="muted" />
           </Button>
@@ -105,7 +106,7 @@ export function FilesTab() {
             }`}
           >
             <Text class={`text-[11px] leading-4 ${!fileRootPath() || fileRootPath() === "." ? "font-semibold text-accent-text" : "text-muted-foreground"}`}>
-              Primary · {workspaceDisplayName(activeProject()!.primaryWorkspace)}
+              主目录 · {workspaceDisplayName(activeProject()!.primaryWorkspace)}
             </Text>
           </BaseButton>
           <Each of={activeProject()!.additionalFolders} key={(folder) => folder}>

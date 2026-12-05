@@ -195,7 +195,7 @@ export function RenameThreadDialog() {
           onSubmit={() => void submit()}
           placeholder="输入线程名称"
           accessibilityLabel="线程名称"
-          class="rounded-(--radius) border border-input bg-background px-3 py-2 text-[14px] leading-5 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          class="rounded-(--radius) border border-input bg-background px-3 py-2 text-[14px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
         />
         <View class="flex-row items-center justify-end gap-2">
           <Button variant="ghost" size="sm" label="取消" onPress={close} />

@@ -1,5 +1,13 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
+import {
+  ARIA_LABELS,
+  ariaKillPane,
+  ariaOpenParentThread,
+  ariaOpenSubAgent,
+  ptyReasonLabelZh,
+  workItemStatusLabelZh,
+} from "../../copy";
 import { attentionDotClass } from "../../fleet";
 import { clampText, compactPath, formatTime, shortId, statusLabel } from "../../format";
 import { attachHerdrTerminal, herdrAvailable, herdrTerminals, integrationsBusy, refreshHerdr } from "../../integrations";
@@ -67,10 +75,10 @@ export function AgentsTab() {
     <Scroll class="min-h-0 flex-1" contentClass="gap-4 px-3 py-3">
       <If when={parentSession() !== undefined}>
         <View class="gap-1.5">
-          <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Parent thread</Text>
+          <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">父线程</Text>
           <BaseButton
             onPress={() => void selectSession(parentSession()!.id)}
-            accessibilityLabel={`Open parent thread ${parentSession()!.title}`}
+            accessibilityLabel={ariaOpenParentThread(parentSession()!.title)}
             class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) bg-surface-soft px-2.5 py-2 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
           >
             <View class="min-w-0 flex-1 flex-row items-center gap-2">
@@ -86,13 +94,13 @@ export function AgentsTab() {
 
       <If when={worktree() !== undefined || meta()?.isolation === "worktree"}>
         <View class="gap-1">
-          <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Worktree</Text>
+          <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">工作树</Text>
           <Text class="font-mono text-[11px] leading-4 text-foreground">
             {compactPath(meta()?.worktreePath || worktree()?.worktree || "—", 38)}
           </Text>
           <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground">
             {meta()?.branch ? `${meta()!.branch} · ` : ""}
-            base {shortId(meta()?.baseRevision || worktree()?.baseRevision, 10)}
+            基线 {shortId(meta()?.baseRevision || worktree()?.baseRevision, 10)}
           </Text>
         </View>
       </If>
@@ -100,7 +108,7 @@ export function AgentsTab() {
       <If when={advisors().length > 0}>
         <View class="gap-2">
           <Text class="text-[11px] font-semibold leading-4 text-foreground">
-            Pending questions ({advisors().length})
+            待确认问题 ({advisors().length})
           </Text>
           <Each of={advisors()} key={(req) => req.id}>
             {(req) => (
@@ -116,7 +124,7 @@ export function AgentsTab() {
                 <If when={Boolean(req().recommendation)}>
                   <View class="flex-row flex-wrap items-center justify-between gap-2 pt-0.5">
                     <Text class="min-w-0 flex-1 text-[11px] font-medium leading-4 text-foreground">
-                      Recommendation: {req().recommendation}
+                      建议方案：{req().recommendation}
                     </Text>
                     <Button
                       variant="secondary"
@@ -133,7 +141,7 @@ export function AgentsTab() {
                     onSubmit={() => void replyAdvisor(req().id, req().question, draftFor(req().id))}
                     placeholder="回复子代理问题…"
                     accessibilityLabel="回复子代理问题"
-                    class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2 py-1 text-[11.5px] leading-4 text-foreground"
+                    class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2 py-1 text-[11.5px] leading-4 text-foreground placeholder:text-dim-foreground"
                   />
                   <Button
                     variant="primary"
@@ -152,13 +160,13 @@ export function AgentsTab() {
       <View class="gap-2">
         <View class="flex-row items-center justify-between gap-2">
           <Text class="text-[11px] font-semibold leading-4 text-foreground">
-            Terminals & CLI panes ({panesForThread(activeSessionId()).length})
+            终端与 CLI 窗格 ({panesForThread(activeSessionId()).length})
           </Text>
           <Button
             variant="ghost"
             size="xs"
             icon="plus"
-            label="Shell"
+            label="终端"
             onPress={() => {
               const cwd = activeSnapshot()?.workspace || meta()?.worktreePath || meta()?.workspace || workspace();
               void spawnThreadPane({
@@ -173,7 +181,7 @@ export function AgentsTab() {
         </View>
         <If
           when={panesForThread(activeSessionId()).length > 0}
-          else={<Text class={textClasses.secondary}>No persistent terminals attached</Text>}
+          else={<Text class={textClasses.secondary}>暂无关联的持久化终端</Text>}
         >
           <View class="gap-1.5">
             <Each of={panesForThread(activeSessionId())} key={(p) => p.id}>
@@ -194,7 +202,7 @@ export function AgentsTab() {
                         <Button
                           variant="ghost"
                           size="xs"
-                          label="Restart"
+                          label="重启"
                           disabled={ptyBusy()}
                           onPress={() => void restartPaneById(pane().id)}
                         />
@@ -203,7 +211,7 @@ export function AgentsTab() {
                         <Button
                           variant="ghost"
                           size="xs"
-                          label="Settle"
+                          label="已处理"
                           onPress={() => void settlePaneById(pane().id)}
                         />
                       </If>
@@ -212,14 +220,14 @@ export function AgentsTab() {
                         size="icon"
                         class="size-5 min-h-5"
                         onPress={() => void closePane(pane().id)}
-                        accessibilityLabel={`Kill ${pane().title}`}
+                        accessibilityLabel={ariaKillPane(pane().title)}
                       >
                         <Icon name="close" size="xs" tone="muted" />
                       </Button>
                     </View>
                   </View>
                   <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-                    {pane().reason} · {pane().cols}×{pane().rows}
+                    {ptyReasonLabelZh(pane().reason)} · {pane().cols}×{pane().rows}
                   </Text>
                 </View>
               )}
@@ -230,12 +238,12 @@ export function AgentsTab() {
 
       <View class="gap-2">
         <Text class="text-[11px] font-semibold leading-4 text-foreground">
-          Sub-agents ({children().length})
+          子代理 ({children().length})
         </Text>
         <If
           when={children().length > 0 || liveAgents().length > 0}
           else={(
-            <Text class={textClasses.secondary}>No child agents spawned in this thread</Text>
+            <Text class={textClasses.secondary}>当前线程暂未派生子代理</Text>
           )}
         >
           <View class="gap-1.5">
@@ -246,7 +254,7 @@ export function AgentsTab() {
                 return (
                   <BaseButton
                     onPress={() => void selectSession(child().id)}
-                    accessibilityLabel={`Open sub-agent ${child().title}`}
+                    accessibilityLabel={ariaOpenSubAgent(child().title)}
                     class={`w-full gap-1 rounded-(--radius-lg) bg-surface-soft px-2.5 py-2 text-left hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                   >
                     <View class="flex-row items-center justify-between gap-2">
@@ -273,9 +281,9 @@ export function AgentsTab() {
         <View class="gap-2">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-[11px] font-semibold leading-4 text-foreground">
-              Herdr (hc) terminals ({herdrTerminals().length})
+              Herdr (hc) 终端 ({herdrTerminals().length})
             </Text>
-            <Button variant="ghost" size="xs" icon="refresh" onPress={() => void refreshHerdr()} accessibilityLabel="Refresh Herdr terminals" />
+            <Button variant="ghost" size="xs" icon="refresh" onPress={() => void refreshHerdr()} accessibilityLabel={ARIA_LABELS.refreshHerdr} />
           </View>
           <View class="gap-1.5">
             <Each of={herdrTerminals()} key={(t) => t.id}>
@@ -286,13 +294,13 @@ export function AgentsTab() {
                       {term().id} · {term().name}
                     </Text>
                     <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-                      {term().machine} · {term().state}
+                      {term().machine === "local" ? "本机" : term().machine} · {term().state === "live" ? "在线" : term().state === "exited" ? "已退出" : term().state}
                     </Text>
                   </View>
                   <Button
                     variant="secondary"
                     size="xs"
-                    label="Attach"
+                    label="连接"
                     disabled={integrationsBusy()}
                     onPress={() => void attachHerdrTerminal(term().id)}
                   />
@@ -306,7 +314,7 @@ export function AgentsTab() {
       <If when={workItems().length > 0}>
         <View class="gap-2">
           <Text class="text-[11px] font-semibold leading-4 text-foreground">
-            Super-agent work items ({workItems().length})
+            超级代理任务 ({workItems().length})
           </Text>
           <View class="gap-1.5">
             <Each of={workItems()} key={(w) => w.id}>
@@ -318,7 +326,7 @@ export function AgentsTab() {
                     </Text>
                     <Badge
                       tone={item().status === "blocked" || item().status === "failed" ? "warning" : item().status === "running" ? "primary" : "neutral"}
-                      label={item().status}
+                      label={workItemStatusLabelZh(item().status)}
                     />
                   </View>
                   <If when={Boolean(item().progress)}>
@@ -331,7 +339,7 @@ export function AgentsTab() {
                       <Button
                         variant="ghost"
                         size="xs"
-                        label="Open worker"
+                        label="打开执行线程"
                         onPress={() => {
                           const sid = item().workerSessionId;
                           if (sid) void selectSession(sid);
@@ -342,7 +350,7 @@ export function AgentsTab() {
                       <Button
                         variant="outline"
                         size="xs"
-                        label="Stop"
+                        label="停止"
                         disabled={superAgentBusy()}
                         onPress={() => void stopWorkItem(item().id)}
                       />
@@ -351,7 +359,7 @@ export function AgentsTab() {
                       <Button
                         variant="secondary"
                         size="xs"
-                        label="Resume"
+                        label="恢复"
                         disabled={superAgentBusy()}
                         onPress={() => void resumeWorkItem(item().id)}
                       />

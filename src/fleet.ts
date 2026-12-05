@@ -1,3 +1,4 @@
+import { attentionLabelZh } from "./copy";
 import { basename } from "./format";
 import type {
   FileChangeSummary,
@@ -119,12 +120,7 @@ export function rollupAttention(states: readonly AttentionState[]): AttentionSta
 }
 
 export function attentionLabel(state: AttentionState): string {
-  switch (state) {
-    case "blocked": return "待处理";
-    case "working": return "执行中";
-    case "done": return "已完成";
-    case "idle": return "空闲";
-  }
+  return attentionLabelZh(state);
 }
 
 export function attentionDotClass(state: AttentionState): string {

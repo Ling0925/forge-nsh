@@ -1,5 +1,6 @@
 import { Clipboard, horizontalSizeClass, signal, Text, View } from "nsh";
 import { Command, type CommandItem, Dialog } from "nsh/base";
+import { ARIA_LABELS, ptyReasonLabelZh } from "../copy";
 import { attentionLabel, workspaceDisplayName } from "../fleet";
 import { focusPane, ptyPanes, ptyPresets, setStageMode, spawnThreadPane, stageMode, togglePaneZoom } from "../pty-store";
 import { projectScriptsData } from "../review-store";
@@ -183,18 +184,18 @@ export function CommandPalette() {
       },
       {
         id: "action:settings",
-        label: "Open settings",
-        group: "View",
-        keywords: ["provider", "model", "theme"],
+        label: "打开系统设置",
+        group: "视图",
+        keywords: ["provider", "model", "theme", "settings", "设置"],
       },
     ];
 
     if (connectInfo()?.restrictWorkspace === false) {
       list.push({
         id: "action:add-workspace",
-        label: "Add workspace directory",
-        group: "Actions",
-        keywords: ["project", "folder", "repo"],
+        label: "添加工作区目录…",
+        group: "常用操作",
+        keywords: ["project", "folder", "repo", "工作区"],
       });
     }
 
@@ -204,36 +205,36 @@ export function CommandPalette() {
       list.push(
         {
           id: "action:settle-active",
-          label: "Settle current thread",
-          group: "Thread",
-          keywords: ["done", "archive", "inbox"],
+          label: "标记当前线程已处理",
+          group: "当前线程",
+          keywords: ["done", "archive", "inbox", "已处理"],
         },
         {
           id: "action:pin-active",
-          label: isSessionPinned(activeId) ? "Unpin current thread" : "Pin current thread to top",
-          group: "Thread",
-          keywords: ["pin", "star", "favorite"],
+          label: isSessionPinned(activeId) ? "取消置顶当前线程" : "置顶当前线程",
+          group: "当前线程",
+          keywords: ["pin", "star", "favorite", "置顶"],
         },
       );
       if (!ptyOnly) {
         list.push(
           {
             id: "action:compact-active",
-            label: "Compact current thread context",
-            group: "Thread",
-            keywords: ["compact", "context", "tokens"],
+            label: "压缩当前线程上下文",
+            group: "当前线程",
+            keywords: ["compact", "context", "tokens", "压缩"],
           },
           {
             id: "action:fork-active",
-            label: "Fork current thread",
-            group: "Thread",
-            keywords: ["fork", "branch", "duplicate"],
+            label: "从当前线程创建分支",
+            group: "当前线程",
+            keywords: ["fork", "branch", "duplicate", "分支"],
           },
           {
             id: "action:export-md",
-            label: "Copy thread transcript as Markdown",
-            group: "Thread",
-            keywords: ["export", "copy", "markdown"],
+            label: "复制当前对话为 Markdown",
+            group: "当前线程",
+            keywords: ["export", "copy", "markdown", "导出"],
           },
         );
       }
@@ -242,85 +243,85 @@ export function CommandPalette() {
     list.push(
       {
         id: "mode:build",
-        label: "Run mode: Build",
-        group: "Preferences",
-        keywords: ["mode", "build", "edit"],
+        label: "运行模式：构建 (Build)",
+        group: "偏好设置",
+        keywords: ["mode", "build", "edit", "构建"],
         checked: composerRunMode() === "build",
       },
       {
         id: "mode:plan",
-        label: "Run mode: Plan",
-        group: "Preferences",
-        keywords: ["mode", "plan"],
+        label: "运行模式：规划 (Plan)",
+        group: "偏好设置",
+        keywords: ["mode", "plan", "规划"],
         checked: composerRunMode() === "plan",
       },
       {
         id: "perm:unrestricted",
-        label: "Execution mode: Auto (full access)",
-        group: "Preferences",
-        keywords: ["permission", "auto", "unrestricted"],
+        label: "执行权限：自动（完全自主执行）",
+        group: "偏好设置",
+        keywords: ["permission", "auto", "unrestricted", "自动"],
         checked: effectivePermission() === "unrestricted",
       },
       {
         id: "perm:workspace",
-        label: "Execution mode: Ask (workspace)",
-        group: "Preferences",
-        keywords: ["permission", "ask", "workspace"],
+        label: "执行权限：询问（工作区确认）",
+        group: "偏好设置",
+        keywords: ["permission", "ask", "workspace", "询问"],
         checked: effectivePermission() === "workspace",
       },
       {
         id: "perm:readonly",
-        label: "Execution mode: Read only",
-        group: "Preferences",
-        keywords: ["permission", "readonly"],
+        label: "执行权限：只读",
+        group: "偏好设置",
+        keywords: ["permission", "readonly", "只读"],
         checked: effectivePermission() === "readonly",
       },
       {
         id: "theme:system",
-        label: "Theme: System",
-        group: "Preferences",
-        keywords: ["appearance", "theme", "system"],
+        label: "外观主题：跟随系统",
+        group: "偏好设置",
+        keywords: ["appearance", "theme", "system", "主题"],
         checked: (coreSettings()?.theme ?? "system") === "system",
       },
       {
         id: "theme:light",
-        label: "Theme: Light",
-        group: "Preferences",
-        keywords: ["appearance", "theme", "light"],
+        label: "外观主题：浅色",
+        group: "偏好设置",
+        keywords: ["appearance", "theme", "light", "浅色"],
         checked: coreSettings()?.theme === "light",
       },
       {
         id: "theme:dark",
-        label: "Theme: Dark",
-        group: "Preferences",
-        keywords: ["appearance", "theme", "dark"],
+        label: "外观主题：深色",
+        group: "偏好设置",
+        keywords: ["appearance", "theme", "dark", "深色"],
         checked: coreSettings()?.theme === "dark",
       },
       {
         id: "settings:superagent",
-        label: "Settings: Super-agent & Profiles",
-        group: "Settings",
-        keywords: ["superagent", "profile", "router", "worker", "github"],
+        label: "设置：超级代理与角色配置",
+        group: "设置",
+        keywords: ["superagent", "profile", "router", "worker", "github", "超级代理"],
       },
       {
         id: "settings:integrations",
-        label: "Settings: Integrations, MCP & Herdr",
-        group: "Settings",
-        keywords: ["mcp", "plugin", "herdr", "hc"],
+        label: "设置：集成、MCP 与 Herdr",
+        group: "设置",
+        keywords: ["mcp", "plugin", "herdr", "hc", "集成"],
       },
       {
         id: "settings:security",
-        label: "Settings: Security, Pairing & Devices",
-        group: "Settings",
-        keywords: ["pair", "device", "cookie", "notifications"],
+        label: "设置：安全、配对与设备",
+        group: "设置",
+        keywords: ["pair", "device", "cookie", "notifications", "安全"],
       },
     );
 
     for (const pane of ptyPanes()) {
       list.push({
         id: `pane:${pane.id}`,
-        label: `${pane.title} · ${pane.reason}`,
-        group: "Active Terminals",
+        label: `${pane.title} · ${ptyReasonLabelZh(pane.reason)}`,
+        group: "活跃终端",
         keywords: [pane.command, pane.cwd, pane.state, pane.preset],
       });
     }
@@ -329,15 +330,15 @@ export function CommandPalette() {
       list.push(
         {
           id: `project-new-thread:${project.id}`,
-          label: `New thread in project: ${project.name}`,
-          group: "Projects",
-          keywords: [project.id, project.name, workspaceDisplayName(project.primaryWorkspace), "memory", "isolated"],
+          label: `在项目中新建线程：${project.name}`,
+          group: "项目",
+          keywords: [project.id, project.name, workspaceDisplayName(project.primaryWorkspace), "memory", "isolated", "项目"],
         },
         {
           id: `project-edit:${project.id}`,
-          label: `Edit project: ${project.name}`,
-          group: "Projects",
-          keywords: [project.id, project.name, "folders", "settings"],
+          label: `编辑项目：${project.name}`,
+          group: "项目",
+          keywords: [project.id, project.name, "folders", "settings", "编辑"],
         },
       );
     }
@@ -345,10 +346,10 @@ export function CommandPalette() {
     for (const session of visibleSessions()) {
       const att = attentionFor(session);
       const proj = projectById(session.projectId);
-      const groupName = proj ? `Project · ${proj.name}` : `Threads · ${workspaceDisplayName(session.originWorkspace || session.workspace)}`;
+      const groupName = proj ? `项目 · ${proj.name}` : `线程 · ${workspaceDisplayName(session.originWorkspace || session.workspace)}`;
       list.push({
         id: `session:${session.id}`,
-        label: session.title || "Untitled thread",
+        label: session.title || "未命名线程",
         group: groupName,
         keywords: [proj?.name ?? "", workspaceDisplayName(session.originWorkspace || session.workspace), attentionLabel(att.state), att.reason, session.model].filter(Boolean),
         checked: session.id === activeId,
@@ -373,7 +374,7 @@ export function CommandPalette() {
     else if (id === "action:shortcuts") shortcutsDialogOpen.set(true);
     else if (id === "action:settle-all-done") {
       const n = settleAllDone();
-      if (n > 0) showToast(`Settled ${n} completed ${n === 1 ? "thread" : "threads"}`);
+      if (n > 0) showToast(`已标记 ${n} 个已完成线程为已处理`);
     } else if (id.startsWith("script:")) {
       const name = id.slice("script:".length);
       const script = projectScriptsData().find((s) => s.name === name);
@@ -387,7 +388,7 @@ export function CommandPalette() {
           title: script.name,
           openMode: "split",
         });
-        showToast(`Running ${script.name}`, { tone: "primary" });
+        showToast(`正在运行 ${script.name}`, { tone: "primary" });
       }
     } else if (id === "action:quick-thread") void createSession();
     else if (id === "action:new-scratch") void createThread({ isolation: "scratch" });
@@ -452,7 +453,7 @@ export function CommandPalette() {
     <Dialog
       open={commandPaletteOpen()}
       animation="fade"
-      accessibilityLabel="Command palette"
+      accessibilityLabel={ARIA_LABELS.commandPalette}
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
@@ -467,10 +468,10 @@ export function CommandPalette() {
           items={items()}
           query={query()}
           autoFocus
-          placeholder="Jump to thread, workspace, or action…"
-          accessibilityLabel="Command palette"
+          placeholder="跳转到线程、工作区或执行操作…"
+          accessibilityLabel={ARIA_LABELS.commandPalette}
           searchBarClass="flex-row items-center gap-2 border-b border-border-subtle px-3 py-2.5"
-          searchClass="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-muted-foreground"
+          searchClass="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-dim-foreground"
           searchPrefix={<Icon name="search" size="sm" tone="muted" />}
           listClass={isRegular() ? "max-h-[360px] p-1.5" : "max-h-[280px] p-1.5"}
           groupClass="px-2 pb-1 pt-2 text-[11px] font-semibold leading-4 text-muted-foreground"
@@ -494,7 +495,7 @@ export function CommandPalette() {
           )}
           empty={(
             <View class="items-center justify-center py-8">
-              <Text class={textClasses.secondary}>No matching threads or actions</Text>
+              <Text class={textClasses.secondary}>未找到匹配的线程或操作</Text>
             </View>
           )}
         />

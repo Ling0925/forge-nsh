@@ -44,7 +44,7 @@ export function SecuritySettings() {
     try {
       const res = await authRotateCode();
       await checkAuthAndAutoPair();
-      notice.set(`Rotated pairing code: ${res.pairingCode} (paired devices stay signed in)`);
+      notice.set(`已轮换配对码：${res.pairingCode}（已配对设备仍保持登录）`);
     } catch (err) {
       error.set(errorText(err));
     } finally {
@@ -61,7 +61,7 @@ export function SecuritySettings() {
       await authRevokeDevice(id);
       await checkAuthAndAutoPair();
       if (isCurrent) closeSettings();
-      else notice.set("Device session revoked.");
+      else notice.set("已吊销该设备的访问会话。");
     } catch (err) {
       error.set(errorText(err));
     } finally {
@@ -76,7 +76,7 @@ export function SecuritySettings() {
     notice.set(undefined);
     try {
       const res = await authRevokeAll();
-      notice.set(`All sessions revoked. New code: ${res.pairingCode}`);
+      notice.set(`已吊销全部设备会话，新配对码：${res.pairingCode}`);
       await checkAuthAndAutoPair();
       closeSettings();
     } catch (err) {
@@ -273,8 +273,8 @@ export function SecuritySettings() {
         </CardHeader>
         <CardContent>
           <View class="flex-row items-center justify-between gap-3">
-            <Text class={textClasses.secondary}>Unix 控制套接字</Text>
-            <Text class="font-mono text-[12px] text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+            <Text class={`${textClasses.secondary} shrink-0`}>Unix 控制套接字</Text>
+            <Text class="min-w-0 flex-1 text-right font-mono text-[12px] text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
               {runtimeInfo()?.controlSocketPath ?? "—"}
             </Text>
           </View>

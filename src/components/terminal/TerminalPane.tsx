@@ -1,5 +1,6 @@
 import { Clipboard, effect, horizontalSizeClass, type InputRef, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input, Terminal, type TerminalRef } from "nsh/base";
+import { ARIA_LABELS, ptyReasonLabelZh } from "../../copy";
 import { attentionDotClass } from "../../fleet";
 import { openPtyWebSocket, type PtyPaneSummary, ptyReadTail } from "../../pty-client";
 import {
@@ -22,18 +23,18 @@ import { Icon } from "../../ui/icon";
 import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
 
 const MOBILE_QUICK_KEYS: readonly { label: string; seq: string; title: string }[] = [
-  { label: "Esc", seq: "\x1b", title: "Escape" },
-  { label: "Tab", seq: "\t", title: "Tab" },
-  { label: "Ctrl+C", seq: "\x03", title: "Interrupt (Ctrl+C)" },
-  { label: "Ctrl+D", seq: "\x04", title: "EOF (Ctrl+D)" },
-  { label: "Ctrl+L", seq: "\x0c", title: "Clear screen (Ctrl+L)" },
-  { label: "↑", seq: "\x1b[A", title: "Up arrow" },
-  { label: "↓", seq: "\x1b[B", title: "Down arrow" },
-  { label: "←", seq: "\x1b[D", title: "Left arrow" },
-  { label: "→", seq: "\x1b[C", title: "Right arrow" },
-  { label: "y", seq: "y\r", title: "Send y + Enter" },
-  { label: "n", seq: "n\r", title: "Send n + Enter" },
-  { label: "↵", seq: "\r", title: "Enter" },
+  { label: "Esc", seq: "\x1b", title: "Esc 键" },
+  { label: "Tab", seq: "\t", title: "Tab 键" },
+  { label: "Ctrl+C", seq: "\x03", title: "中断 (Ctrl+C)" },
+  { label: "Ctrl+D", seq: "\x04", title: "结束输入 (Ctrl+D)" },
+  { label: "Ctrl+L", seq: "\x0c", title: "清屏 (Ctrl+L)" },
+  { label: "↑", seq: "\x1b[A", title: "上方向键" },
+  { label: "↓", seq: "\x1b[B", title: "下方向键" },
+  { label: "←", seq: "\x1b[D", title: "左方向键" },
+  { label: "→", seq: "\x1b[C", title: "右方向键" },
+  { label: "y", seq: "y\r", title: "发送 y 并回车" },
+  { label: "n", seq: "n\r", title: "发送 n 并回车" },
+  { label: "↵", seq: "\r", title: "回车" },
 ];
 
 export function TerminalPane(props: {
@@ -273,13 +274,13 @@ export function TerminalPane(props: {
               class="text-[11.5px] font-semibold leading-4 text-foreground"
               style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
             >
-              {pane()?.title ?? "Terminal"}
+              {pane()?.title ?? "终端"}
             </Text>
             <Text
               class={`${textClasses.secondary} min-w-0 flex-1 font-mono`}
               style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
             >
-              {connected() ? (pane()?.reason ?? "Shell") : "Connecting…"}
+              {connected() ? (ptyReasonLabelZh(pane()?.reason) || "终端会话") : "连接中…"}
             </Text>
           </View>
 
@@ -435,13 +436,13 @@ export function TerminalPane(props: {
       <If when={pane()?.exited === true && props.compactHeader === true}>
         <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-2.5 py-1.5">
           <Text class="font-mono text-[11px] leading-4 text-muted-foreground">
-            Exited ({pane()?.exitCode ?? 0})
+            已退出 ({pane()?.exitCode ?? 0})
           </Text>
           <Button
             variant="secondary"
             size="xs"
             icon="refresh"
-            label="Restart"
+            label="重启"
             disabled={ptyBusy()}
             onPress={() => void restartPaneById(props.paneId)}
           />
@@ -453,7 +454,7 @@ export function TerminalPane(props: {
         else={(
           <BaseButton
             onPress={() => mobileInputRef?.focus()}
-            accessibilityLabel="Tap to type in terminal"
+            accessibilityLabel={ARIA_LABELS.terminalTapToType}
             class="min-h-0 flex-1 items-stretch justify-start bg-terminal-bg px-1.5 py-1 text-terminal-fg"
           >
             <Terminal
@@ -464,7 +465,7 @@ export function TerminalPane(props: {
               scrollback={4000}
               fontSize={Math.max(10, terminalFontSize() - 1)}
               lineHeight={Math.max(14, terminalFontSize() + 3)}
-              accessibilityLabel={pane()?.title ?? "Interactive terminal"}
+              accessibilityLabel={pane()?.title ?? "交互式终端"}
               cursorClass="bg-terminal-fg/75"
               onData={handleData}
               onResize={handleResize}
@@ -482,7 +483,7 @@ export function TerminalPane(props: {
             scrollback={4000}
             fontSize={terminalFontSize()}
             lineHeight={terminalFontSize() + 5}
-            accessibilityLabel={pane()?.title ?? "Interactive terminal"}
+            accessibilityLabel={pane()?.title ?? "交互式终端"}
             cursorClass="bg-terminal-fg/75"
             onData={handleData}
             onResize={handleResize}
@@ -508,20 +509,20 @@ export function TerminalPane(props: {
             ))}
             <BaseButton
               onPress={fitScreenNow}
-              accessibilityLabel="Fit terminal width to this screen"
+              accessibilityLabel={ARIA_LABELS.terminalFit}
               class={`rounded-(--radius) bg-surface-soft px-2 py-0.5 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
               style={{ minHeight: 26 }}
             >
-              <Text class="font-mono text-[11px] font-medium leading-4 text-muted-foreground">Fit</Text>
+              <Text class="font-mono text-[11px] font-medium leading-4 text-muted-foreground">适配</Text>
             </BaseButton>
             <BaseButton
               onPress={() => void copyScreenTail()}
-              accessibilityLabel="Copy recent terminal output"
+              accessibilityLabel={ARIA_LABELS.terminalCopyTail}
               class={`rounded-(--radius) bg-surface-soft px-2 py-0.5 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
               style={{ minHeight: 26 }}
             >
               <Text class="font-mono text-[11px] font-medium leading-4 text-muted-foreground">
-                {copiedTail() ? "Copied" : "Copy"}
+                {copiedTail() ? "已复制" : "复制"}
               </Text>
             </BaseButton>
           </Scroll>
@@ -533,18 +534,18 @@ export function TerminalPane(props: {
               onChange={(event) => mobileDraft.set(event.value)}
               onSubmit={submitMobileDraft}
               submitBehavior="submit"
-              placeholder="Type command or message…"
-              accessibilityLabel="Terminal command input"
-              class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1 font-mono text-[12px] leading-4 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              placeholder="输入命令或消息…"
+              accessibilityLabel={ARIA_LABELS.terminalInput}
+              class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
               style={{ minHeight: 34 }}
             />
             <Button
               variant="primary"
               size="sm"
               icon="send"
-              label="Send"
+              label="发送"
               onPress={submitMobileDraft}
-              accessibilityLabel="Send input to terminal"
+              accessibilityLabel={ARIA_LABELS.terminalSend}
             />
           </View>
         </View>

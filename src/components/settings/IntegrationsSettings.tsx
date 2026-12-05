@@ -79,14 +79,14 @@ export function IntegrationsSettings() {
 
       <View class="gap-3">
         <View class="flex-row flex-wrap items-center justify-between gap-2">
-          <Text class={textClasses.heading}>MCP Servers</Text>
+          <Text class={textClasses.heading}>MCP 服务</Text>
           <View class="flex-row flex-wrap items-center gap-1.5">
             <If when={!hasOrchestrator()}>
               <Button
                 variant="primary"
                 size="xs"
                 icon="sparkles"
-                label="Enable Orchestrator MCP"
+                label="启用编排 MCP"
                 disabled={integrationsBusy()}
                 onPress={() => void registerOrchestratorMcp()}
               />
@@ -95,7 +95,7 @@ export function IntegrationsSettings() {
               variant="secondary"
               size="xs"
               icon="plus"
-              label={addingMcp() ? "Close" : "Add server"}
+              label={addingMcp() ? "收起" : "添加服务"}
               onPress={() => addingMcp.update((v) => !v)}
             />
           </View>
@@ -107,35 +107,39 @@ export function IntegrationsSettings() {
               <Input
                 value={mcpId()}
                 onChange={(e) => mcpId.set(e.value)}
-                placeholder="id (e.g. my-tools)"
-                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground"
+                placeholder="服务 ID（如 my-tools）"
+                accessibilityLabel="MCP 服务 ID"
+                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
               />
               <Input
                 value={mcpLabel()}
                 onChange={(e) => mcpLabel.set(e.value)}
-                placeholder="Display label"
-                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] leading-4 text-foreground"
+                placeholder="显示名称"
+                accessibilityLabel="MCP 显示名称"
+                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
               />
             </View>
             <View class={isRegular() ? "flex-row gap-2" : "flex-col gap-2"}>
               <Input
                 value={mcpCommand()}
                 onChange={(e) => mcpCommand.set(e.value)}
-                placeholder="Command (e.g. npx)"
-                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground"
+                placeholder="启动命令（如 npx）"
+                accessibilityLabel="MCP 启动命令"
+                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
               />
               <Input
                 value={mcpArgs()}
                 onChange={(e) => mcpArgs.set(e.value)}
-                placeholder="Args (space separated)"
-                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground"
+                placeholder="命令行参数（空格分隔）"
+                accessibilityLabel="MCP 启动参数"
+                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
               />
             </View>
             <View class="flex-row justify-end">
               <Button
                 variant="primary"
                 size="xs"
-                label="Register stdio MCP"
+                label="注册 stdio MCP"
                 disabled={!mcpId().trim() || !mcpCommand().trim() || integrationsBusy()}
                 onPress={() => void submitNewMcp()}
               />
@@ -145,7 +149,7 @@ export function IntegrationsSettings() {
 
         <If
           when={mcpServers().length > 0}
-          else={<Text class={textClasses.secondary}>{integrationsLoading() ? "Loading…" : "No MCP servers registered"}</Text>}
+          else={<Text class={textClasses.secondary}>{integrationsLoading() ? "加载中…" : "尚未注册 MCP 服务"}</Text>}
         >
           <View class="gap-2">
             <Each of={mcpServers()} key={(s) => s.id}>
@@ -156,9 +160,9 @@ export function IntegrationsSettings() {
                     <View class="min-w-[180px] flex-1 gap-0.5">
                       <View class="flex-row flex-wrap items-center gap-1.5">
                         <Text class="text-[12.5px] font-semibold leading-4 text-foreground">{server().label}</Text>
-                        <Badge tone={server().enabled ? "primary" : "neutral"} label={server().enabled ? "Enabled" : "Disabled"} />
+                        <Badge tone={server().enabled ? "primary" : "neutral"} label={server().enabled ? "已启用" : "已停用"} />
                         <If when={health() !== undefined}>
-                          <Badge label={health()!.status} />
+                          <Badge label={health()!.status === "ready" ? "就绪" : health()!.status} />
                         </If>
                       </View>
                       <Text class="font-mono text-[11px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
@@ -225,14 +229,23 @@ export function IntegrationsSettings() {
             <Each of={plugins()} key={(p) => p.manifest.id}>
               {(plugin) => {
                 const health = () => pluginHealthMap()[plugin().manifest.id];
+                const statusText = () =>
+                  plugin().status === "running"
+                    ? "运行中"
+                    : plugin().status === "configured"
+                      ? "已配置"
+                      : "已停用";
                 return (
                   <View class="flex-row flex-wrap items-center justify-between gap-2.5 rounded-(--radius-lg) bg-surface-soft px-3 py-2.5">
                     <View class="min-w-[180px] flex-1 gap-0.5">
                       <View class="flex-row flex-wrap items-center gap-1.5">
                         <Text class="text-[12.5px] font-semibold leading-4 text-foreground">{plugin().manifest.name}</Text>
-                        <Badge tone={plugin().enabled ? "primary" : "neutral"} label={plugin().status} />
+                        <Badge tone={plugin().enabled ? "primary" : "neutral"} label={statusText()} />
                         <If when={health() !== undefined}>
-                          <Badge tone={health()!.status === "ready" ? "success" : "danger"} label={health()!.status} />
+                          <Badge
+                            tone={health()!.status === "ready" ? "success" : "danger"}
+                            label={health()!.status === "ready" ? "就绪" : "不可用"}
+                          />
                         </If>
                       </View>
                       <Text class={textClasses.secondary} style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
@@ -243,13 +256,13 @@ export function IntegrationsSettings() {
                       <Button
                         variant="ghost"
                         size="xs"
-                        label="Check"
+                        label="检测"
                         onPress={() => void checkPlugin(plugin().manifest.id)}
                       />
                       <Button
                         variant="secondary"
                         size="xs"
-                        label={plugin().enabled ? "Disable" : "Enable"}
+                        label={plugin().enabled ? "停用" : "启用"}
                         disabled={integrationsBusy()}
                         onPress={() => void togglePlugin(plugin().manifest.id, !plugin().enabled)}
                       />
@@ -265,14 +278,14 @@ export function IntegrationsSettings() {
       <View class="gap-3">
         <View class="flex-row flex-wrap items-center justify-between gap-2">
           <View class="flex-row flex-wrap items-center gap-2">
-            <Text class={textClasses.heading}>Herdr Bridge (hc)</Text>
-            <Badge tone={herdrAvailable() ? "primary" : "neutral"} label={herdrAvailable() ? (herdrVersion() || "Detected") : "Not installed"} />
+            <Text class={textClasses.heading}>Herdr 桥接 (hc)</Text>
+            <Badge tone={herdrAvailable() ? "primary" : "neutral"} label={herdrAvailable() ? (herdrVersion() || "已检测到") : "未安装"} />
           </View>
           <Button
             variant="ghost"
             size="xs"
             icon="refresh"
-            label="Refresh"
+            label="刷新"
             onPress={() => void refreshIntegrations()}
           />
         </View>
@@ -282,13 +295,13 @@ export function IntegrationsSettings() {
             <If when={herdrMachines().length > 0}>
               <View class="gap-1.5">
                 <Text class="text-[11.5px] font-semibold leading-4 text-muted-foreground">
-                  Remote machines ({herdrMachines().length})
+                  远程主机 ({herdrMachines().length})
                 </Text>
                 <View class="flex-row flex-wrap gap-1.5">
                   <Button
                     variant={herdrMachine() === "local" ? "secondary" : "ghost"}
                     size="xs"
-                    label="local"
+                    label="本机"
                     onPress={() => herdrMachine.set("local")}
                   />
                   <Each of={herdrMachines()} key={(m) => m.id}>
@@ -309,13 +322,14 @@ export function IntegrationsSettings() {
               <Input
                 value={herdrCmd()}
                 onChange={(e) => herdrCmd.set(e.value)}
-                placeholder={`Run on ${herdrMachine()} (e.g. claude or npm test)`}
-                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground"
+                placeholder={`在 ${herdrMachine() === "local" ? "本机" : herdrMachine()} 运行命令（如 claude 或 npm test）`}
+                accessibilityLabel="Herdr 运行命令"
+                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
               />
               <Button
                 variant="primary"
                 size="xs"
-                label="Run via hc"
+                label="通过 hc 启动"
                 disabled={!herdrCmd().trim() || integrationsBusy()}
                 onPress={() => {
                   const cmd = herdrCmd().trim();
@@ -329,7 +343,7 @@ export function IntegrationsSettings() {
             <If when={herdrTerminals().length > 0}>
               <View class="gap-1.5">
                 <Text class="text-[11.5px] font-semibold leading-4 text-muted-foreground">
-                  Active hc terminals ({herdrTerminals().length})
+                  活跃 hc 终端 ({herdrTerminals().length})
                 </Text>
                 <Each of={herdrTerminals()} key={(t) => t.id}>
                   {(term) => (
@@ -339,14 +353,14 @@ export function IntegrationsSettings() {
                           {term().id} · {term().name}
                         </Text>
                         <Text class="font-mono text-[11px] leading-4 text-muted-foreground">
-                          {term().machine} · {term().state}
+                          {term().machine === "local" ? "本机" : term().machine} · {term().state === "live" ? "在线" : term().state === "exited" ? "已退出" : term().state}
                         </Text>
                       </View>
                       <Button
                         variant="secondary"
                         size="xs"
                         icon="terminal"
-                        label="Attach"
+                        label="接入"
                         disabled={integrationsBusy()}
                         onPress={() => {
                           closeSettings();

@@ -2703,4 +2703,95 @@ describe("session-pagination: concurrency guard, refresh cursor, metadata merge,
   });
 });
 
+describe("copy.ts: centralized Chinese localization & ARIA copy module (M3)", () => {
+  it("keeps src/copy.ts pure TypeScript free of nsh imports and JSX", async () => {
+    const copySrc = await readFile(join(REPO_ROOT, "src/copy.ts"), "utf8");
+    assert.doesNotMatch(copySrc, /from\s+["']nsh/);
+    assert.doesNotMatch(copySrc, /<[A-Z][A-Za-z0-9]*[\s>]/);
+  });
+
+  it("maps session, attention, connection, work-item, dispatch, and file-change statuses to Chinese", async () => {
+    const copy = await import("../src/copy.ts");
+
+    assert.equal(copy.statusLabelZh("running"), "运行中");
+    assert.equal(copy.statusLabelZh("awaiting_approval"), "待审批");
+    assert.equal(copy.statusLabelZh("completed"), "已完成");
+    assert.equal(copy.statusLabelZh("cancelled"), "已取消");
+    assert.equal(copy.statusLabelZh("failed"), "执行失败");
+    assert.equal(copy.statusLabelZh("interrupted"), "已中断");
+    assert.equal(copy.statusLabelZh(undefined), "空闲");
+
+    assert.equal(copy.attentionLabelZh("blocked"), "等待确认");
+    assert.equal(copy.attentionLabelZh("working"), "执行中");
+    assert.equal(copy.attentionLabelZh("done"), "待查看");
+    assert.equal(copy.attentionLabelZh("idle"), "空闲");
+
+    assert.equal(copy.connectionLabelZh("online"), "在线");
+    assert.equal(copy.connectionLabelZh("live"), "在线");
+    assert.equal(copy.connectionLabelZh("connecting"), "连接中");
+    assert.equal(copy.connectionLabelZh("offline"), "离线");
+
+    assert.equal(copy.workItemStatusLabelZh("queued"), "排队中");
+    assert.equal(copy.workItemStatusLabelZh("blocked"), "等待确认");
+    assert.equal(copy.dispatchActionLabelZh("created"), "新建会话");
+    assert.equal(copy.dispatchActionLabelZh("spawned"), "CLI 终端");
+    assert.equal(copy.noticeKindLabelZh("approval_requested"), "待审批");
+    assert.equal(copy.fileChangeKindLabelZh("created"), "新增");
+    assert.equal(copy.fileChangeKindLabelZh("modified"), "修改");
+    assert.equal(copy.fileChangeKindLabelZh("deleted"), "删除");
+  });
+
+  it("maps built-in, browser, MCP, and fallback tool names to concise Chinese titles", async () => {
+    const copy = await import("../src/copy.ts");
+
+    assert.equal(copy.describeToolTitleZh("read_file"), "读取文件");
+    assert.equal(copy.describeToolTitleZh("edit_file"), "编辑文件");
+    assert.equal(copy.describeToolTitleZh("write_file"), "写入文件");
+    assert.equal(copy.describeToolTitleZh("run_command"), "执行命令");
+    assert.equal(copy.describeToolTitleZh("grep"), "搜索文件");
+    assert.equal(copy.describeToolTitleZh("web_search"), "联网搜索");
+    assert.equal(copy.describeToolTitleZh("spawn_agent"), "子代理");
+    assert.equal(copy.describeToolTitleZh("update_plan"), "更新计划");
+    assert.equal(copy.describeToolTitleZh("browser_navigate"), "浏览器操作");
+    assert.equal(copy.describeToolTitleZh("mcp__github__list_issues"), "MCP / github / list_issues");
+    assert.equal(copy.describeToolTitleZh("custom_action"), "custom action");
+  });
+
+  it("provides Chinese permission, theme, reasoning, and non-empty ARIA label constants & helpers", async () => {
+    const copy = await import("../src/copy.ts");
+
+    assert.equal(copy.permissionLabelZh("readonly"), "只读");
+    assert.equal(copy.permissionLabelZh("workspace"), "询问");
+    assert.equal(copy.permissionLabelZh("unrestricted"), "自动");
+    assert.equal(copy.PERMISSION_OPTIONS_ZH.length, 3);
+    assert.deepEqual(
+      copy.THEME_OPTIONS_ZH.map((o) => o.label),
+      ["跟随系统", "浅色", "深色"],
+    );
+    assert.equal(copy.REASONING_OPTIONS_ZH[0].title, "模型默认");
+
+    for (const [key, val] of Object.entries(copy.ARIA_LABELS)) {
+      assert.equal(typeof val, "string", `ARIA_LABELS.${key} must be string`);
+      assert.ok(val.trim().length > 0, `ARIA_LABELS.${key} must be non-empty`);
+      assert.match(val, /[\u4e00-\u9fff]/, `ARIA_LABELS.${key} must contain Chinese copy`);
+    }
+
+    assert.match(copy.ariaOpenSettingsSection("通用设置"), /通用设置/);
+    assert.match(copy.ariaPermissionOption("询问"), /询问/);
+    assert.match(copy.ariaSearchSelect("模型预设"), /模型预设/);
+    assert.match(copy.ariaRemoveWorktree("feat/demo"), /feat\/demo/);
+    assert.match(copy.ariaInspectDiff("src/copy.ts"), /src\/copy\.ts/);
+
+    assert.equal(copy.ptyReasonLabelZh("Ready"), "已就绪");
+    assert.equal(copy.ptyReasonLabelZh("Running"), "运行中");
+    assert.equal(copy.ptyReasonLabelZh("Working"), "执行中");
+    assert.equal(copy.ptyReasonLabelZh("Approve"), "待审批");
+    assert.equal(copy.ptyReasonLabelZh("Exited"), "已退出");
+    assert.equal(copy.ptyReasonLabelZh("Running · npm test"), "运行中 · npm test");
+    assert.equal(copy.ptyReasonLabelZh("Exit 1"), "退出 1");
+    assert.equal(copy.ptyReasonLabelZh("zsh"), "zsh");
+  });
+});
+
+
 

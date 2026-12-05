@@ -1,5 +1,6 @@
 import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Dialog, Input } from "nsh/base";
+import { ARIA_LABELS, ariaRemoveFolder } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { compactPath, errorText } from "../format";
 import type { WorkspaceDirectoryPage } from "../protocol";
@@ -127,11 +128,11 @@ export function ProjectDialog() {
     const trimmed = raw.trim();
     if (!trimmed) return;
     if (!trimmed.startsWith("/")) {
-      localError.set("Additional folder must be an absolute path (starting with /).");
+      localError.set("附加目录必须为绝对路径（以 / 开头）。");
       return;
     }
     if (trimmed === primaryWorkspace().trim()) {
-      localError.set("Additional folder cannot duplicate the primary workspace.");
+      localError.set("附加目录不能与主工作区重复。");
       return;
     }
     if (additionalFolders().includes(trimmed)) {
@@ -172,15 +173,15 @@ export function ProjectDialog() {
     const trimmedDesc = description().trim();
 
     if (!trimmedName) {
-      localError.set("Project name is required.");
+      localError.set("请输入项目名称。");
       return;
     }
     if (!PROJECT_ID_RE.test(trimmedId)) {
-      localError.set("Project ID must start with a lowercase letter and contain only a-z, 0-9, _ or -.");
+      localError.set("项目标识必须以小写字母开头，仅允许小写字母、数字、下划线或连字符。");
       return;
     }
     if (!trimmedPrimary.startsWith("/")) {
-      localError.set("Primary workspace must be an absolute directory path.");
+      localError.set("主工作区路径必须为绝对目录路径。");
       return;
     }
 
@@ -196,7 +197,7 @@ export function ProjectDialog() {
         },
         expectedRevision: existing ? existing.revision : 0,
       });
-      showToast(existing ? `Saved project ${saved.name}` : `Created project ${saved.name}`, { tone: "primary" });
+      showToast(existing ? `已保存项目 ${saved.name}` : `已创建项目 ${saved.name}`, { tone: "primary" });
       close();
     } catch (error) {
       localError.set(errorText(error));
@@ -215,8 +216,8 @@ export function ProjectDialog() {
       });
       showToast(
         deleteMemory()
-          ? `Deleted project ${existing.name} and its isolated memory`
-          : `Removed project ${existing.name} (memory kept on disk)`,
+          ? `已删除项目 ${existing.name} 及其独立记忆库`
+          : `已移除项目 ${existing.name}（记忆库已保留在磁盘）`,
       );
       close();
     } catch (error) {
@@ -236,7 +237,7 @@ export function ProjectDialog() {
     <Dialog
       open={projectDialogOpen()}
       animation="fade"
-      accessibilityLabel={isEditing() ? "Edit project" : "New project"}
+      accessibilityLabel={isEditing() ? ARIA_LABELS.editProjectDialog : ARIA_LABELS.newProjectDialog}
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
@@ -276,14 +277,14 @@ export function ProjectDialog() {
                   class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-foreground"
                   style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                 >
-                  {browsePage()?.path ? compactPath(browsePage()!.path, 48) : "Loading…"}
+                  {browsePage()?.path ? compactPath(browsePage()!.path, 48) : "正在读取目录…"}
                 </Text>
                 <If when={browsePage()?.parent !== null && browsePage()?.parent !== undefined}>
                   <Button
                     variant="ghost"
                     size="xs"
                     icon="arrow-left"
-                    label="Up"
+                    label="上一级"
                     disabled={browseLoading()}
                     onPress={() => void loadBrowsePath(browsePage()?.parent ?? undefined)}
                   />
@@ -298,7 +299,7 @@ export function ProjectDialog() {
                   else={(
                     <View class="items-center justify-center py-4">
                       <Text class={textClasses.secondary}>
-                        {browseLoading() ? "Loading directories…" : "No subdirectories"}
+                        {browseLoading() ? "正在加载目录…" : "暂无子目录"}
                       </Text>
                     </View>
                   )}
@@ -323,7 +324,7 @@ export function ProjectDialog() {
                   variant="primary"
                   size="xs"
                   icon="check"
-                  label={browseTarget() === "primary" ? "Use as primary workspace" : "Add this folder"}
+                  label={browseTarget() === "primary" ? "设为主工作区" : "添加此目录"}
                   disabled={!browsePage()?.path || browseLoading()}
                   onPress={applyBrowsedPath}
                 />
@@ -333,7 +334,7 @@ export function ProjectDialog() {
 
           <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
             <View class="min-w-0 flex-1 gap-1.5">
-              <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Name</Text>
+              <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">项目名称</Text>
               <Input
                 value={name()}
                 onChange={(event) => {
@@ -342,14 +343,14 @@ export function ProjectDialog() {
                     projectId.set(slugifyProjectId(event.value));
                   }
                 }}
-                placeholder="e.g. Payments Platform"
-                accessibilityLabel="Project name"
-                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] leading-4 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                placeholder="例如：支付平台"
+                accessibilityLabel={ARIA_LABELS.projectName}
+                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
               />
             </View>
             <View class="min-w-0 flex-1 gap-1.5">
               <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">
-                Project ID {isEditing() ? "(fixed)" : ""}
+                项目标识 {isEditing() ? "（不可修改）" : ""}
               </Text>
               <Input
                 value={projectId()}
@@ -359,33 +360,33 @@ export function ProjectDialog() {
                   projectId.set(event.value.toLowerCase());
                 }}
                 placeholder="payments-platform"
-                accessibilityLabel="Project identifier"
-                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-ring"
+                accessibilityLabel={ARIA_LABELS.projectId}
+                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-ring"
               />
             </View>
           </View>
 
           <View class="gap-1.5">
-            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Description (optional)</Text>
+            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">项目简介（可选）</Text>
             <Input
               value={description()}
               onChange={(event) => description.set(event.value)}
-              placeholder="Short summary of this project…"
-              accessibilityLabel="Project description"
-              class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] leading-4 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              placeholder="简要描述该项目的职责范围…"
+              accessibilityLabel={ARIA_LABELS.projectDescription}
+              class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
             />
           </View>
 
           <View class="gap-1.5">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">
-                Primary workspace (sole workspace root)
+                主工作区（核心仓库根目录）
               </Text>
               <If when={canBrowse()}>
                 <Button
                   variant="ghost"
                   size="xs"
-                  label="Browse…"
+                  label="浏览…"
                   onPress={() => void openBrowser("primary")}
                 />
               </If>
@@ -394,8 +395,8 @@ export function ProjectDialog() {
               value={primaryWorkspace()}
               onChange={(event) => primaryWorkspace.set(event.value)}
               placeholder="/path/to/primary-repo"
-              accessibilityLabel="Primary workspace path"
-              class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[11.5px] leading-4 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              accessibilityLabel={ARIA_LABELS.primaryWorkspace}
+              class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[11.5px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
             />
             <If when={allWorkspaces().length > 0 && canBrowse()}>
               <Scroll horizontal contentClass="flex-row gap-1">
@@ -429,14 +430,14 @@ export function ProjectDialog() {
           <View class="gap-2">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">
-                Additional folders ({additionalFolders().length})
+                附加目录 ({additionalFolders().length})
               </Text>
               <If when={canBrowse()}>
                 <Button
                   variant="ghost"
                   size="xs"
                   icon="plus"
-                  label="Browse folder…"
+                  label="浏览目录…"
                   onPress={() => void openBrowser("additional")}
                 />
               </If>
@@ -460,8 +461,8 @@ export function ProjectDialog() {
                         size="icon"
                         class="size-6 min-h-6"
                         onPress={() => removeAdditionalFolder(folder())}
-                        accessibilityLabel={`Remove folder ${folder()}`}
-                        tooltip="Remove folder"
+                        accessibilityLabel={ariaRemoveFolder(folder())}
+                        tooltip="移除目录"
                       >
                         <Icon name="close" size="xs" tone="muted" />
                       </Button>
@@ -476,15 +477,15 @@ export function ProjectDialog() {
                 value={extraInput()}
                 onChange={(event) => extraInput.set(event.value)}
                 onSubmit={() => addAdditionalFolder(extraInput())}
-                placeholder="/path/to/shared-lib (press Enter to add)"
-                accessibilityLabel="Add additional folder path"
-                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[11.5px] leading-4 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                placeholder="/path/to/shared-lib（按 Enter 添加）"
+                accessibilityLabel={ARIA_LABELS.addFolder}
+                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[11.5px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
               />
               <Button
                 variant="secondary"
                 size="xs"
                 icon="plus"
-                label="Add"
+                label="添加"
                 disabled={!extraInput().trim()}
                 onPress={() => addAdditionalFolder(extraInput())}
               />

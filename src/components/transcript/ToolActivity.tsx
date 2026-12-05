@@ -1,5 +1,12 @@
 import { horizontalSizeClass, signal, Text, View } from "nsh";
 import { Button as BaseButton, Collapsible } from "nsh/base";
+import {
+  ARIA_LABELS,
+  ariaCopyToolInput,
+  ariaCopyToolOutput,
+  ariaOpenDiffFor,
+  fileChangeKindLabelZh,
+} from "../../copy";
 import { compactPath } from "../../format";
 import type { DiffHunk } from "../../protocol";
 import { selectedDiffPath } from "../../review-store";
@@ -120,13 +127,13 @@ function FileChangeEvidence(props: { change: ToolChangeItem }) {
           selectedDiffPath.set(props.change.path);
           openReview("changes");
         }}
-        accessibilityLabel={`Open diff for ${props.change.path}`}
+        accessibilityLabel={ariaOpenDiffFor(props.change.path)}
         class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius-sm) px-1 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
       >
         <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
           <Badge
             tone={props.change.kind === "deleted" ? "danger" : props.change.kind === "created" ? "success" : "neutral"}
-            label={props.change.kind}
+            label={fileChangeKindLabelZh(props.change.kind)}
           />
           <Text
             class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-foreground"
@@ -153,7 +160,7 @@ function FileChangeEvidence(props: { change: ToolChangeItem }) {
           <If when={omitted() > 0}>
             <View class="bg-surface-soft px-2 py-0.5">
               <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">
-                … {omitted()} lines omitted
+                … 省略 {omitted()} 行
               </Text>
             </View>
           </If>
@@ -169,11 +176,11 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
     const res = result();
     if (!res) return "";
     const parts: string[] = [];
-    if (res.exitCode !== null) parts.push(`exit ${res.exitCode}`);
-    else if (res.signal) parts.push(`signal ${res.signal}`);
-    if (res.timedOut) parts.push("timed out");
-    if (res.spawnFailed) parts.push("spawn failed");
-    if (res.previewTruncated) parts.push("truncated");
+    if (res.exitCode !== null) parts.push(`退出 ${res.exitCode}`);
+    else if (res.signal) parts.push(`信号 ${res.signal}`);
+    if (res.timedOut) parts.push("已超时");
+    if (res.spawnFailed) parts.push("启动失败");
+    if (res.previewTruncated) parts.push("已截断");
     return parts.join(" · ");
   };
   return (
@@ -187,12 +194,12 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
               </Text>
             </View>
             <View class={`min-h-6 ${props.isRegular ? intentRevealClass : ""}`}>
-              <CopyButton text={props.call.command ?? ""} accessibilityLabel="Copy command" />
+              <CopyButton text={props.call.command ?? ""} accessibilityLabel={ARIA_LABELS.copyCommand} />
             </View>
           </View>
           <If when={props.call.cwd !== undefined && props.call.cwd.length > 0}>
             <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">
-              cwd: {compactPath(props.call.cwd ?? "", 60)}
+              工作目录: {compactPath(props.call.cwd ?? "", 60)}
             </Text>
           </If>
         </View>
@@ -201,9 +208,9 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
       <If when={result() !== undefined && result()!.stdout.length > 0}>
         <View class="group gap-1">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11px] font-medium leading-4 text-muted-foreground">stdout</Text>
+            <Text class="text-[11px] font-medium leading-4 text-muted-foreground">标准输出</Text>
             <View class={`min-h-6 ${props.isRegular ? intentRevealClass : ""}`}>
-              <CopyButton text={result()!.stdout} accessibilityLabel="Copy stdout" />
+              <CopyButton text={result()!.stdout} accessibilityLabel={ARIA_LABELS.copyStdout} />
             </View>
           </View>
           <View selectable class="rounded-(--radius-sm) bg-code px-2 py-1.5">
@@ -217,9 +224,9 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
       <If when={result() !== undefined && result()!.stderr.length > 0}>
         <View class="group gap-1">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11px] font-medium leading-4 text-danger-foreground">stderr</Text>
+            <Text class="text-[11px] font-medium leading-4 text-danger-foreground">标准错误</Text>
             <View class={`min-h-6 ${props.isRegular ? intentRevealClass : ""}`}>
-              <CopyButton text={result()!.stderr} accessibilityLabel="Copy stderr" />
+              <CopyButton text={result()!.stderr} accessibilityLabel={ARIA_LABELS.copyStderr} />
             </View>
           </View>
           <View selectable class="rounded-(--radius-sm) border border-danger-border bg-danger-soft px-2 py-1.5">
@@ -281,9 +288,9 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
               <If when={showGenericInput()}>
                 <View class="group gap-1">
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-[11px] font-medium leading-4 text-muted-foreground">Input</Text>
+                    <Text class="text-[11px] font-medium leading-4 text-muted-foreground">输入参数</Text>
                     <View class={`min-h-6 ${isRegular() ? intentRevealClass : ""}`}>
-                      <CopyButton text={props.call.argumentsPretty ?? ""} accessibilityLabel={`Copy ${props.call.name} input`} />
+                      <CopyButton text={props.call.argumentsPretty ?? ""} accessibilityLabel={ariaCopyToolInput(props.call.label)} />
                     </View>
                   </View>
                   <View selectable class="rounded-(--radius-sm) bg-code px-2 py-1.5">
@@ -298,10 +305,10 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
                 <View class="group gap-1">
                   <View class="flex-row items-center justify-between gap-2">
                     <Text class={`text-[11px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-muted-foreground"}`}>
-                      {isError() ? "Error" : "Output"}
+                      {isError() ? "错误信息" : "输出结果"}
                     </Text>
                     <View class={`min-h-6 ${isRegular() ? intentRevealClass : ""}`}>
-                      <CopyButton text={props.call.output ?? ""} accessibilityLabel={`Copy ${props.call.name} output`} />
+                      <CopyButton text={props.call.output ?? ""} accessibilityLabel={ariaCopyToolOutput(props.call.label)} />
                     </View>
                   </View>
                   <View

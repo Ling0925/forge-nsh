@@ -93,20 +93,20 @@ function keyTarget(source: PublicProviderSource): {
   note?: string;
 } {
   const credentials = source.credentials ?? [];
-  if (!credentials.length) return { editable: true, label: "default credential" };
+  if (!credentials.length) return { editable: true, label: "默认凭据" };
   const target = credentials.find((item) => item.id === source.activeCredentialId) ?? credentials[0];
-  if (!target) return { editable: false, note: "This source has no editable credential." };
+  if (!target) return { editable: false, note: "该来源没有可编辑的凭据。" };
   if (target.type !== "api-key") {
     return {
       editable: false,
-      note: `The active credential “${target.label}” is account-based. Existing credentials are preserved; edit them in the full Forge Web UI.`,
+      note: `当前活跃凭据「${target.label}」为账号认证类型，已有凭据将保留；如需修改请前往完整 Forge Web UI。`,
     };
   }
   return {
     editable: true,
     label: target.label,
     note: credentials.length > 1
-      ? `Only the “${target.label}” API-key credential is changed here; the other ${credentials.length - 1} credential(s) are preserved.`
+      ? `此处仅更新「${target.label}」API 密钥，其余 ${credentials.length - 1} 项凭据将原样保留。`
       : undefined,
   };
 }
@@ -162,7 +162,7 @@ function newSourceDraft(): ProviderDraft {
     originalBaseUrl: "",
     originalHasApiKey: false,
     canEditKey: true,
-    keyCredentialLabel: "default credential",
+    keyCredentialLabel: "默认凭据",
   };
 }
 
@@ -205,42 +205,42 @@ function adoptDraft(draft: ProviderDraft): void {
 
 function validateProviderDraft(draft: ProviderDraft): readonly string[] {
   const errors: string[] = [];
-  if (!/^[a-z][a-z0-9_-]{0,31}$/.test(draft.id)) errors.push("Source id is invalid.");
-  if (!draft.label.trim()) errors.push("Source name: enter a name.");
-  else if (draft.label.trim().length > 80) errors.push("Source name: keep it at 80 characters or fewer.");
+  if (!/^[a-z][a-z0-9_-]{0,31}$/.test(draft.id)) errors.push("来源 ID 格式无效。");
+  if (!draft.label.trim()) errors.push("来源名称：请输入名称。");
+  else if (draft.label.trim().length > 80) errors.push("来源名称：长度请控制在 80 个字符以内。");
   const endpoint = endpointProblem(draft.baseUrl);
-  if (endpoint) errors.push(`API base URL: ${endpoint}`);
+  if (endpoint) errors.push(`API 基础地址：${endpoint}`);
   for (const protocol of endpointProtocols) {
     if (protocol === draft.apiMode) continue;
     const extra = draft.endpoints[protocol]?.trim();
     if (!extra) continue;
     const problem = endpointProblem(extra);
-    if (problem) errors.push(`Endpoint (${protocol}): ${problem}`);
+    if (problem) errors.push(`协议端点 (${protocol})：${problem}`);
   }
-  if (!draft.model.trim()) errors.push("Model: enter a model ID or choose one from the catalog.");
-  else if (draft.model.trim().length > 256) errors.push("Model: keep the ID at 256 characters or fewer.");
-  if (/[\r\n\0]/.test(draft.apiKey)) errors.push("API key: line breaks are not allowed.");
-  if (draft.apiKey.length > 16384) errors.push("API key: the value is too long.");
+  if (!draft.model.trim()) errors.push("模型 ID：请输入模型 ID 或从目录中选择。");
+  else if (draft.model.trim().length > 256) errors.push("模型 ID：长度请控制在 256 个字符以内。");
+  if (/[\r\n\0]/.test(draft.apiKey)) errors.push("API 密钥：不允许包含换行符或空字符。");
+  if (draft.apiKey.length > 16384) errors.push("API 密钥：输入内容过长。");
   if (!draft.isNew && draft.originalHasApiKey && draft.baseUrl.trim() !== draft.originalBaseUrl && !draft.apiKey && !draft.clearKey) {
     errors.push(
       draft.canEditKey
-        ? "API key: because the endpoint changed, enter the key for the new endpoint or choose Clear saved key."
-        : "API key: this endpoint change needs credential confirmation, but this source uses advanced credentials. Edit it in the full Forge Web UI.",
+        ? "API 密钥：由于更换了 API 地址，请输入新地址对应的密钥或勾选「清除已保存密钥」。"
+        : "API 密钥：更换地址需要确认凭据，但该来源使用高级凭据配置，请在完整 Forge Web UI 中修改。",
     );
   }
   if ((draft.apiKey || draft.clearKey) && !draft.canEditKey) {
-    errors.push("API key: advanced account or multi-credential sources are preserved here and cannot be edited.");
+    errors.push("API 密钥：账号认证或多凭据来源在此处保持只读，无法直接编辑。");
   }
   return errors;
 }
 
 async function confirmDiscard(): Promise<boolean> {
   const result = await AlertDialog.show({
-    title: "Discard provider edits?",
-    description: "The unsaved provider changes in this editor will be lost.",
+    title: "放弃未保存的来源修改？",
+    description: "当前编辑器中尚未保存的模型来源更改将会丢失。",
     actions: [
-      { id: "stay", label: "Keep editing", role: "cancel" },
-      { id: "discard", label: "Discard edits", role: "destructive" },
+      { id: "stay", label: "继续编辑", role: "cancel" },
+      { id: "discard", label: "放弃修改", role: "destructive" },
     ],
     closeOnEscape: true,
     closeOnBackdropPress: true,
@@ -447,7 +447,7 @@ export async function saveProviderSource(): Promise<boolean> {
   const errors = validateProviderDraft(draft);
   if (errors.length) {
     providerValidation.set(errors);
-    providerStatus.set({ state: "error", message: "Check the provider values." });
+    providerStatus.set({ state: "error", message: "请检查模型来源配置。" });
     return false;
   }
   const endpoints = normalizedEndpoints(draft);
@@ -472,14 +472,14 @@ export async function saveProviderSource(): Promise<boolean> {
   try {
     const settings = await saveSettings({ source: operation });
     adoptAuthoritativeSettings(settings, draft.id);
-    providerStatus.set({ state: "saved", message: "Provider source saved." });
+    providerStatus.set({ state: "saved", message: "模型来源已保存。" });
     markProviderSaved();
     void refreshProviderCatalog(draft.id, true);
     return true;
   } catch (error) {
     providerStatus.set({
       state: "error",
-      message: `Not saved; your edits are still here. ${errorText(error)}`,
+      message: `保存失败，当前修改仍保留：${errorText(error)}`,
     });
     return false;
   }
@@ -487,11 +487,11 @@ export async function saveProviderSource(): Promise<boolean> {
 
 export async function activateProviderSource(id: string): Promise<boolean> {
   if (sourceActionStatus().state === "saving") return false;
-  sourceActionStatus.set({ state: "saving", message: "Activating source…" });
+  sourceActionStatus.set({ state: "saving", message: "正在切换默认来源…" });
   try {
     const settings = await saveSettings({ source: { type: "activate", id } });
     adoptAuthoritativeSettings(settings);
-    sourceActionStatus.set({ state: "saved", message: "Active provider updated." });
+    sourceActionStatus.set({ state: "saved", message: "已切换默认模型来源。" });
     markActionSaved();
     return true;
   } catch (error) {
@@ -505,19 +505,19 @@ export async function removeProviderSource(id: string): Promise<boolean> {
   if (!target || sourceActionStatus().state === "saving") return false;
   const pinned = sessions().filter((session) => session.providerSourceId === id).map((session) => session.id);
   const confirmation = await AlertDialog.show({
-    title: `Delete “${target.label}”?`,
+    title: `删除模型来源「${target.label}」？`,
     description: pinned.length
-      ? `${pinned.length} session(s) still reference this source. Deleting it cannot be undone, and those sessions will need another provider.`
-      : "The endpoint, saved key and model choice for this source will be deleted. This cannot be undone.",
+      ? `仍有 ${pinned.length} 个会话关联到此来源。删除后无法撤销，这些会话需要重新选择模型来源。`
+      : "该来源的 API 地址、已保存密钥和模型配置将被永久移除，且无法撤销。",
     actions: [
-      { id: "cancel", label: "Cancel", role: "cancel" },
-      { id: "delete", label: "Delete source", role: "destructive" },
+      { id: "cancel", label: "取消", role: "cancel" },
+      { id: "delete", label: "确认删除", role: "destructive" },
     ],
     closeOnEscape: true,
     closeOnBackdropPress: true,
   });
   if (confirmation.action !== "delete") return false;
-  sourceActionStatus.set({ state: "saving", message: "Deleting source…" });
+  sourceActionStatus.set({ state: "saving", message: "正在删除来源…" });
   try {
     const settings = await saveSettings({
       source: {
@@ -531,7 +531,7 @@ export async function removeProviderSource(id: string): Promise<boolean> {
       if (providerDraft()?.id === id) providerDraft.set(undefined);
     });
     adoptAuthoritativeSettings(settings);
-    sourceActionStatus.set({ state: "saved", message: "Provider source deleted." });
+    sourceActionStatus.set({ state: "saved", message: "模型来源已删除。" });
     markActionSaved();
     return true;
   } catch (error) {

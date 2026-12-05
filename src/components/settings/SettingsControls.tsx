@@ -73,11 +73,11 @@ const statusText: Record<SaveStatus["state"], string> = {
 export function SaveStatusLine(props: { status: SaveStatus; idleText?: string }) {
   const text = () => props.status.message ?? (
     props.status.state === "saving"
-      ? "Saving…"
+      ? "正在保存…"
       : props.status.state === "saved"
-        ? "Saved"
+        ? "已保存"
         : props.status.state === "error"
-          ? "Not saved"
+          ? "未保存"
           : props.idleText ?? ""
   );
   return (
@@ -97,7 +97,7 @@ export function ValidationList(props: { errors: readonly string[] }) {
         <View class="flex-row items-center gap-1.5">
           <Icon name="alert" size="xs" tone="danger" />
           <Text class="text-[12px] font-semibold leading-4 text-danger-foreground">
-            Check these values
+            请检查以下配置项
           </Text>
         </View>
         <Each of={props.errors} key={(error) => error}>

@@ -41,11 +41,11 @@ export async function requestCloseSettings(): Promise<void> {
     closingSettings = true;
     try {
       const result = await AlertDialog.show({
-        title: "Discard unsaved settings?",
-        description: "Your unsaved changes will be lost.",
+        title: "放弃未保存的设置？",
+        description: "当前页面中尚未保存的更改将会丢失。",
         actions: [
-          { id: "stay", label: "Keep editing", role: "cancel" },
-          { id: "discard", label: "Discard & leave", role: "destructive" },
+          { id: "stay", label: "继续编辑", role: "cancel" },
+          { id: "discard", label: "放弃并离开", role: "destructive" },
         ],
         closeOnEscape: true,
         closeOnBackdropPress: true,

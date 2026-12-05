@@ -1,5 +1,12 @@
 import { Clipboard, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, DiffView, type DiffViewRef, Input } from "nsh/base";
+import {
+  ARIA_LABELS,
+  ariaInspectCommit,
+  ariaInspectDiff,
+  ariaToggleStagePath,
+  ariaViewCheckpoint,
+} from "../../copy";
 import { compactPath, formatTime, oneLine } from "../../format";
 import {
   changesSourceMode,
@@ -56,10 +63,23 @@ import {
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
 import { Badge, Button, CascadeMenu, type CascadeMenuItem, EmptyState, Icon, SegmentedControl, type SegmentedOption } from "../../ui";
 
+function outboxKindLabel(kind: string): string {
+  switch (kind) {
+    case "pull_request":
+      return "PR";
+    case "push":
+      return "推送";
+    case "label":
+      return "标签";
+    default:
+      return "评论";
+  }
+}
+
 function outboxSummary(item: ReturnType<typeof pendingOutbox>[number]): string {
-  if (item.kind === "pull_request") return String(item.body.title ?? "Pull request");
-  if (item.kind === "push") return `push ${String(item.body.branch ?? "")}`;
-  if (item.kind === "label") return `labels: ${Array.isArray(item.body.labels) ? item.body.labels.join(", ") : ""}`;
+  if (item.kind === "pull_request") return String(item.body.title ?? "创建 Pull Request");
+  if (item.kind === "push") return `推送 ${String(item.body.branch ?? "")}`;
+  if (item.kind === "label") return `标签：${Array.isArray(item.body.labels) ? item.body.labels.join(", ") : ""}`;
   return oneLine(String(item.body.text ?? ""), 80);
 }
 
@@ -309,25 +329,25 @@ export function ChangesTab() {
       <If when={pendingOutbox().length > 0}>
         <View class="gap-1.5 rounded-(--radius-lg) bg-warning-soft p-2.5">
           <Text class="text-[11px] font-semibold leading-4 text-foreground">
-            Outbox approvals ({pendingOutbox().length})
+            待审批外发操作 ({pendingOutbox().length})
           </Text>
           <Each of={pendingOutbox()} key={(item) => item.id}>
             {(item) => (
               <View class="gap-1">
                 <View class="flex-row items-center justify-between gap-2">
-                  <Badge tone="warning" label={item().kind} />
+                  <Badge tone="warning" label={outboxKindLabel(item().kind)} />
                   <View class="flex-row items-center gap-1">
                     <Button
                       variant="ghost"
                       size="xs"
-                      label="Reject"
+                      label="拒绝"
                       disabled={superAgentBusy()}
                       onPress={() => void decideOutbox(item().id, false)}
                     />
                     <Button
                       variant="primary"
                       size="xs"
-                      label="Approve"
+                      label="批准"
                       disabled={superAgentBusy()}
                       onPress={() => void decideOutbox(item().id, true)}
                     />
@@ -354,7 +374,7 @@ export function ChangesTab() {
                     <BaseButton
                       selected={staged()}
                       onPress={() => toggleStagePath(file().path)}
-                      accessibilityLabel={`Toggle commit selection for ${file().path}`}
+                      accessibilityLabel={ariaToggleStagePath(file().path)}
                       class={`size-5 shrink-0 items-center justify-center rounded-(--radius-sm) ${motionClasses.color} ${focusRingClass} ${
                         staged() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                       }`}
@@ -370,7 +390,7 @@ export function ChangesTab() {
                       selectedCheckpointId.set(undefined);
                       selectedDiffPath.set(file().path);
                     }}
-                    accessibilityLabel={`Inspect diff for ${file().path}`}
+                    accessibilityLabel={ariaInspectDiff(file().path)}
                     class={`min-w-0 flex-1 flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${motionClasses.color} ${focusRingClass} ${
                       selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                     }`}
@@ -402,7 +422,7 @@ export function ChangesTab() {
                 <BaseButton
                   selected={selected()}
                   onPress={() => void selectCommitForDiff(commit().hash)}
-                  accessibilityLabel={`Inspect commit ${commit().shortHash}: ${commit().subject}`}
+                  accessibilityLabel={ariaInspectCommit(commit().shortHash, commit().subject)}
                   class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${motionClasses.color} ${focusRingClass} ${
                     selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                   }`}
@@ -435,7 +455,7 @@ export function ChangesTab() {
                 <BaseButton
                   selected={selected()}
                   onPress={() => void selectCheckpoint(cp().id)}
-                  accessibilityLabel={`View checkpoint for ${cp().path}`}
+                  accessibilityLabel={ariaViewCheckpoint(cp().path)}
                   class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${motionClasses.color} ${focusRingClass} ${
                     selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                   }`}
@@ -448,7 +468,7 @@ export function ChangesTab() {
                   </Text>
                   <Badge
                     tone={cp().state === "restored" ? "primary" : "neutral"}
-                    label={cp().state === "restored" ? "Restored" : formatTime(cp().createdAt)}
+                    label={cp().state === "restored" ? "已恢复" : formatTime(cp().createdAt)}
                   />
                 </BaseButton>
               );
@@ -466,7 +486,7 @@ export function ChangesTab() {
             <Button
               variant="secondary"
               size="xs"
-              label={checkpointBusy() ? "Restoring…" : "Restore"}
+              label={checkpointBusy() ? "正在恢复…" : "恢复"}
               busy={checkpointBusy()}
               disabled={checkpointBusy()}
               onPress={() => void restoreCheckpoint(selectedCheckpoint()!.id)}
@@ -512,9 +532,9 @@ export function ChangesTab() {
                   <Button
                     variant="ghost"
                     size="xs"
-                    label="Prev"
+                    label="上一段"
                     onPress={() => jumpHunk(-1)}
-                    accessibilityLabel="Previous diff hunk"
+                    accessibilityLabel={ARIA_LABELS.prevHunk}
                   />
                   <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground">
                     {(hunkIndex() % Math.max(1, hunkCount())) + 1}/{hunkCount()}
@@ -522,9 +542,9 @@ export function ChangesTab() {
                   <Button
                     variant="ghost"
                     size="xs"
-                    label="Next"
+                    label="下一段"
                     onPress={() => jumpHunk(1)}
-                    accessibilityLabel="Next diff hunk"
+                    accessibilityLabel={ARIA_LABELS.nextHunk}
                   />
                 </View>
               </If>
@@ -532,10 +552,10 @@ export function ChangesTab() {
                 <Button
                   variant={confirmDiscardPath() === activeFile()?.path ? "danger" : "ghost"}
                   size="xs"
-                  label={confirmDiscardPath() === activeFile()?.path ? "Confirm discard" : "Discard"}
+                  label={confirmDiscardPath() === activeFile()?.path ? "确认丢弃" : "丢弃变更"}
                   disabled={gitActionBusy()}
                   onPress={() => void handleDiscardSelected()}
-                  accessibilityLabel="Discard working tree changes for selected file"
+                  accessibilityLabel={ARIA_LABELS.discardFileChanges}
                 />
               </If>
             </View>
@@ -585,12 +605,12 @@ export function ChangesTab() {
                 variant="ghost"
                 size="xs"
                 icon="copy"
-                label="URL"
+                label="复制链接"
                 onPress={() => {
                   const url = prStatusData()?.url;
                   if (url) {
                     void Clipboard.writeText(url);
-                    showToast("Copied PR URL");
+                    showToast("已复制 PR 链接");
                   }
                 }}
               />
@@ -612,7 +632,7 @@ export function ChangesTab() {
                   variant="ghost"
                   size="xs"
                   icon="copy"
-                  label="Copy URL"
+                  label="复制链接"
                   onPress={() => {
                     const url = lastCreatedPrUrl();
                     if (url) void Clipboard.writeText(url);
@@ -629,7 +649,7 @@ export function ChangesTab() {
                 onChange={(e) => prTitle.set(e.value)}
                 placeholder={activeSnapshot()?.title || "PR 标题"}
                 accessibilityLabel="PR 标题"
-                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[13px] leading-4 text-foreground"
+                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[13px] leading-4 text-foreground placeholder:text-dim-foreground"
               />
               <Input
                 multiline
@@ -637,7 +657,7 @@ export function ChangesTab() {
                 onChange={(e) => prBody.set(e.value)}
                 placeholder="PR 变更说明（可选）…"
                 accessibilityLabel="PR 描述"
-                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] leading-4 text-foreground"
+                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
                 style={{ minHeight: 56, maxHeight: 110 }}
               />
               <View class="flex-row items-center gap-2">
@@ -646,7 +666,7 @@ export function ChangesTab() {
                   onChange={(e) => prBase.set(e.value)}
                   placeholder="目标分支（默认）"
                   accessibilityLabel="PR 目标分支"
-                  class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground"
+                  class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
                 />
                 <Button
                   variant={prDraft() ? "secondary" : "ghost"}
@@ -674,7 +694,7 @@ export function ChangesTab() {
                 onSubmit={() => { if (newBranchName().trim()) void submitNewBranch(); }}
                 placeholder="输入新分支名，例如 feat/xxx"
                 accessibilityLabel="新分支名称"
-                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground"
+                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
               />
               <Button
                 variant="primary"
@@ -693,7 +713,7 @@ export function ChangesTab() {
               onSubmit={() => { if (commitMsg().trim()) void submitCommit(); }}
               placeholder="输入提交信息…"
               accessibilityLabel="提交信息"
-              class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[13px] leading-4 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[13px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
             />
             <Button
               variant="ghost"

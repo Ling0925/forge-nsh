@@ -1,7 +1,15 @@
 import { signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
+import {
+  ARIA_LABELS,
+  ariaOpenManagedTarget,
+  attentionLabelZh,
+  dispatchActionLabelZh,
+  noticeKindLabelZh,
+  ptyReasonLabelZh,
+} from "../../copy";
 import { attentionDotClass, workspaceDisplayName } from "../../fleet";
-import { compactPath, formatTime, oneLine } from "../../format";
+import { compactPath, formatTime, oneLine, statusLabel } from "../../format";
 import { focusPane, ptyPanes } from "../../pty-store";
 import {
   answerChildApproval,
@@ -30,38 +38,6 @@ function noticeStatusTone(kind: DispatcherNoticeTranscriptItem["notice"]["kind"]
   return "primary";
 }
 
-function noticeKindLabel(kind: DispatcherNoticeTranscriptItem["notice"]["kind"]): string {
-  switch (kind) {
-    case "approval_requested":
-      return "Approval needed";
-    case "completed":
-      return "Completed";
-    case "failed":
-      return "Failed";
-    case "cancelled":
-      return "Cancelled";
-    case "interrupted":
-      return "Interrupted";
-    default:
-      return "Dispatched";
-  }
-}
-
-function actionLabel(action: BotDispatchTranscriptItem["action"]): string {
-  switch (action) {
-    case "created":
-      return "New session";
-    case "continued":
-      return "Continued";
-    case "steered":
-      return "Steered";
-    case "queued":
-      return "Queued";
-    case "spawned":
-      return "CLI Terminal";
-  }
-}
-
 export function BotManagedStrip() {
   const expanded = signal(false);
   const managed = () => botManagedSessions();
@@ -73,22 +49,22 @@ export function BotManagedStrip() {
         <View class="rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2">
           <BaseButton
             onPress={() => expanded.update((v) => !v)}
-            accessibilityLabel="Toggle managed sessions"
+            accessibilityLabel={ARIA_LABELS.toggleManagedSessions}
             class={`w-full flex-row items-center justify-between gap-2 ${focusRingClass}`}
           >
             <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
               <Icon name="bot" size="xs" tone="accent" />
               <Text class="text-[12px] font-semibold leading-4 text-foreground">
-                Managed sessions ({counts().total})
+                托管会话 ({counts().total})
               </Text>
               <If when={counts().blocked > 0}>
-                <Badge dot tone="warning" label={`${counts().blocked} approval`} />
+                <Badge dot tone="warning" label={`${counts().blocked} 待审批`} />
               </If>
               <If when={counts().working > 0}>
-                <Badge dot tone="primary" label={`${counts().working} running`} />
+                <Badge dot tone="primary" label={`${counts().working} 运行中`} />
               </If>
               <If when={counts().done > 0 && counts().working === 0 && counts().blocked === 0}>
-                <Badge tone="success" label={`${counts().done} ready`} />
+                <Badge tone="success" label={`${counts().done} 待查看`} />
               </If>
             </View>
             <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
@@ -102,6 +78,7 @@ export function BotManagedStrip() {
                   return (
                     <BaseButton
                       onPress={() => void selectSession(session().id)}
+                      accessibilityLabel={ariaOpenManagedTarget(session().title)}
                       class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
                       <View class="min-w-0 flex-1 flex-row items-center gap-2">
@@ -117,7 +94,7 @@ export function BotManagedStrip() {
                         </If>
                       </View>
                       <View class="shrink-0 flex-row items-center gap-1.5">
-                        <Text class={textClasses.secondary}>{att().reason || session().status}</Text>
+                        <Text class={textClasses.secondary}>{att().reason || statusLabel(session().status)}</Text>
                         <Icon name="arrow-up-right" size="xs" tone="muted" />
                       </View>
                     </BaseButton>
@@ -144,8 +121,8 @@ export function BotDispatchCard(props: { item: BotDispatchTranscriptItem }) {
     const s = liveSession();
     if (s) return attentionFor(s);
     const p = livePane();
-    if (p) return { state: p.state, reason: p.reason || p.state };
-    return { state: "idle" as const, reason: props.item.action };
+    if (p) return { state: p.state, reason: ptyReasonLabelZh(p.reason) || attentionLabelZh(p.state) };
+    return { state: "idle" as const, reason: dispatchActionLabelZh(props.item.action) };
   };
 
   const openTarget = () => {
@@ -179,7 +156,7 @@ export function BotDispatchCard(props: { item: BotDispatchTranscriptItem }) {
           >
             {liveSession()?.title ?? props.item.title}
           </Text>
-          <Badge tone="neutral" label={actionLabel(props.item.action)} />
+          <Badge tone="neutral" label={dispatchActionLabelZh(props.item.action)} />
           <If when={project() !== undefined}>
             <Badge tone="primary" label={project()!.name} />
           </If>
@@ -191,9 +168,9 @@ export function BotDispatchCard(props: { item: BotDispatchTranscriptItem }) {
           variant="secondary"
           size="xs"
           icon="arrow-up-right"
-          label="Open"
+          label="打开"
           onPress={openTarget}
-          accessibilityLabel={`Open ${props.item.title}`}
+          accessibilityLabel={ariaOpenManagedTarget(props.item.title)}
         />
       </View>
       <If when={props.item.workspace !== undefined}>
@@ -203,7 +180,7 @@ export function BotDispatchCard(props: { item: BotDispatchTranscriptItem }) {
             class="min-w-0 flex-1 font-mono text-[10.5px] leading-4 text-muted-foreground"
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
           >
-            {compactPath(props.item.workspace!, 68)} · {liveAttention().reason || liveAttention().state}
+            {compactPath(props.item.workspace!, 68)} · {liveAttention().reason || attentionLabelZh(liveAttention().state)}
           </Text>
         </View>
       </If>
@@ -275,12 +252,12 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
           >
             {notice().title}
           </Text>
-          <Badge tone={noticeStatusTone(notice().kind)} label={noticeKindLabel(notice().kind)} />
+          <Badge tone={noticeStatusTone(notice().kind)} label={noticeKindLabelZh(notice().kind)} />
           <If when={project() !== undefined}>
             <Badge tone="primary" label={project()!.name} />
           </If>
           <If when={(notice().changesCount ?? 0) > 0}>
-            <Badge tone="neutral" label={`${notice().changesCount} files`} />
+            <Badge tone="neutral" label={`${notice().changesCount} 个文件`} />
           </If>
         </View>
         <View class="flex-row items-center gap-1.5">
@@ -289,7 +266,7 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
             variant="ghost"
             size="xs"
             icon="arrow-up-right"
-            label="Open"
+            label="打开"
             onPress={openChild}
           />
           <If when={!isApproval() && (notice().changesCount ?? 0) > 0}>
@@ -297,7 +274,7 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
               variant="secondary"
               size="xs"
               icon="git-branch"
-              label="Diff"
+              label="差异"
               onPress={openChildDiff}
             />
           </If>
@@ -325,7 +302,7 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
               <View class="flex-row items-center gap-1.5 pt-0.5">
                 <Badge
                   tone={props.item.resolvedApproved === false ? "danger" : "success"}
-                  label={props.item.resolvedApproved === false ? "Rejected" : "Resolved"}
+                  label={props.item.resolvedApproved === false ? "已拒绝" : "已处理"}
                 />
               </View>
             )}
@@ -334,7 +311,7 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
               <Button
                 variant="outline"
                 size="xs"
-                label="Reject"
+                label="拒绝"
                 disabled={busy() || connectionState() !== "online"}
                 onPress={() => void answerChildApproval(notice().childSessionId, notice().runId, notice().approval!.id, false)}
               />
@@ -342,7 +319,7 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
                 variant="monochrome"
                 size="xs"
                 icon="check"
-                label={busy() ? "Sending…" : "Approve"}
+                label={busy() ? "发送中…" : "批准"}
                 busy={busy()}
                 disabled={busy() || connectionState() !== "online"}
                 onPress={() => void answerChildApproval(notice().childSessionId, notice().runId, notice().approval!.id, true)}
@@ -363,7 +340,7 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
 
       <If when={!isApproval() && !notice().summary}>
         <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground">
-          {workspaceDisplayName(notice().workspace)} · {notice().status}
+          {workspaceDisplayName(notice().workspace)} · {statusLabel(notice().status)}
         </Text>
       </If>
     </View>

@@ -1,5 +1,6 @@
 import { Clipboard, effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Tab, Tabs } from "nsh/base";
+import { ariaRemoveWorktree, connectionLabelZh, describeToolTitleZh } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { compactPath, formatDateTime, formatNumber, formatTime, permissionLabel, shortId, statusLabel } from "../format";
 import { pageOrigin } from "../protocol";
@@ -111,8 +112,8 @@ function InfoTab() {
     }
   };
   const connectionText = () => connectionState() === "online"
-    ? socketState() === "live" ? "Live" : "Connecting"
-    : "Offline";
+    ? connectionLabelZh(socketState() === "live" ? "live" : "connecting")
+    : connectionLabelZh("offline");
   const connectionTone = (): FactTone => connectionState() === "online" && socketState() === "live"
     ? "default"
     : connectionState() === "online" ? "muted" : "danger";
@@ -133,7 +134,7 @@ function InfoTab() {
             variant="secondary"
             size="xs"
             icon="edit"
-            label="Rename"
+            label="重命名"
             onPress={() => renameTargetSessionId.set(activeSessionId())}
           />
           <If when={!isPtyThread(activeSessionId())}>
@@ -141,7 +142,7 @@ function InfoTab() {
               variant="secondary"
               size="xs"
               icon="plus"
-              label="Fork"
+              label="分支会话"
               disabled={isBusy("sessionOp")}
               onPress={() => {
                 const id = activeSessionId();
@@ -151,7 +152,7 @@ function InfoTab() {
             <Button
               variant="secondary"
               size="xs"
-              label="Compact"
+              label="压缩上下文"
               disabled={isBusy("sessionOp")}
               onPress={() => {
                 const id = activeSessionId();
@@ -162,7 +163,7 @@ function InfoTab() {
               variant="secondary"
               size="xs"
               icon="copy"
-              label={exported() ? "Copied MD" : "Export MD"}
+              label={exported() ? "已复制 MD" : "导出 MD"}
               onPress={() => {
                 const md = exportActiveSessionMarkdown();
                 if (!md) return;
@@ -177,7 +178,7 @@ function InfoTab() {
               variant="danger"
               size="xs"
               icon="trash"
-              label="Remove worktree"
+              label="移除工作树"
               disabled={isBusy("sessionOp")}
               onPress={() => {
                 const id = activeSessionId();
@@ -188,38 +189,38 @@ function InfoTab() {
         </View>
       </If>
 
-      <Section title="Session">
-        <Fact label="Title" value={activeSnapshot()?.title ?? "—"} />
-        <Fact label="ID" value={shortId(activeSessionId(), 12)} mono />
-        <Fact label="Model" value={activeRun().model || activeSnapshot()?.model || coreSettings()?.model || availableModels()[0] || "—"} mono />
+      <Section title="会话">
+        <Fact label="标题" value={activeSnapshot()?.title ?? "—"} />
+        <Fact label="标识" value={shortId(activeSessionId(), 12)} mono />
+        <Fact label="模型" value={activeRun().model || activeSnapshot()?.model || coreSettings()?.model || availableModels()[0] || "—"} mono />
         <Fact
-          label="Status"
+          label="状态"
           value={statusLabel(activeRun().status ?? activeSnapshot()?.status)}
           tone={statusTone()}
         />
-        <Fact label="Updated" value={formatDateTime(activeSnapshot()?.updatedAt)} />
+        <Fact label="更新时间" value={formatDateTime(activeSnapshot()?.updatedAt)} />
       </Section>
 
-      <Section title="Run">
-        <Fact label="Run ID" value={shortId(activeRun().runId, 12)} mono />
+      <Section title="当前运行">
+        <Fact label="运行 ID" value={shortId(activeRun().runId, 12)} mono />
         <Fact
-          label="Mode"
+          label="权限模式"
           value={permissionLabel(activePerm())}
           tone={activePerm() === "unrestricted" ? "accent" : "default"}
         />
-        <Fact label="Tool" value={activeRun().currentTool ?? "—"} mono />
-        <Fact label="Context" value={activeRun().contextLabel ?? "—"} mono />
-        <Fact label="Usage" value={activeRun().usageLabel ?? "—"} />
-        <Fact label="Last event" value={formatTime(activeRun().lastEventAt ?? activeSnapshot()?.updatedAt)} />
+        <Fact label="当前工具" value={activeRun().currentTool ? describeToolTitleZh(activeRun().currentTool!) : "—"} mono />
+        <Fact label="上下文" value={activeRun().contextLabel ?? "—"} mono />
+        <Fact label="用量" value={activeRun().usageLabel ?? "—"} />
+        <Fact label="最近事件" value={formatTime(activeRun().lastEventAt ?? activeSnapshot()?.updatedAt)} />
       </Section>
 
       <If when={projectContextData() !== undefined}>
-        <Section title="Project Context">
-          <Fact label="Instructions" value={String(projectContextData()!.counts.instructions)} mono />
-          <Fact label="Skills" value={String(projectContextData()!.counts.skills)} mono />
+        <Section title="项目上下文">
+          <Fact label="指令文件" value={String(projectContextData()!.counts.instructions)} mono />
+          <Fact label="技能数" value={String(projectContextData()!.counts.skills)} mono />
           <If when={projectContextData()!.skills.length > 0}>
             <Fact
-              label="Loaded"
+              label="已加载"
               value={projectContextData()!.skills.slice(0, 6).map((s) => s.name).join(", ")}
               mono
             />
@@ -228,22 +229,22 @@ function InfoTab() {
       </If>
 
       <If when={diagnosticsData() !== undefined}>
-        <Section title="Diagnostics">
-          <Fact label="Messages" value={String(diagnosticsData()!.messageCount)} mono />
-          <Fact label="Transcript" value={`${formatNumber(diagnosticsData()!.transcriptChars)} chars`} mono />
-          <Fact label="Projected" value={`${formatNumber(diagnosticsData()!.projectedChars)} chars`} mono />
+        <Section title="诊断信息">
+          <Fact label="消息数" value={String(diagnosticsData()!.messageCount)} mono />
+          <Fact label="对话原文" value={`${formatNumber(diagnosticsData()!.transcriptChars)} 字符`} mono />
+          <Fact label="上下文投影" value={`${formatNumber(diagnosticsData()!.projectedChars)} 字符`} mono />
         </Section>
       </If>
 
       <If when={stats() !== undefined}>
-        <Section title="30d Usage">
-          <Fact label="Tokens" value={formatNumber(stats()!.totalTokens)} mono />
-          <Fact label="Runs" value={String(stats()!.totalRuns)} mono />
-          <Fact label="Sessions" value={String(stats()!.totalSessions)} mono />
-          <Fact label="Cache" value={`${Math.round(stats()!.averageCacheRate * 100)}%`} mono />
+        <Section title="近 30 天用量">
+          <Fact label="总 Token" value={formatNumber(stats()!.totalTokens)} mono />
+          <Fact label="运行次数" value={String(stats()!.totalRuns)} mono />
+          <Fact label="会话数" value={String(stats()!.totalSessions)} mono />
+          <Fact label="缓存命中" value={`${Math.round(stats()!.averageCacheRate * 100)}%`} mono />
           <If when={stats()!.models.some((m) => typeof m.estimatedCostUsd === "number" && m.estimatedCostUsd > 0)}>
             <Fact
-              label="Est. Cost"
+              label="预估费用"
               value={`$${stats()!.models.reduce((sum, m) => sum + (m.estimatedCostUsd ?? 0), 0).toFixed(2)}`}
               mono
             />
@@ -252,7 +253,7 @@ function InfoTab() {
       </If>
 
       <If when={activeProject() !== undefined || activeSnapshot()?.projectId !== undefined}>
-        <Section title="Project">
+        <Section title="所属项目">
           <If when={activeProject() !== undefined}>
             <View class="flex-row items-center justify-between gap-2 pb-0.5">
               <Text class="min-w-0 flex-1 text-[12px] font-semibold leading-4 text-accent-text" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
@@ -262,22 +263,22 @@ function InfoTab() {
                 variant="secondary"
                 size="xs"
                 icon="settings"
-                label="Edit"
+                label="编辑"
                 onPress={() => openProjectDialog(activeProject()!.id)}
               />
             </View>
           </If>
-          <Fact label="ID" value={activeProject()?.id ?? activeSnapshot()?.projectId ?? "—"} mono />
-          <Fact label="Memory" value="Isolated (project-scoped)" tone="accent" />
+          <Fact label="标识" value={activeProject()?.id ?? activeSnapshot()?.projectId ?? "—"} mono />
+          <Fact label="记忆" value="项目隔离" tone="accent" />
           <Fact
-            label="Primary"
+            label="主目录"
             value={compactPath(activeProject()?.primaryWorkspace || activeSnapshot()?.workspace || "—", 36)}
             mono
           />
           <If when={(activeProject()?.additionalFolders.length ?? 0) > 0}>
             <View class="gap-1 pt-1">
               <Text class={textClasses.secondary}>
-                Additional folders ({activeProject()!.additionalFolders.length})
+                附加目录 ({activeProject()!.additionalFolders.length})
               </Text>
               <Each of={activeProject()!.additionalFolders} key={(folder) => folder}>
                 {(folder) => (
@@ -305,21 +306,21 @@ function InfoTab() {
         </Section>
       </If>
 
-      <Section title="Workspace">
-        <Fact label="Path" value={compactPath(activeSnapshot()?.workspace || workspace() || "—", 36)} mono />
+      <Section title="工作区">
+        <Fact label="路径" value={compactPath(activeSnapshot()?.workspace || workspace() || "—", 36)} mono />
         <Fact
-          label="Memory"
-          value={activeSnapshot()?.projectId ? `Project (${activeSnapshot()!.projectId})` : "Global"}
+          label="记忆"
+          value={activeSnapshot()?.projectId ? `项目 (${activeSnapshot()!.projectId})` : "全局"}
           tone={activeSnapshot()?.projectId ? "accent" : "muted"}
         />
         <Fact
-          label="Mode"
-          value={connectInfo()?.restrictWorkspace === false ? "Multi-workspace" : "Single"}
+          label="模式"
+          value={connectInfo()?.restrictWorkspace === false ? "多工作区" : "单工作区"}
         />
       </Section>
 
       <If when={(gitRepoData()?.worktrees?.length ?? 0) > 1}>
-        <Section title={`Worktrees (${gitRepoData()?.worktrees.length ?? 0})`}>
+        <Section title={`工作树 (${gitRepoData()?.worktrees.length ?? 0})`}>
           <Each of={gitRepoData()?.worktrees ?? []} key={(wt) => wt.path}>
             {(wt) => {
               const isPrimary = () => wt().path === gitRepoData()?.repoRoot;
@@ -327,7 +328,7 @@ function InfoTab() {
                 <View class="flex-row items-center justify-between gap-2 rounded-(--radius) bg-surface-soft px-2 py-1.5">
                   <View class="min-w-0 flex-1 gap-0.5">
                     <Text class="font-mono text-[11px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-                      {wt().branch || "detached"}{isPrimary() ? " (main)" : ""}
+                      {wt().branch || "游离 HEAD"}{isPrimary() ? " (主目录)" : ""}
                     </Text>
                     <Text class="font-mono text-[10px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {compactPath(wt().path, 34)}
@@ -340,8 +341,8 @@ function InfoTab() {
                       class="size-6 min-h-6"
                       disabled={gitActionBusy()}
                       onPress={() => void removeRepoWorktree(wt().path)}
-                      accessibilityLabel={`Remove worktree ${wt().branch || wt().path}`}
-                      tooltip="Remove worktree"
+                      accessibilityLabel={ariaRemoveWorktree(wt().branch || wt().path)}
+                      tooltip="移除工作树"
                     >
                       <Icon name="trash" size="xs" tone="danger" />
                     </Button>
@@ -353,17 +354,17 @@ function InfoTab() {
         </Section>
       </If>
 
-      <Section title="Connection">
-        <Fact label="State" value={connectionText()} tone={connectionTone()} />
-        <Fact label="Client" value={shortId(connectInfo()?.clientId)} mono />
-        <Fact label="Cursor" value={String(lastCursor())} mono />
-        <Fact label="Endpoint" value={endpointText()} mono />
+      <Section title="连接状态">
+        <Fact label="状态" value={connectionText()} tone={connectionTone()} />
+        <Fact label="客户端" value={shortId(connectInfo()?.clientId)} mono />
+        <Fact label="游标" value={String(lastCursor())} mono />
+        <Fact label="服务地址" value={endpointText()} mono />
         <Fact
-          label="Provider"
-          value={coreSettings()?.isConfigured ? "Configured" : "Unconfigured"}
+          label="模型来源"
+          value={coreSettings()?.isConfigured ? "已配置" : "未配置"}
           tone={coreSettings()?.isConfigured ? "default" : "muted"}
         />
-        <Fact label="Models" value={String(availableModels().length)} mono />
+        <Fact label="可用模型" value={String(availableModels().length)} mono />
       </Section>
     </Scroll>
   );

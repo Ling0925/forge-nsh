@@ -215,7 +215,7 @@ export async function checkoutGitBranch(branch: string): Promise<boolean> {
       activeSessionIds: activeWorkingSessionIds(),
     });
     gitStatusData.set(statusInfo);
-    gitActionMessage.set(`Switched to ${statusInfo.branch ?? branch}`);
+    gitActionMessage.set(`已切换到分支 ${statusInfo.branch ?? branch}`);
     await refreshGitForActive();
     return true;
   } catch (error) {
@@ -265,7 +265,7 @@ export async function removeRepoWorktree(worktreePath: string): Promise<boolean>
   gitActionError.set(undefined);
   try {
     await gitRemoveWorktree({ worktreePath, repoRoot });
-    gitActionMessage.set(`Removed worktree ${worktreePath.split("/").pop() ?? worktreePath}`);
+    gitActionMessage.set(`已移除工作树 ${worktreePath.split("/").pop() ?? worktreePath}`);
     await refreshGitForActive();
     return true;
   } catch (error) {
@@ -289,7 +289,7 @@ export async function createActiveGitBranch(branch: string): Promise<boolean> {
       activeSessionIds: activeWorkingSessionIds(),
     });
     gitStatusData.set(statusInfo);
-    const msg = `Created & switched to ${statusInfo.branch ?? branch.trim()}`;
+    const msg = `已创建并切换到分支 ${statusInfo.branch ?? branch.trim()}`;
     gitActionMessage.set(msg);
     showToast(msg, { tone: "primary" });
     await refreshGitForActive();
@@ -427,8 +427,8 @@ export async function commitActiveGit(message: string): Promise<boolean> {
       ...(scope.paths ? { paths: scope.paths } : {}),
     });
     selectedStagePaths.set([]);
-    gitActionMessage.set(`Committed ${result.commitHash}`);
-    showToast(`Committed ${result.commitHash}`, { tone: "primary" });
+    gitActionMessage.set(`已提交 ${result.commitHash}`);
+    showToast(`已提交 ${result.commitHash}`, { tone: "primary" });
     await refreshGitForActive();
     return true;
   } catch (error) {
@@ -449,7 +449,7 @@ export async function pushActiveGit(): Promise<boolean> {
   gitActionMessage.set(undefined);
   try {
     const result = await gitPush({ path });
-    gitActionMessage.set(`Pushed ${result.branch} → ${result.remote}`);
+    gitActionMessage.set(`已推送 ${result.branch} → ${result.remote}`);
     await refreshGitForActive({ forceNetwork: true });
     return true;
   } catch (error) {
@@ -475,7 +475,7 @@ export async function createActiveGitPr(input: { title: string; body?: string; b
       draft: input.draft === true,
     });
     lastCreatedPrUrl.set(result.url);
-    gitActionMessage.set(`PR created: ${result.url}`);
+    gitActionMessage.set(`已创建 PR：${result.url}`);
     void refreshGitForActive({ forceNetwork: true });
     return result.url;
   } catch (error) {

@@ -1,5 +1,6 @@
 import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Dialog, Input } from "nsh/base";
+import { ARIA_LABELS, ariaToggleModel } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { errorText } from "../format";
 import { gitRepoInfo, type GitRepoInfo, type ThreadIsolation } from "../git-client";
@@ -145,13 +146,13 @@ export function NewThreadDialog() {
   };
 
   const submitLabel = () => {
-    if (isBusy("create")) return "Creating…";
+    if (isBusy("create")) return "创建中…";
     if (engine() === "pty") {
       const preset = ptyPresets().find((p) => p.id === ptyPreset());
-      return `Launch ${preset?.label ?? "Terminal"}`;
+      return `启动 ${preset?.label ?? "终端"}`;
     }
-    if (modelsCount() > 1) return `Launch ${modelsCount()} threads`;
-    return initialPrompt().trim() ? "Launch thread" : "Create thread";
+    if (modelsCount() > 1) return `并行启动 ${modelsCount()} 个线程`;
+    return initialPrompt().trim() ? "启动线程" : "创建线程";
   };
 
   const isRegular = () => horizontalSizeClass() === "regular";
@@ -160,7 +161,7 @@ export function NewThreadDialog() {
     <Dialog
       open={newThreadDialogOpen()}
       animation="fade"
-      accessibilityLabel="New thread"
+      accessibilityLabel={ARIA_LABELS.newThreadDialog}
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
@@ -186,7 +187,7 @@ export function NewThreadDialog() {
             onChange={(event) => title.set(event.value)}
             placeholder="留空则根据首条消息自动命名"
             accessibilityLabel="线程标题"
-            class="rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            class="rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
           />
         </View>
 
@@ -229,7 +230,7 @@ export function NewThreadDialog() {
 
             <If when={herdrAvailable() && herdrMachines().length > 0}>
               <View class="gap-1.5 pt-1">
-                <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Host (local / Herdr SSH)</Text>
+                <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">目标主机（本机 / Herdr SSH）</Text>
                 <Scroll horizontal contentClass="flex-row gap-1.5">
                   <BaseButton
                     selected={targetMachine() === "local"}
@@ -239,7 +240,7 @@ export function NewThreadDialog() {
                     }`}
                   >
                     <Text class={`font-mono text-[11px] leading-4 ${targetMachine() === "local" ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
-                      local
+                      本机
                     </Text>
                   </BaseButton>
                   <Each of={herdrMachines()} key={(m) => m.id}>
@@ -262,9 +263,9 @@ export function NewThreadDialog() {
                   <Input
                     value={remoteCommand()}
                     onChange={(e) => remoteCommand.set(e.value)}
-                    placeholder="Remote command (e.g. claude, bash)"
-                    accessibilityLabel="Remote Herdr command"
-                    class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[11.5px] leading-4 text-foreground"
+                    placeholder="远程执行命令（如 claude、bash）"
+                    accessibilityLabel={ARIA_LABELS.remoteHerdrCommand}
+                    class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[11.5px] leading-4 text-foreground placeholder:text-dim-foreground"
                   />
                 </If>
               </View>
@@ -274,12 +275,12 @@ export function NewThreadDialog() {
 
         <View class="gap-1.5">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Project (isolated memory)</Text>
+            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">所属项目（独立记忆隔离）</Text>
             <Button
               variant="ghost"
               size="xs"
               icon="plus"
-              label="New project"
+              label="新建项目"
               onPress={() => {
                 close();
                 openProjectDialog();
@@ -298,7 +299,7 @@ export function NewThreadDialog() {
               }`}
             >
               <Text class={`text-[12px] leading-4 ${selectedProjectId() === undefined ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
-                None (Global)
+                不关联（全局）
               </Text>
             </BaseButton>
             <Each of={projects()} key={(p) => p.id}>
@@ -334,13 +335,13 @@ export function NewThreadDialog() {
             <View class="gap-1 rounded-(--radius) bg-surface-soft px-2.5 py-2">
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="font-mono text-[11px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-                  Primary: {workspaceDisplayName(selectedProject()!.primaryWorkspace)}
+                  主工作区：{workspaceDisplayName(selectedProject()!.primaryWorkspace)}
                 </Text>
-                <Badge tone="primary" label="Project memory" />
+                <Badge tone="primary" label="项目独立记忆" />
               </View>
               <If when={selectedProject()!.additionalFolders.length > 0}>
                 <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 2, textOverflow: "ellipsis" }}>
-                  + Folders: {selectedProject()!.additionalFolders.map((f) => workspaceDisplayName(f)).join(", ")}
+                  附加目录：{selectedProject()!.additionalFolders.map((f) => workspaceDisplayName(f)).join("、")}
                 </Text>
               </If>
             </View>
@@ -386,7 +387,7 @@ export function NewThreadDialog() {
 
         <If when={isolation() !== "scratch" && selectedProject() === undefined}>
           <View class="gap-1.5">
-            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Workspace</Text>
+            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">工作区目录</Text>
             <Scroll horizontal contentClass="flex-row gap-1.5">
               <Each of={allWorkspaces()} key={(ws) => ws}>
                 {(ws) => {
@@ -416,7 +417,7 @@ export function NewThreadDialog() {
         <If when={isolation() === "worktree" && canUseWorktree()}>
           <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
             <View class="min-w-0 flex-1 gap-1.5">
-              <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Base branch</Text>
+              <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">基线分支</Text>
               <Scroll horizontal contentClass="flex-row gap-1">
                 <Each of={(repoInfo()?.branches ?? []).slice(0, 8)} key={(b) => b}>
                   {(branch) => {
@@ -441,13 +442,13 @@ export function NewThreadDialog() {
 
             <If when={modelsCount() === 1}>
               <View class="min-w-0 flex-1 gap-1.5">
-                <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Branch (optional)</Text>
+                <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">新建分支名（可选）</Text>
                 <Input
                   value={branchName()}
                   onChange={(event) => branchName.set(event.value)}
                   placeholder="forge/auto"
-                  accessibilityLabel="New branch name"
-                  class="rounded-(--radius) border border-input bg-background px-2.5 py-1 font-mono text-[11.5px] leading-4 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  accessibilityLabel={ARIA_LABELS.newBranchName}
+                  class="rounded-(--radius) border border-input bg-background px-2.5 py-1 font-mono text-[11.5px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
                 />
               </View>
             </If>
@@ -458,7 +459,7 @@ export function NewThreadDialog() {
           <View class="gap-1.5">
             <View class="flex-row items-center justify-between">
               <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">
-                Models ({selectedModels().length} selected)
+                模型（已选 {selectedModels().length} 个）
               </Text>
             </View>
             <Scroll style={{ maxHeight: 96 }} contentClass="flex-row flex-wrap gap-1.5">
@@ -469,7 +470,7 @@ export function NewThreadDialog() {
                     <BaseButton
                       selected={checked()}
                       onPress={() => toggleModel(model())}
-                      accessibilityLabel={`Toggle model ${model()}`}
+                      accessibilityLabel={ariaToggleModel(model())}
                       class={`flex-row items-center gap-1.5 rounded-(--radius) px-2 py-1 ${motionClasses.color} ${focusRingClass} ${
                         checked() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                       }`}
@@ -490,14 +491,14 @@ export function NewThreadDialog() {
 
         <If when={engine() === "forge"}>
           <View class="gap-1.5">
-            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">Prompt (optional)</Text>
+            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">初始指令（可选）</Text>
             <Input
               multiline
               value={initialPrompt()}
               onChange={(event) => initialPrompt.set(event.value)}
-              placeholder="Start immediately with a task prompt…"
-              accessibilityLabel="Initial prompt"
-              class="rounded-(--radius) border border-input bg-background px-2.5 py-2 text-[12px] leading-[18px] text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              placeholder="输入首条任务指令，创建后立即开始执行…"
+              accessibilityLabel={ARIA_LABELS.initialPrompt}
+              class="rounded-(--radius) border border-input bg-background px-2.5 py-2 text-[12px] leading-[18px] text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
               style={{ minHeight: 60, maxHeight: 120 }}
             />
           </View>
@@ -511,7 +512,7 @@ export function NewThreadDialog() {
         </Scroll>
 
         <View class="flex-row items-center justify-end gap-2 border-t border-border-subtle pt-2.5">
-          <Button variant="ghost" size="sm" label="Cancel" onPress={close} />
+          <Button variant="ghost" size="sm" label="取消" onPress={close} />
           <Button
             variant="primary"
             size="sm"

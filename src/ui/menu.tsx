@@ -2,6 +2,7 @@ import { Scroll, signal, Text, View } from "nsh";
 import type { Bounds, JSX, KeyEvent, Point, ViewRef } from "nsh";
 import { Overlay } from "nsh";
 import { Button as BaseButton } from "nsh/base";
+import { ARIA_LABELS } from "../copy";
 import { elevatedShadow, focusRingClass, motionClasses } from "../theme";
 import { Icon, type IconName } from "./icon";
 
@@ -350,7 +351,7 @@ function MenuPanel(props: {
         >
           <MenuPanel
             items={activeChildItem()?.children ?? []}
-            accessibilityLabel={activeChildItem()?.label ?? "Submenu"}
+            accessibilityLabel={activeChildItem()?.label ?? ARIA_LABELS.submenu}
             autoFocusFirst
             onCloseAll={props.onCloseAll}
             onCloseSelf={() => {

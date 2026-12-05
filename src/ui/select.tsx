@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
 import { Select as BaseSelect } from "nsh/base";
+import { ARIA_LABELS, ariaSearchSelect } from "../copy";
 import { elevatedShadow, focusRingClass, motionClasses } from "../theme";
 import { Icon } from "./icon";
 
@@ -31,8 +32,8 @@ export function OptionSelect(props: OptionSelectProps) {
       value={props.value}
       disabled={props.disabled}
       searchable={props.searchable}
-      searchPlaceholder="Search…"
-      searchAccessibilityLabel={`Search ${props.accessibilityLabel}`}
+      searchPlaceholder={ARIA_LABELS.selectSearchPlaceholder}
+      searchAccessibilityLabel={ariaSearchSelect(props.accessibilityLabel)}
       accessibilityLabel={props.accessibilityLabel}
       offset={6}
       onChange={(event) => props.onChange(event.value)}
@@ -47,7 +48,7 @@ export function OptionSelect(props: OptionSelectProps) {
       searchClass="mx-1 mb-1 rounded-(--radius) border border-border bg-surface-inset px-2 py-1 text-[12px] text-foreground placeholder:text-dim-foreground"
       empty={(
         <View class="px-2 py-3">
-          <Text class="text-[12px] leading-4 text-dim-foreground">No matching options</Text>
+          <Text class="text-[12px] leading-4 text-dim-foreground">{ARIA_LABELS.selectEmpty}</Text>
         </View>
       )}
       trigger={(
@@ -58,7 +59,7 @@ export function OptionSelect(props: OptionSelectProps) {
             class={`text-[12px] leading-4 ${title() ? "text-foreground" : "text-dim-foreground"}`}
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
           >
-            {title() ?? props.placeholder ?? "Select…"}
+            {title() ?? props.placeholder ?? ARIA_LABELS.selectPlaceholder}
           </Text>
           <Icon name="chevron-down" size="xs" tone="muted" />
         </View>

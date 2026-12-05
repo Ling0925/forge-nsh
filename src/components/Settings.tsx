@@ -1,4 +1,5 @@
 import { horizontalSizeClass, keymap, Scroll, Text, View } from "nsh";
+import { ARIA_LABELS, ariaOpenSettingsSection } from "../copy";
 import { prepareSettingsPage, requestCloseSettings, seedSettingsFormsFromCache } from "../settings";
 import {
   connectionState,
@@ -40,9 +41,10 @@ function NavItem(props: { item: (typeof sections)[number] }) {
       </If>
       <Button
         variant="nav"
+        role="tab"
         selected={active()}
         onPress={() => settingsSection.set(props.item.id)}
-        accessibilityLabel={`Open ${props.item.title} settings`}
+        accessibilityLabel={ariaOpenSettingsSection(props.item.title)}
       >
         <View class="flex-row items-center gap-2">
           <Icon name={props.item.icon} size="xs" tone={active() ? "accent" : "muted"} />
@@ -55,10 +57,11 @@ function NavItem(props: { item: (typeof sections)[number] }) {
   );
 }
 
-function statusBadge(): { tone: BadgeTone; label: string } {
+function statusBadge(): { tone: BadgeTone; label: string } | undefined {
   if (connectionState() !== "online") return { tone: "danger", label: "离线" };
   if (settingsLoadState() === "loading" && !coreSettings()) return { tone: "neutral", label: "加载中" };
   if (settingsLoadState() === "error" && !coreSettings()) return { tone: "danger", label: "不可用" };
+  if (settingsSection() !== "provider") return undefined;
   return coreSettings()?.isConfigured
     ? { tone: "neutral", label: "已配置" }
     : { tone: "neutral", label: "未配置" };
@@ -98,7 +101,7 @@ function SettingsRail() {
       class="h-full border-r border-border-subtle bg-sidebar py-4"
       style={{ width: 220, flexShrink: 0 }}
       role="navigation"
-      accessibilityLabel="设置导航"
+      accessibilityLabel={ARIA_LABELS.settingsNav}
     >
       <View class="gap-3 px-4">
         <Button
@@ -108,7 +111,7 @@ function SettingsRail() {
           class="w-fit px-2"
           label="返回工作台"
           onPress={() => void requestCloseSettings()}
-          accessibilityLabel="返回工作台"
+          accessibilityLabel={ARIA_LABELS.backToWorkbench}
         />
         <View class="flex-row items-center gap-2 px-1">
           <Icon name="settings" size="sm" />
@@ -116,7 +119,7 @@ function SettingsRail() {
         </View>
       </View>
 
-      <View class="gap-1 px-2 pt-4">
+      <View class="gap-1 px-2 pt-4" role="tablist" accessibilityLabel={ARIA_LABELS.settingsSections}>
         <Each of={sections} key={(item) => item.id}>
           {(item) => <NavItem item={item()} />}
         </Each>
@@ -136,7 +139,9 @@ function SettingsContentHeader() {
       <View class="min-w-0 flex-row items-center gap-2">
         <Icon name={current().icon} size="sm" tone="accent" />
         <Text class={textClasses.title}>{current().title}</Text>
-        <Badge dot tone={badge().tone} label={badge().label} />
+        <If when={badge() !== undefined}>
+          <Badge dot tone={badge()!.tone} label={badge()!.label} />
+        </If>
       </View>
       <Button
         variant="ghost"
@@ -144,7 +149,7 @@ function SettingsContentHeader() {
         busy={settingsLoadState() === "loading"}
         disabled={settingsLoadState() === "loading" || connectionState() !== "online"}
         onPress={() => void prepareSettingsPage()}
-        accessibilityLabel="刷新设置"
+        accessibilityLabel={ARIA_LABELS.refreshSettings}
         tooltip="刷新"
       >
         <Icon
@@ -166,13 +171,15 @@ function CompactSettingsHeader() {
           variant="ghost"
           size="xs"
           icon="arrow-left"
-          label="Back"
+          label="返回"
           onPress={() => void requestCloseSettings()}
-          accessibilityLabel="Back to workbench"
+          accessibilityLabel={ARIA_LABELS.backToWorkbench}
         />
         <View class="flex-row items-center gap-2">
-          <Text class={textClasses.title}>Settings</Text>
-          <Badge dot tone={badge().tone} label={badge().label} />
+          <Text class={textClasses.title}>系统设置</Text>
+          <If when={badge() !== undefined}>
+            <Badge dot tone={badge()!.tone} label={badge()!.label} />
+          </If>
         </View>
         <Button
           variant="ghost"
@@ -180,7 +187,7 @@ function CompactSettingsHeader() {
           busy={settingsLoadState() === "loading"}
           disabled={settingsLoadState() === "loading" || connectionState() !== "online"}
           onPress={() => void prepareSettingsPage()}
-          accessibilityLabel="Refresh settings"
+          accessibilityLabel={ARIA_LABELS.refreshSettings}
         >
           <Icon
             name="refresh"
@@ -197,7 +204,7 @@ function CompactSettingsHeader() {
         <View
           class="flex-row items-center gap-1"
           role="tablist"
-          accessibilityLabel="Settings sections"
+          accessibilityLabel={ARIA_LABELS.settingsSections}
         >
           <Each of={sections} key={(item) => item.id}>
             {(item) => {
@@ -206,12 +213,13 @@ function CompactSettingsHeader() {
                 <Button
                   variant={active() ? "secondary" : "ghost"}
                   size="xs"
+                  role="tab"
                   icon={item().icon}
                   class={`shrink-0 px-2.5 ${active() ? "bg-surface-raised font-semibold" : ""}`}
                   label={item().title}
                   selected={active()}
                   onPress={() => settingsSection.set(item().id)}
-                  accessibilityLabel={`Open ${item().title} settings`}
+                  accessibilityLabel={ariaOpenSettingsSection(item().title)}
                 />
               );
             }}
