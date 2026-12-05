@@ -11,6 +11,7 @@ import {
   activeSnapshotLoading,
   activeStatus,
   activeWorking,
+  canRetryLastTurn,
   childSessionsForActive,
   composerText,
   connectionState,
@@ -589,14 +590,16 @@ export function Transcript() {
                   <Text class="min-w-0 flex-1 text-[13px] leading-5 text-danger-foreground" style={{ numberOfLines: 2 }}>
                     {activeRun().error || `执行${activeStatus() === "cancelled" ? "已取消" : activeStatus() === "interrupted" ? "已中断" : "失败"}`}
                   </Text>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    icon="refresh"
-                    label="重试"
-                    disabled={isBusy("send") || connectionState() !== "online"}
-                    onPress={() => void retryLastTurn()}
-                  />
+                  <If when={canRetryLastTurn()}>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      icon="refresh"
+                      label="重试"
+                      disabled={isBusy("send") || connectionState() !== "online"}
+                      onPress={() => void retryLastTurn()}
+                    />
+                  </If>
                 </View>
               </If>
             </View>

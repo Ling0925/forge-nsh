@@ -1196,7 +1196,7 @@ describe("Transcript layout, timestamps, turn duration dividers, and Inspector d
     assert.equal(mod.formatDuration(500), "500ms");
   });
 
-  it("propagates timestamps, retryPrompt, and turn_divider items across completed and running turns", async () => {
+  it("propagates timestamps, retry input, and turn_divider items across completed and running turns", async () => {
     const mod = await import("../src/transcript.ts");
     const t1Start = "2026-12-04T09:25:07.000Z";
     const t1Gen = "2026-12-04T09:35:00.000Z";
@@ -1233,7 +1233,7 @@ describe("Transcript layout, timestamps, turn duration dividers, and Inspector d
 
     assert.equal(items[1].kind, "assistant");
     assert.equal(items[1].timestamp, t1Gen);
-    assert.equal(items[1].retryPrompt, "First prompt");
+    assert.deepEqual(items[1].retryInput, { prompt: "First prompt", images: [] });
 
     assert.equal(items[2].kind, "turn_divider");
     assert.equal(items[2].durationMs, 593_000);
@@ -1243,7 +1243,113 @@ describe("Transcript layout, timestamps, turn duration dividers, and Inspector d
 
     // Second turn is still running with no run_finished yet -> no premature turn_divider
     assert.equal(items[4].kind, "assistant");
-    assert.equal(items[4].retryPrompt, "Second prompt");
+    assert.deepEqual(items[4].retryInput, { prompt: "Second prompt", images: [] });
+  });
+
+  it("keeps steering and synthetic reconciliation rows inside their Core execution turn", async () => {
+    const mod = await import("../src/transcript.ts");
+    const t0 = "2026-12-04T11:00:00.000Z";
+    const t2 = "2026-12-04T11:02:00.000Z";
+    const t3 = "2026-12-04T11:03:00.000Z";
+    const snapshot = {
+      version: 1,
+      id: "sess-steering",
+      title: "Steering",
+      workspace: "/tmp/ws",
+      model: "test-model",
+      createdAt: t0,
+      updatedAt: t3,
+      status: "completed",
+      messages: [
+        { role: "user", content: "Original request" },
+        { role: "assistant", content: "Draft reply", generationId: "draft" },
+        { role: "user", content: "Steer toward a narrower answer" },
+        { role: "user", content: "Synthetic child reconciliation", origin: "agent_reconciliation" },
+        { role: "assistant", content: "Final reply", generationId: "final" },
+        { role: "user", content: "Next execution" },
+        { role: "assistant", content: "Next reply", generationId: "next" },
+      ],
+      events: [
+        { type: "run_started", sessionId: "sess-steering", timestamp: t0, messageIndex: 0 },
+        { type: "run_finished", sessionId: "sess-steering", timestamp: t2, status: "completed" },
+        { type: "run_started", sessionId: "sess-steering", timestamp: t2, messageIndex: 5 },
+        { type: "run_finished", sessionId: "sess-steering", timestamp: t3, status: "completed" },
+      ],
+    };
+
+    const items = mod.buildTranscriptItems(snapshot);
+    assert.deepEqual(items.map((item) => item.kind), [
+      "user",
+      "assistant",
+      "user",
+      "user",
+      "assistant",
+      "turn_divider",
+      "user",
+      "assistant",
+      "turn_divider",
+    ]);
+    assert.equal(items.filter((item) => item.kind === "turn_divider").length, 2);
+    assert.equal(items[4].text, "Final reply");
+    assert.equal(items[4].retryInput.prompt, "Original request");
+    assert.notEqual(items[4].retryInput.prompt, "Synthetic child reconciliation");
+    assert.equal(items[5].durationMs, 120_000);
+    assert.equal(items[7].retryInput.prompt, "Next execution");
+  });
+
+  it("reconstructs only the clicked execution input with all images and rejects unreplayable inputs", async () => {
+    const mod = await import("../src/transcript.ts");
+    const png = { name: "pixel.png", dataUrl: "data:image/png;base64,iVBORw0KGgo=" };
+    const jpeg = { name: "photo.jpg", dataUrl: "data:image/jpeg;base64,/9j/" };
+    const base = {
+      version: 1,
+      id: "sess-retry",
+      title: "Retry",
+      workspace: "/tmp/ws",
+      model: "test-model",
+      createdAt: "2026-12-04T12:00:00.000Z",
+      updatedAt: "2026-12-04T12:03:00.000Z",
+      status: "completed",
+    };
+    const mixedAndImageOnly = {
+      ...base,
+      messages: [
+        { role: "user", content: "Compare these", images: [png, jpeg] },
+        { role: "assistant", content: "Mixed reply" },
+        { role: "user", content: "", images: [png] },
+        { role: "assistant", content: "Image-only reply" },
+      ],
+      events: [
+        { type: "run_started", sessionId: "sess-retry", timestamp: "2026-12-04T12:00:00.000Z", messageIndex: 0 },
+        { type: "run_finished", sessionId: "sess-retry", timestamp: "2026-12-04T12:01:00.000Z", status: "completed" },
+        { type: "run_started", sessionId: "sess-retry", timestamp: "2026-12-04T12:02:00.000Z", messageIndex: 2 },
+        { type: "run_finished", sessionId: "sess-retry", timestamp: "2026-12-04T12:03:00.000Z", status: "completed" },
+      ],
+    };
+
+    const items = mod.buildTranscriptItems(mixedAndImageOnly);
+    const replies = items.filter((item) => item.kind === "assistant");
+    assert.deepEqual(replies[0].retryInput, { prompt: "Compare these", images: [png, jpeg] });
+    assert.deepEqual(replies[1].retryInput, { prompt: "", images: [png] });
+    assert.deepEqual(mod.findLatestReplayableTurnInput(mixedAndImageOnly), { prompt: "", images: [png] });
+
+    const invalidLatest = {
+      ...mixedAndImageOnly,
+      messages: [
+        ...mixedAndImageOnly.messages,
+        { role: "user", content: "Earlier text must not be reused", images: [{ name: "missing-data.png" }] },
+        { role: "assistant", content: "Cannot faithfully replay" },
+      ],
+      events: [
+        ...mixedAndImageOnly.events,
+        { type: "run_started", sessionId: "sess-retry", timestamp: "2026-12-04T12:04:00.000Z", messageIndex: 4 },
+        { type: "run_finished", sessionId: "sess-retry", timestamp: "2026-12-04T12:05:00.000Z", status: "completed" },
+      ],
+    };
+    const invalidItems = mod.buildTranscriptItems(invalidLatest);
+    const invalidReply = invalidItems.findLast((item) => item.kind === "assistant");
+    assert.equal(invalidReply.retryInput, undefined);
+    assert.equal(mod.findLatestReplayableTurnInput(invalidLatest), undefined);
   });
 
   it("falls back to tool duration sum for turn_divider when run_finished is absent and preserves offset IDs", async () => {

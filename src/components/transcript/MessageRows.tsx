@@ -12,7 +12,6 @@ import {
   isBotSessionActive,
   isBusy,
   isPtyThread,
-  retryLastTurn,
   sendDirectPrompt,
   showLiveWorking,
 } from "../../store";
@@ -295,16 +294,15 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
         <If when={!isLive()}>
           <View class={`flex-row items-center gap-0.5 ${isRegular() ? intentRevealClass : ""}`}>
             <CopyButton text={props.item.text} accessibilityLabel="复制回复" />
-            <If when={!isBot() && activeSessionId() !== undefined}>
+            <If when={!isBot() && activeSessionId() !== undefined && props.item.retryInput !== undefined}>
               <Button
                 variant="ghost"
                 size="icon"
                 class={actionBtnClass()}
                 disabled={activeWorking() || isBusy("send") || connectionState() !== "online"}
                 onPress={() => {
-                  const prompt = props.item.retryPrompt?.trim();
-                  if (prompt) void sendDirectPrompt(prompt);
-                  else void retryLastTurn();
+                  const input = props.item.retryInput;
+                  if (input) void sendDirectPrompt(input.prompt, input.images);
                 }}
                 accessibilityLabel="重试此轮回复"
                 tooltip="重试"

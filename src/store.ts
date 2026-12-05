@@ -119,6 +119,7 @@ import {
   type AssistantTranscriptItem,
   buildTranscriptItems,
   extractToolActivity,
+  findLatestReplayableTurnInput,
   type ReasoningTranscriptItem,
   type TranscriptItem,
 } from "./transcript";
@@ -2538,7 +2539,7 @@ export async function sendPrompt(): Promise<void> {
       streamingMessageIndex: undefined,
       streamingBaselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
       optimisticUserMessage: {
-        text: prompt || "(image attachment)",
+        text: prompt || "（图片附件）",
         timestamp: new Date().toISOString(),
         ...(images.length > 0 ? { attachments: images.length } : {}),
         baselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
@@ -2586,10 +2587,13 @@ export async function backgroundSubmitAndNew(): Promise<void> {
   }
 }
 
-export async function sendDirectPrompt(rawPrompt: string): Promise<boolean> {
+export async function sendDirectPrompt(
+  rawPrompt: string,
+  images: readonly ImageAttachment[] = [],
+): Promise<boolean> {
   const sessionId = activeSessionId();
   const prompt = rawPrompt.trim();
-  if (!sessionId || isPtyThread(sessionId) || !prompt || connectionState() !== "online") return false;
+  if (!sessionId || isPtyThread(sessionId) || (!prompt && images.length === 0) || connectionState() !== "online") return false;
   const run = runFor(sessionId);
   const currentStatus = run.status ?? snapshots()[sessionId]?.status;
   const perm = permissionMode();
@@ -2601,7 +2605,11 @@ export async function sendDirectPrompt(rawPrompt: string): Promise<boolean> {
       setBusy("steer", true);
       lastError.set(undefined);
       try {
-        await client.rpc<null>("steerRun", { runId: run.runId, prompt });
+        await client.rpc<null>("steerRun", {
+          runId: run.runId,
+          prompt,
+          ...(images.length > 0 ? { images } : {}),
+        });
         updateRun(sessionId, { activity: "已发送补充指令" });
         return true;
       } catch (error) {
@@ -2624,6 +2632,7 @@ export async function sendDirectPrompt(rawPrompt: string): Promise<boolean> {
             mode,
             permission: perm,
             ...(model ? { model } : {}),
+            ...(images.length > 0 ? { images } : {}),
           },
         },
       });
@@ -2657,8 +2666,9 @@ export async function sendDirectPrompt(rawPrompt: string): Promise<boolean> {
       streamingMessageIndex: undefined,
       streamingBaselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
       optimisticUserMessage: {
-        text: prompt,
+        text: prompt || "（图片附件）",
         timestamp: new Date().toISOString(),
+        ...(images.length > 0 ? { attachments: images.length } : {}),
         baselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
       },
     });
@@ -2671,6 +2681,7 @@ export async function sendDirectPrompt(rawPrompt: string): Promise<boolean> {
         mode,
         permission: perm,
         ...(model ? { model } : {}),
+        ...(images.length > 0 ? { images } : {}),
       },
     });
     updateRun(sessionId, {
@@ -2689,20 +2700,17 @@ export async function sendDirectPrompt(rawPrompt: string): Promise<boolean> {
   }
 }
 
+export function canRetryLastTurn(): boolean {
+  const snap = activeSnapshot();
+  return snap !== undefined && !isPtyThread(snap.id) && findLatestReplayableTurnInput(snap) !== undefined;
+}
+
 export async function retryLastTurn(): Promise<void> {
   const snap = activeSnapshot();
   if (!snap || isPtyThread(snap.id) || activeWorking()) return;
-  let lastUserPrompt: string | undefined;
-  for (let i = snap.messages.length - 1; i >= 0; i -= 1) {
-    const msg = snap.messages[i];
-    if (msg?.role === "user" && msg.content.trim()) {
-      lastUserPrompt = msg.content.trim();
-      break;
-    }
-  }
-  if (!lastUserPrompt) return;
-  composerText.set(lastUserPrompt);
-  await sendPrompt();
+  const input = findLatestReplayableTurnInput(snap);
+  if (!input) return;
+  await sendDirectPrompt(input.prompt, input.images);
 }
 
 export async function steerActive(): Promise<void> {

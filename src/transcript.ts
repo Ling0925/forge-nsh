@@ -3,6 +3,7 @@ import type {
   DiffPatch,
   DispatcherNoticePayload,
   FileChangeSummary,
+  ImageAttachment,
   MessageCitation,
   SessionSnapshot,
   ToolCall,
@@ -57,12 +58,17 @@ export interface UserTranscriptItem {
   animateEnter?: boolean;
 }
 
+export interface RetryTurnInput {
+  prompt: string;
+  images: readonly ImageAttachment[];
+}
+
 export interface AssistantTranscriptItem {
   id: string;
   kind: "assistant";
   text: string;
   timestamp?: string;
-  retryPrompt?: string;
+  retryInput?: RetryTurnInput;
   live?: boolean;
   settling?: boolean;
   animateEnter?: boolean;
@@ -545,13 +551,19 @@ interface TurnBoundaryMeta {
   finishTimestamp?: string;
 }
 
+interface RunStartMarker {
+  eventIndex: number;
+  timestamp?: string;
+  messageIndex?: number;
+}
+
 interface ActiveTurnState {
   startAbsIndex: number;
   startIso?: string;
   startMs?: number;
   finishIso?: string;
   finishMs?: number;
-  userPrompt?: string;
+  retryInput?: RetryTurnInput;
   toolDurationMs: number;
   lastActivityIso?: string;
   lastActivityMs?: number;
@@ -574,6 +586,106 @@ function computeTurnDurationMs(turn: ActiveTurnState, nextTurnStartMs?: number):
   return undefined;
 }
 
+function collectRunStartMarkers(snapshot: SessionSnapshot): RunStartMarker[] {
+  const starts: RunStartMarker[] = [];
+  for (const [eventIndex, event] of snapshot.events.entries()) {
+    if (event.type !== "run_started") continue;
+    const timestamp = validTimestampString(event.timestamp);
+    starts.push({
+      eventIndex,
+      ...(timestamp ? { timestamp } : {}),
+      messageIndex: event.messageIndex,
+    });
+  }
+  return starts;
+}
+
+/** Mirror Core's execution-turn anchors: explicit run starts plus aligned legacy turns. */
+function executionTurnBoundaries(
+  snapshot: SessionSnapshot,
+  runStarts: readonly RunStartMarker[],
+): Map<number, TurnBoundaryMeta> {
+  const messageOffset = snapshot.transcript?.messageOffset ?? 0;
+  const boundaries = new Map<number, TurnBoundaryMeta>();
+  const firstExplicitAnchor =
+    (runStarts.find((start) => start.messageIndex !== undefined)?.messageIndex ?? messageOffset + snapshot.messages.length) -
+    messageOffset;
+  const legacyUserIndices: number[] = [];
+  for (const [index, message] of snapshot.messages.entries()) {
+    if (message.role === "user" && index < firstExplicitAnchor && message.origin !== "agent_reconciliation") {
+      legacyUserIndices.push(index);
+      boundaries.set(index, {});
+    }
+  }
+  const legacyStarts = runStarts.filter((start) => start.messageIndex === undefined);
+  const attachTurnBoundary = (localUserIdx: number, startIdxInStarts: number) => {
+    const start = runStarts[startIdxInStarts];
+    if (!start || localUserIdx < 0 || localUserIdx >= snapshot.messages.length) return;
+    const nextStartEventIndex = runStarts[startIdxInStarts + 1]?.eventIndex ?? snapshot.events.length;
+    let finishTs: string | undefined;
+    for (let i = start.eventIndex + 1; i < nextStartEventIndex; i += 1) {
+      const event = snapshot.events[i];
+      if (event?.type === "run_finished") {
+        finishTs = validTimestampString(event.timestamp);
+      }
+    }
+    boundaries.set(localUserIdx, {
+      ...(start.timestamp ? { startTimestamp: start.timestamp } : {}),
+      ...(finishTs ? { finishTimestamp: finishTs } : {}),
+    });
+  };
+  if (legacyUserIndices.length === legacyStarts.length) {
+    let legacyOrdinal = 0;
+    for (let i = 0; i < runStarts.length; i += 1) {
+      if (runStarts[i]?.messageIndex === undefined) {
+        const localUserIdx = legacyUserIndices[legacyOrdinal];
+        if (localUserIdx !== undefined) attachTurnBoundary(localUserIdx, i);
+        legacyOrdinal += 1;
+      }
+    }
+  }
+  for (let i = 0; i < runStarts.length; i += 1) {
+    const start = runStarts[i]!;
+    if (start.messageIndex !== undefined) {
+      attachTurnBoundary(start.messageIndex - messageOffset, i);
+    }
+  }
+  return boundaries;
+}
+
+function replayableTurnInput(message: {
+  content: string;
+  images?: unknown[];
+  origin?: string;
+}): RetryTurnInput | undefined {
+  if (message.origin === "agent_reconciliation") return undefined;
+  const images: ImageAttachment[] = [];
+  for (const raw of message.images ?? []) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+    const candidate = raw as Record<string, unknown>;
+    if (
+      typeof candidate.name !== "string" ||
+      !candidate.name.trim() ||
+      typeof candidate.dataUrl !== "string" ||
+      !/^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/]+={0,2}$/i.test(candidate.dataUrl)
+    ) {
+      return undefined;
+    }
+    images.push({ name: candidate.name, dataUrl: candidate.dataUrl });
+  }
+  const prompt = message.content.trim();
+  if (!prompt && images.length === 0) return undefined;
+  return { prompt, images };
+}
+
+export function findLatestReplayableTurnInput(snapshot: SessionSnapshot): RetryTurnInput | undefined {
+  const boundaries = executionTurnBoundaries(snapshot, collectRunStartMarkers(snapshot));
+  let latestIndex = -1;
+  for (const index of boundaries.keys()) latestIndex = Math.max(latestIndex, index);
+  const message = latestIndex >= 0 ? snapshot.messages[latestIndex] : undefined;
+  return message?.role === "user" ? replayableTurnInput(message) : undefined;
+}
+
 export function buildTranscriptItems(
   snapshot: SessionSnapshot,
   extraNotices: readonly { timestamp: string; notice: DispatcherNoticePayload }[] = [],
@@ -589,7 +701,7 @@ export function buildTranscriptItems(
   const eventMeta = new Map<string, ToolEventMeta>();
   const generationTimestamps = new Map<string, string>();
   const stepTimestampsByLocalIndex = new Map<number, string>();
-  const runStarts: Array<{ eventIndex: number; timestamp: string; messageIndex?: number }> = [];
+  const runStarts = collectRunStartMarkers(snapshot);
   const rawNotices: Array<{ timestamp: string; notice: DispatcherNoticePayload }> = [];
   const seenNoticeIds = new Set<string>();
   const resolvedApprovals = new Map<string, boolean>();
@@ -606,12 +718,7 @@ export function buildTranscriptItems(
   };
 
   for (const [eventIndex, event] of snapshot.events.entries()) {
-    if (event.type === "run_started") {
-      const ts = validTimestampString(event.timestamp);
-      if (ts) {
-        runStarts.push({ eventIndex, timestamp: ts, messageIndex: event.messageIndex });
-      }
-    } else if (event.type === "generation_started" && event.generationId) {
+    if (event.type === "generation_started" && event.generationId) {
       const ts = validTimestampString(event.timestamp);
       if (ts && !generationTimestamps.has(event.generationId)) {
         generationTimestamps.set(event.generationId, ts);
@@ -651,53 +758,7 @@ export function buildTranscriptItems(
     ingestNotice(extra.timestamp, extra.notice);
   }
 
-  // Pair each `run_started` / `run_finished` turn slice with its local user message index.
-  const turnBoundaryByLocalUserIndex = new Map<number, TurnBoundaryMeta>();
-  const firstExplicitAnchor =
-    (runStarts.find((start) => start.messageIndex !== undefined)?.messageIndex ?? messageOffset + snapshot.messages.length) -
-    messageOffset;
-  const legacyUserIndices: number[] = [];
-  for (const [index, message] of snapshot.messages.entries()) {
-    if (message.role === "user" && index < firstExplicitAnchor) {
-      const origin = (message as { origin?: string }).origin;
-      if (origin !== "agent_reconciliation") {
-        legacyUserIndices.push(index);
-      }
-    }
-  }
-  const legacyStarts = runStarts.filter((start) => start.messageIndex === undefined);
-  const attachTurnBoundary = (localUserIdx: number, startIdxInStarts: number) => {
-    const start = runStarts[startIdxInStarts];
-    if (!start || localUserIdx < 0 || localUserIdx >= snapshot.messages.length) return;
-    const nextStartEventIndex = runStarts[startIdxInStarts + 1]?.eventIndex ?? snapshot.events.length;
-    let finishTs: string | undefined;
-    for (let i = start.eventIndex + 1; i < nextStartEventIndex; i += 1) {
-      const ev = snapshot.events[i];
-      if (ev?.type === "run_finished") {
-        finishTs = validTimestampString(ev.timestamp);
-      }
-    }
-    turnBoundaryByLocalUserIndex.set(localUserIdx, {
-      startTimestamp: start.timestamp,
-      ...(finishTs ? { finishTimestamp: finishTs } : {}),
-    });
-  };
-  if (legacyUserIndices.length === legacyStarts.length) {
-    let legacyOrdinal = 0;
-    for (let i = 0; i < runStarts.length; i += 1) {
-      if (runStarts[i]!.messageIndex === undefined) {
-        const localUserIdx = legacyUserIndices[legacyOrdinal];
-        if (localUserIdx !== undefined) attachTurnBoundary(localUserIdx, i);
-        legacyOrdinal += 1;
-      }
-    }
-  }
-  for (let i = 0; i < runStarts.length; i += 1) {
-    const start = runStarts[i]!;
-    if (start.messageIndex !== undefined) {
-      attachTurnBoundary(start.messageIndex - messageOffset, i);
-    }
-  }
+  const turnBoundaryByLocalUserIndex = executionTurnBoundaries(snapshot, runStarts);
 
   const noticesByIndex = new Map<number, DispatcherNoticeTranscriptItem[]>();
   for (const entry of rawNotices) {
@@ -758,18 +819,23 @@ export function buildTranscriptItems(
       const userTimestamp = msgTs ?? boundary?.startTimestamp;
       const userMs = parseTimestampMs(userTimestamp);
 
-      flushTurnDivider(userMs);
-
-      activeTurn = {
-        startAbsIndex: absIndex,
-        startIso: userTimestamp,
-        startMs: userMs,
-        finishIso: boundary?.finishTimestamp,
-        finishMs: parseTimestampMs(boundary?.finishTimestamp),
-        userPrompt: message.content.trim() || undefined,
-        toolDurationMs: 0,
-        hasOutput: false,
-      };
+      if (boundary !== undefined) {
+        flushTurnDivider(userMs);
+        const retryInput = replayableTurnInput(message);
+        activeTurn = {
+          startAbsIndex: absIndex,
+          startIso: userTimestamp,
+          startMs: userMs,
+          finishIso: boundary.finishTimestamp,
+          finishMs: parseTimestampMs(boundary.finishTimestamp),
+          ...(retryInput ? { retryInput } : {}),
+          toolDurationMs: 0,
+          hasOutput: false,
+        };
+      } else {
+        // Steering and synthetic reconciliation rows remain visible inside the active run.
+        recordTurnActivity(msgTs);
+      }
 
       items.push({
         id: `${snapshot.id}:user-${absIndex}`,
@@ -812,7 +878,7 @@ export function buildTranscriptItems(
           kind: "assistant",
           text: message.content ?? content,
           ...(assistantTimestamp ? { timestamp: assistantTimestamp } : {}),
-          ...(activeTurn?.userPrompt ? { retryPrompt: activeTurn.userPrompt } : {}),
+          ...(activeTurn?.retryInput ? { retryInput: activeTurn.retryInput } : {}),
           model: snapshot.model,
           ...(genId ? { generationId: genId } : {}),
           ...(message.citations?.length ? { citations: message.citations } : {}),
