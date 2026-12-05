@@ -1825,7 +1825,7 @@ describe("session-pagination: concurrency guard, refresh cursor, metadata merge,
 
     const transcriptSrc = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
     assert.match(transcriptSrc, /from\s+["']\.\.\/session-pagination["']/);
-    assert.match(transcriptSrc, /computePrependScrollTarget/);
+    assert.match(transcriptSrc, /computePrependScrollPlan/);
     assert.match(transcriptSrc, /scrollRef\?\.scrollTo\(\s*\{\s*y:\s*targetY,\s*animated:\s*false\s*\}\s*\)/);
   });
 
@@ -2180,6 +2180,294 @@ describe("session-pagination: concurrency guard, refresh cursor, metadata merge,
     assert.equal(tallTranscript.targetY, 620);
     assert.equal(tallTranscript.trailingReserve, 0);
     assert.equal(tallTranscript.maxScrollY, 848);
+  });
+
+  it("VAL-STAGE-002: pairs each run_started with its own matching/first run_finished so a later unanchored cancellation never inflates duration", async () => {
+    const mod = await import("../src/transcript.ts");
+    const tStart = "2026-12-04T10:00:00.000Z";
+    const tFinish = "2026-12-04T10:01:00.000Z";
+    const tCancel = "2026-12-04T10:06:00.000Z";
+
+    const snapshot = {
+      version: 1,
+      id: "sess-unanchored-cancel",
+      title: "Cancel after complete",
+      workspace: "/tmp/ws",
+      model: "test-model",
+      createdAt: tStart,
+      updatedAt: tCancel,
+      status: "cancelled",
+      messages: [
+        { role: "user", content: "First task" },
+        { role: "assistant", content: "Done in 60s", generationId: "g1" },
+      ],
+      events: [
+        { type: "run_started", sessionId: "sess-unanchored-cancel", timestamp: tStart, turn: 1, messageIndex: 0 },
+        { type: "run_finished", sessionId: "sess-unanchored-cancel", timestamp: tFinish, turn: 1, status: "completed", turns: 1, toolCalls: 0 },
+        // Subsequent run cancelled during memory restore before persisting its own run_started:
+        { type: "run_finished", sessionId: "sess-unanchored-cancel", timestamp: tCancel, status: "cancelled", turns: 0, toolCalls: 0 },
+      ],
+    };
+
+    const items = mod.buildTranscriptItems(snapshot);
+    const divider = items.find((item) => item.kind === "turn_divider");
+    assert.ok(divider);
+    assert.equal(divider.durationMs, 60_000);
+
+    // Matching runId takes precedence over earlier/later unmatched run_finished in the slice
+    const runIdSnap = {
+      ...snapshot,
+      id: "sess-runid-match",
+      events: [
+        { type: "run_started", sessionId: "sess-runid-match", runId: "run-2", timestamp: tStart, messageIndex: 0 },
+        { type: "run_finished", sessionId: "sess-runid-match", runId: "run-1", timestamp: "2026-12-04T10:00:10.000Z", status: "cancelled", turns: 0, toolCalls: 0 },
+        { type: "run_finished", sessionId: "sess-runid-match", runId: "run-2", timestamp: tFinish, status: "completed", turns: 1, toolCalls: 0 },
+        { type: "run_finished", sessionId: "sess-runid-match", runId: "run-3", timestamp: tCancel, status: "cancelled", turns: 0, toolCalls: 0 },
+      ],
+    };
+    const runIdDivider = mod.buildTranscriptItems(runIdSnap).find((item) => item.kind === "turn_divider");
+    assert.ok(runIdDivider);
+    assert.equal(runIdDivider.durationMs, 60_000);
+  });
+
+  it("VAL-STAGE-002: legacy unindexed starts with steering user rows never retry steering input and hide ambiguous retry", async () => {
+    const mod = await import("../src/transcript.ts");
+    const t0 = "2026-12-04T11:00:00.000Z";
+    const t1 = "2026-12-04T11:01:00.000Z";
+    const t2 = "2026-12-04T11:02:00.000Z";
+    const t3 = "2026-12-04T11:03:00.000Z";
+
+    // Legacy persisted Core execution: unindexed run_started + steering persisted as plain user row
+    const legacySteering = {
+      version: 1,
+      id: "sess-legacy-steer",
+      title: "Legacy steer",
+      workspace: "/tmp/ws",
+      model: "test-model",
+      createdAt: t0,
+      updatedAt: t1,
+      status: "completed",
+      messages: [
+        { role: "user", content: "Original request" },
+        { role: "assistant", content: "Draft reply", generationId: "g-draft" },
+        { role: "user", content: "Steer toward shorter answer" },
+        { role: "assistant", content: "Final reply", generationId: "g-final" },
+      ],
+      events: [
+        { type: "run_started", sessionId: "sess-legacy-steer", timestamp: t0 },
+        { type: "run_finished", sessionId: "sess-legacy-steer", timestamp: t1, status: "completed", turns: 2, toolCalls: 0 },
+      ],
+    };
+
+    const items = mod.buildTranscriptItems(legacySteering);
+    const replies = items.filter((item) => item.kind === "assistant");
+    assert.equal(replies.length, 2);
+    assert.equal(replies[0].retryInput, undefined);
+    assert.equal(replies[1].retryInput, undefined);
+    assert.equal(mod.findLatestReplayableTurnInput(legacySteering), undefined);
+    const legacyDividers = items.filter((item) => item.kind === "turn_divider");
+    assert.equal(legacyDividers.length, 1);
+    assert.equal(legacyDividers[0].durationMs, 60_000);
+
+    // Multi-run misaligned legacy prefix followed by an explicit anchored turn
+    const mixedLegacyAndExplicit = {
+      ...legacySteering,
+      id: "sess-legacy-mixed",
+      updatedAt: t3,
+      messages: [
+        ...legacySteering.messages,
+        { role: "user", content: "Explicit follow-up" },
+        { role: "assistant", content: "Explicit reply", generationId: "g-explicit" },
+      ],
+      events: [
+        ...legacySteering.events,
+        { type: "run_started", sessionId: "sess-legacy-mixed", timestamp: t2, messageIndex: 4 },
+        { type: "run_finished", sessionId: "sess-legacy-mixed", timestamp: t3, status: "completed", turns: 1, toolCalls: 0 },
+      ],
+    };
+    const mixedReplies = mod.buildTranscriptItems(mixedLegacyAndExplicit).filter((item) => item.kind === "assistant");
+    assert.equal(mixedReplies[1].retryInput, undefined);
+    assert.deepEqual(mixedReplies[2].retryInput, { prompt: "Explicit follow-up", images: [] });
+    assert.deepEqual(mod.findLatestReplayableTurnInput(mixedLegacyAndExplicit), { prompt: "Explicit follow-up", images: [] });
+
+    // Aligned legacy turns (2 user rows === 2 unindexed starts) still allow retry cleanly
+    const alignedLegacy = {
+      ...legacySteering,
+      id: "sess-legacy-aligned",
+      events: [
+        { type: "run_started", sessionId: "sess-legacy-aligned", timestamp: t0 },
+        { type: "run_finished", sessionId: "sess-legacy-aligned", timestamp: t1, status: "completed" },
+        { type: "run_started", sessionId: "sess-legacy-aligned", timestamp: t2 },
+        { type: "run_finished", sessionId: "sess-legacy-aligned", timestamp: t3, status: "completed" },
+      ],
+    };
+    const alignedReplies = mod.buildTranscriptItems(alignedLegacy).filter((item) => item.kind === "assistant");
+    assert.deepEqual(alignedReplies[0].retryInput, { prompt: "Original request", images: [] });
+    assert.deepEqual(alignedReplies[1].retryInput, { prompt: "Steer toward shorter answer", images: [] });
+  });
+
+  it("VAL-STAGE-002: failure-banner retry replays the exact failed attempt input rather than a newer historical turn", async () => {
+    const mod = await import("../src/transcript.ts");
+    // >= 12-byte Core-valid base64 PNG fixture
+    const validPng = {
+      name: "older.png",
+      dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    };
+    const snapshot = {
+      version: 1,
+      id: "sess-banner-retry",
+      title: "Banner retry",
+      workspace: "/tmp/ws",
+      model: "test-model",
+      createdAt: "2026-12-04T12:00:00.000Z",
+      updatedAt: "2026-12-04T12:05:00.000Z",
+      status: "completed",
+      messages: [
+        { role: "user", content: "Older prompt", images: [validPng] },
+        { role: "assistant", content: "Older reply" },
+        { role: "user", content: "Newer historical prompt" },
+        { role: "assistant", content: "Newer reply" },
+      ],
+      events: [
+        { type: "run_started", sessionId: "sess-banner-retry", timestamp: "2026-12-04T12:00:00.000Z", messageIndex: 0 },
+        { type: "run_finished", sessionId: "sess-banner-retry", timestamp: "2026-12-04T12:01:00.000Z", status: "completed" },
+        { type: "run_started", sessionId: "sess-banner-retry", timestamp: "2026-12-04T12:02:00.000Z", messageIndex: 2 },
+        { type: "run_finished", sessionId: "sess-banner-retry", timestamp: "2026-12-04T12:03:00.000Z", status: "completed" },
+      ],
+    };
+
+    // Case 1: User clicked retry on "Older prompt", startRun acknowledged runId then failed provider selection before run_started
+    const failedBeforeJournal = {
+      runId: "run-failed-provider",
+      input: { prompt: "Older prompt", images: [validPng] },
+      journaled: false,
+      baselineMessages: 4,
+    };
+    assert.deepEqual(
+      mod.resolveFailureRetryInput(snapshot, failedBeforeJournal),
+      { prompt: "Older prompt", images: [validPng] },
+    );
+
+    // Case 2: External/untracked attempt failed before run_started -> suppress retry instead of replaying Newer historical prompt
+    assert.equal(
+      mod.resolveFailureRetryInput(snapshot, { runId: "run-external", journaled: false }),
+      undefined,
+    );
+
+    // Case 3: Persisted unanchored trailing cancellation/failure -> suppress retry on cold load
+    const unanchoredFailureSnap = {
+      ...snapshot,
+      status: "cancelled",
+      events: [
+        ...snapshot.events,
+        { type: "run_finished", sessionId: "sess-banner-retry", timestamp: "2026-12-04T12:06:00.000Z", status: "cancelled" },
+      ],
+    };
+    assert.equal(mod.resolveFailureRetryInput(unanchoredFailureSnap, undefined), undefined);
+
+    // Case 4: Journaled run failed inside runtime -> replays the journaled failed turn
+    const journaledFailureSnap = {
+      ...snapshot,
+      status: "failed",
+      events: [
+        snapshot.events[0],
+        snapshot.events[1],
+        snapshot.events[2],
+        { type: "run_finished", sessionId: "sess-banner-retry", timestamp: "2026-12-04T12:03:00.000Z", status: "failed" },
+      ],
+    };
+    assert.deepEqual(
+      mod.resolveFailureRetryInput(journaledFailureSnap, undefined),
+      { prompt: "Newer historical prompt", images: [] },
+    );
+
+    // Verify store.ts wires canRetryLastTurn & retryLastTurn through resolveFailureRetryInput and captures lastAttempt
+    const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+    assert.match(storeSrc, /resolveFailureRetryInput/);
+    assert.match(storeSrc, /lastAttempt/);
+  });
+
+  it("VAL-PAGINATION-001: deferred reserve scroll restore verifies { sessionId, requestId } and spacer readiness before consuming", async () => {
+    const mod = await import("../src/session-pagination.ts");
+    const pendingB = {
+      sessionId: "B",
+      requestId: 2,
+      targetY: 960,
+      minReserve: 472,
+    };
+
+    // Stale callback from thread A (requestId 1) must not consume thread B's pending reserve
+    assert.equal(
+      mod.canConsumePendingReserveScroll(pendingB, {
+        activeSessionId: "B",
+        sessionId: "A",
+        requestId: 1,
+        measuredReserveHeight: 472,
+      }),
+      false,
+    );
+
+    // Stale callback from an older request in same thread B (requestId 1) must not consume requestId 2
+    assert.equal(
+      mod.canConsumePendingReserveScroll(pendingB, {
+        activeSessionId: "B",
+        sessionId: "B",
+        requestId: 1,
+        measuredReserveHeight: 472,
+      }),
+      false,
+    );
+
+    // Matching sessionId + requestId must wait until spacer height >= minReserve - 1
+    assert.equal(
+      mod.canConsumePendingReserveScroll(pendingB, {
+        activeSessionId: "B",
+        sessionId: "B",
+        requestId: 2,
+        measuredReserveHeight: 0,
+      }),
+      false,
+    );
+    assert.equal(
+      mod.canConsumePendingReserveScroll(pendingB, {
+        activeSessionId: "B",
+        sessionId: "B",
+        requestId: 2,
+        measuredReserveHeight: 472,
+      }),
+      true,
+    );
+
+    const transcriptSrc = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
+    assert.match(transcriptSrc, /canConsumePendingReserveScroll/);
+    assert.match(transcriptSrc, /capturedRequestId/);
+  });
+
+  it("VAL-PAGINATION-001: row-anchored prepend scroll compensation ignores +120px growth below the anchored row", async () => {
+    const mod = await import("../src/session-pagination.ts");
+
+    // Prepend moves anchored user row from y=30 to y=1030 (+1000px), while live output below grows +120px
+    // (total content height goes 180 -> 1300). Target must stay 1000px (0px row error), NOT 1120px (120px error).
+    const plan = mod.computePrependScrollPlan({
+      prevOffsetY: 0,
+      prevContentHeight: 180,
+      nextContentHeight: 1300,
+      prevAnchorY: 30,
+      nextAnchorY: 1030,
+      viewportHeight: 700,
+      verticalPadding: 48,
+    });
+    assert.equal(plan.targetY, 1000);
+    assert.equal(plan.trailingReserve, 352);
+
+    // Anchored row viewport offset before: 24 + 30 - 0 = 54
+    // Anchored row viewport offset after: 24 + 1030 - 1000 = 54 (0px error <= 40px)
+    const errorPx = Math.abs((24 + 1030 - plan.targetY) - (24 + 30 - 0));
+    assert.ok(errorPx <= 40, `Expected <= 40px error, got ${errorPx}`);
+
+    const transcriptSrc = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
+    assert.match(transcriptSrc, /anchorCandidates/);
+    assert.match(transcriptSrc, /prevAnchorY/);
   });
 });
 

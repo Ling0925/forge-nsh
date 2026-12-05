@@ -83,6 +83,8 @@ export interface PrependScrollAnchorInput {
   readonly prevOffsetY: number;
   readonly prevContentHeight: number;
   readonly nextContentHeight: number;
+  readonly prevAnchorY?: number;
+  readonly nextAnchorY?: number;
 }
 
 export interface PrependScrollPlanInput extends PrependScrollAnchorInput {
@@ -96,12 +98,25 @@ export interface PrependScrollPlan {
   readonly maxScrollY: number;
 }
 
+export interface PrependRowAnchorCandidate {
+  readonly rowId: string;
+  readonly prevY: number;
+}
+
 export interface PendingPrependAnchor {
   readonly requestId: number;
   readonly sessionId: string;
   readonly prevMessageOffset: number;
   readonly prevOffsetY: number;
   readonly prevContentHeight: number;
+  readonly anchorCandidates?: readonly PrependRowAnchorCandidate[];
+}
+
+export interface PendingReserveScroll {
+  readonly sessionId: string;
+  readonly requestId: number;
+  readonly targetY: number;
+  readonly minReserve: number;
 }
 
 export interface PrependAnchorRegistry {
@@ -361,6 +376,15 @@ export function mergeEarlierSessionPage<T extends SessionSnapshotLike>(
 
 export function computePrependScrollTarget(input: PrependScrollAnchorInput): number {
   const prevOffsetY = Number.isFinite(input.prevOffsetY) ? Math.max(0, input.prevOffsetY) : 0;
+  if (
+    input.prevAnchorY !== undefined &&
+    input.nextAnchorY !== undefined &&
+    Number.isFinite(input.prevAnchorY) &&
+    Number.isFinite(input.nextAnchorY)
+  ) {
+    const rowDelta = input.nextAnchorY - input.prevAnchorY;
+    return Math.max(0, prevOffsetY + rowDelta);
+  }
   const prevHeight = Number.isFinite(input.prevContentHeight) ? Math.max(0, input.prevContentHeight) : 0;
   const nextHeight = Number.isFinite(input.nextContentHeight) ? Math.max(0, input.nextContentHeight) : 0;
   const delta = Math.max(0, nextHeight - prevHeight);
@@ -381,6 +405,8 @@ export function computePrependScrollPlan(input: PrependScrollPlanInput): Prepend
     prevOffsetY,
     prevContentHeight: prevHeight,
     nextContentHeight: nextHeight,
+    prevAnchorY: input.prevAnchorY,
+    nextAnchorY: input.nextAnchorY,
   });
   if (viewportHeight <= 0) {
     return {
@@ -401,6 +427,23 @@ export function computePrependScrollPlan(input: PrependScrollPlanInput): Prepend
   };
 }
 
+export function canConsumePendingReserveScroll(
+  pending: PendingReserveScroll | undefined,
+  check: {
+    readonly activeSessionId: string | undefined;
+    readonly sessionId?: string;
+    readonly requestId?: number;
+    readonly measuredReserveHeight: number;
+  },
+): boolean {
+  if (!pending) return false;
+  if (check.activeSessionId !== pending.sessionId) return false;
+  if (check.sessionId !== undefined && check.sessionId !== pending.sessionId) return false;
+  if (check.requestId !== undefined && check.requestId !== pending.requestId) return false;
+  if (!Number.isFinite(check.measuredReserveHeight)) return false;
+  return check.measuredReserveHeight + 1 >= pending.minReserve;
+}
+
 export function createPrependAnchorRegistry(): PrependAnchorRegistry {
   return { nextRequestId: 0, anchors: new Map() };
 }
@@ -416,6 +459,7 @@ export function registerPendingPrependAnchor(
     prevMessageOffset: input.prevMessageOffset,
     prevOffsetY: input.prevOffsetY,
     prevContentHeight: input.prevContentHeight,
+    ...(input.anchorCandidates?.length ? { anchorCandidates: input.anchorCandidates } : {}),
   };
   const nextAnchors = new Map(registry.anchors);
   nextAnchors.set(input.sessionId, anchor);

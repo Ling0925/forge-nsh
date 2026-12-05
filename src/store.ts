@@ -125,8 +125,9 @@ import {
   type AssistantTranscriptItem,
   buildTranscriptItems,
   extractToolActivity,
-  findLatestReplayableTurnInput,
   type ReasoningTranscriptItem,
+  resolveFailureRetryInput,
+  type RunAttemptInputState,
   type TranscriptItem,
 } from "./transcript";
 import { showToast } from "./toast";
@@ -203,6 +204,7 @@ export interface RunUiState {
   contextPercent?: number;
   plan?: TaskPlan;
   lastEventAt?: string;
+  lastAttempt?: RunAttemptInputState;
 }
 
 const EMPTY_RUN: RunUiState = {
@@ -1916,17 +1918,44 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
       const prompt = options.initialPrompt?.trim();
       if (prompt) {
         const perm = permissionMode();
+        const attemptInput = { prompt, images: [] };
+        const baselineMessages = snapshotTotalMessages(snapshots()[snapshot.id]);
         updateRun(snapshot.id, {
+          runId: undefined,
           status: "running",
           activity: "Starting run",
           permission: perm,
           streamingText: "",
           streamingReasoning: "",
+          lastAttempt: {
+            input: attemptInput,
+            journaled: false,
+            baselineMessages,
+          },
         });
-        const handle = await client.rpc<RunHandle>("startRun", {
-          input: { sessionId: snapshot.id, prompt, permission: perm, ...(model ? { model } : {}) },
-        });
-        updateRun(snapshot.id, { runId: handle.runId, status: "running", activity: "Run accepted" });
+        try {
+          const handle = await client.rpc<RunHandle>("startRun", {
+            input: { sessionId: snapshot.id, prompt, permission: perm, ...(model ? { model } : {}) },
+          });
+          const prevAttempt = runFor(snapshot.id).lastAttempt;
+          updateRun(snapshot.id, {
+            runId: handle.runId,
+            status: "running",
+            activity: "Run accepted",
+            lastAttempt: prevAttempt?.runId === handle.runId
+              ? prevAttempt
+              : {
+                  runId: handle.runId,
+                  input: prevAttempt?.input ?? attemptInput,
+                  journaled: prevAttempt?.journaled ?? false,
+                  baselineMessages,
+                },
+          });
+        } catch (error) {
+          const message = errorText(error);
+          updateRun(snapshot.id, { status: "failed", error: message, activity: undefined });
+          throw error;
+        }
       }
     }
 
@@ -2569,6 +2598,8 @@ export async function sendPrompt(): Promise<void> {
   const perm = permissionMode();
   const mode = composerRunMode();
   const model = composerModelOverride();
+  const attemptInput = { prompt, images: [...images] };
+  const baselineMessages = snapshotTotalMessages(snapshots()[sessionId]);
   batch(() => {
     if (prompt) {
       const nextHistory = [prompt, ...recentPrompts().filter((p) => p !== prompt)].slice(0, 12);
@@ -2582,6 +2613,7 @@ export async function sendPrompt(): Promise<void> {
     scrollToBottomTick.update((n) => n + 1);
     setStreamBuffersImmediate(sessionId, "", "");
     updateRun(sessionId, {
+      runId: undefined,
       status: "running",
       error: undefined,
       activity: "Starting run",
@@ -2593,12 +2625,17 @@ export async function sendPrompt(): Promise<void> {
       streamingSettling: false,
       streamingGenerationId: undefined,
       streamingMessageIndex: undefined,
-      streamingBaselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
+      streamingBaselineMessages: baselineMessages,
+      lastAttempt: {
+        input: attemptInput,
+        journaled: false,
+        baselineMessages,
+      },
       optimisticUserMessage: {
         text: prompt || "（图片附件）",
         timestamp: new Date().toISOString(),
         ...(images.length > 0 ? { attachments: images.length } : {}),
-        baselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
+        baselineMessages,
       },
     });
   });
@@ -2613,10 +2650,19 @@ export async function sendPrompt(): Promise<void> {
         ...(images.length > 0 ? { images } : {}),
       },
     });
+    const prevAttempt = runFor(sessionId).lastAttempt;
     updateRun(sessionId, {
       runId: handle.runId,
       status: "running",
       activity: "Run accepted",
+      lastAttempt: prevAttempt?.runId === handle.runId
+        ? prevAttempt
+        : {
+            runId: handle.runId,
+            input: prevAttempt?.input ?? attemptInput,
+            journaled: prevAttempt?.journaled ?? false,
+            baselineMessages,
+          },
     });
   } catch (error) {
     if (activeSessionId() === sessionId && composerText().trim().length === 0) {
@@ -2703,12 +2749,15 @@ export async function sendDirectPrompt(
   }
 
   if (isBusy("send")) return false;
+  const attemptInput = { prompt, images: [...images] };
+  const baselineMessages = snapshotTotalMessages(snapshots()[sessionId]);
   batch(() => {
     setBusy("send", true);
     lastError.set(undefined);
     scrollToBottomTick.update((n) => n + 1);
     setStreamBuffersImmediate(sessionId, "", "");
     updateRun(sessionId, {
+      runId: undefined,
       status: "running",
       error: undefined,
       activity: "正在启动执行",
@@ -2720,12 +2769,17 @@ export async function sendDirectPrompt(
       streamingSettling: false,
       streamingGenerationId: undefined,
       streamingMessageIndex: undefined,
-      streamingBaselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
+      streamingBaselineMessages: baselineMessages,
+      lastAttempt: {
+        input: attemptInput,
+        journaled: false,
+        baselineMessages,
+      },
       optimisticUserMessage: {
         text: prompt || "（图片附件）",
         timestamp: new Date().toISOString(),
         ...(images.length > 0 ? { attachments: images.length } : {}),
-        baselineMessages: snapshotTotalMessages(snapshots()[sessionId]),
+        baselineMessages,
       },
     });
   });
@@ -2740,10 +2794,19 @@ export async function sendDirectPrompt(
         ...(images.length > 0 ? { images } : {}),
       },
     });
+    const prevAttempt = runFor(sessionId).lastAttempt;
     updateRun(sessionId, {
       runId: handle.runId,
       status: "running",
       activity: "已受理请求",
+      lastAttempt: prevAttempt?.runId === handle.runId
+        ? prevAttempt
+        : {
+            runId: handle.runId,
+            input: prevAttempt?.input ?? attemptInput,
+            journaled: prevAttempt?.journaled ?? false,
+            baselineMessages,
+          },
     });
     return true;
   } catch (error) {
@@ -2758,13 +2821,14 @@ export async function sendDirectPrompt(
 
 export function canRetryLastTurn(): boolean {
   const snap = activeSnapshot();
-  return snap !== undefined && !isPtyThread(snap.id) && findLatestReplayableTurnInput(snap) !== undefined;
+  if (!snap || isPtyThread(snap.id)) return false;
+  return resolveFailureRetryInput(snap, runFor(snap.id).lastAttempt) !== undefined;
 }
 
 export async function retryLastTurn(): Promise<void> {
   const snap = activeSnapshot();
   if (!snap || isPtyThread(snap.id) || activeWorking()) return;
-  const input = findLatestReplayableTurnInput(snap);
+  const input = resolveFailureRetryInput(snap, runFor(snap.id).lastAttempt);
   if (!input) return;
   await sendDirectPrompt(input.prompt, input.images);
 }
@@ -3149,6 +3213,14 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
 
   if (event.type === "run_started") {
     const prevRun = runFor(sessionId);
+    const baselineMessages = snapshots()[sessionId]
+      ? snapshotTotalMessages(snapshots()[sessionId])
+      : (prevRun.streamingBaselineMessages ?? 0);
+    const prevAttempt = prevRun.lastAttempt;
+    const nextAttempt: RunAttemptInputState =
+      prevAttempt && (prevAttempt.runId === undefined || prevAttempt.runId === host.runId)
+        ? { ...prevAttempt, runId: host.runId, journaled: true }
+        : { runId: host.runId, journaled: true, baselineMessages };
     updateRun(sessionId, {
       runId: host.runId,
       status: "running",
@@ -3157,9 +3229,8 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
       streamingSettling: false,
       streamingGenerationId: undefined,
       streamingMessageIndex: undefined,
-      streamingBaselineMessages: snapshots()[sessionId]
-        ? snapshotTotalMessages(snapshots()[sessionId])
-        : (prevRun.streamingBaselineMessages ?? 0),
+      streamingBaselineMessages: baselineMessages,
+      lastAttempt: nextAttempt,
       pendingApproval: undefined,
       currentTool: undefined,
       currentToolTarget: undefined,
@@ -3457,6 +3528,14 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
 
   if (event.type === "run_finished" && event.status && event.status !== "superseded") {
     flushStreamBuffers();
+    const current = runFor(sessionId);
+    const prevAttempt = current.lastAttempt;
+    const nextAttempt: RunAttemptInputState | undefined =
+      event.status === "completed"
+        ? undefined
+        : prevAttempt && (prevAttempt.runId === undefined || prevAttempt.runId === host.runId)
+          ? { ...prevAttempt, runId: host.runId }
+          : { runId: host.runId, journaled: false };
     const hasStreamed = Boolean(peekStreamText(sessionId).trim() || peekStreamReasoning(sessionId).trim());
     if (!hasStreamed) setStreamBuffersImmediate(sessionId, "", "");
     updateRun(sessionId, {
@@ -3464,6 +3543,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
       ...(hasStreamed
         ? { streamingSettling: true }
         : { streamingText: "", streamingReasoning: "", streamingSettling: false }),
+      lastAttempt: nextAttempt,
       pendingApproval: undefined,
       currentTool: undefined,
       currentToolTarget: undefined,

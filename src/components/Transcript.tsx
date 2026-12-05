@@ -3,11 +3,13 @@ import type { ScrollEvent, ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ptyPresets } from "../pty-store";
 import {
+  canConsumePendingReserveScroll,
   clearPendingPrependAnchor,
   computePrependScrollPlan,
-  computePrependScrollTarget,
   createPrependAnchorRegistry,
   getPendingPrependAnchor,
+  type PendingReserveScroll,
+  type PrependRowAnchorCandidate,
   registerPendingPrependAnchor,
   shouldClearAnchorAfterLoad,
 } from "../session-pagination";
@@ -423,44 +425,129 @@ function EmptyTranscript() {
   );
 }
 
+function isDurableEntry(entry: GroupedTranscriptEntry): boolean {
+  if (entry.kind === "single") {
+    const item = entry.item;
+    if (item.kind === "user" && item.optimistic === true) return false;
+    if (item.kind === "assistant" && item.live === true) return false;
+    if (item.kind === "reasoning" && item.live === true) return false;
+    if (item.kind === "tool_group" && item.calls.some((call) => call.status === "pending")) return false;
+    return true;
+  }
+  return entry.steps.every(
+    (step) =>
+      !(step.kind === "reasoning" && step.live === true) &&
+      !(step.kind === "tool_group" && step.calls.some((call) => call.status === "pending")),
+  );
+}
+
 export function Transcript() {
   let scrollRef: ScrollRef | undefined;
   let contentRef: ViewRef | undefined;
+  let reserveSpacerRef: ViewRef | undefined;
   let lastOffsetY = 0;
   let lastContentHeight = 0;
   let lastScrollContentHeight = 0;
   let lastViewportHeight = 0;
+  let lastMeasuredReserveHeight = 0;
+  let lastRowsSessionId: string | undefined;
   let anchorRegistry = createPrependAnchorRegistry();
+  const rowRefs = new Map<string, ViewRef>();
+  const rowBounds = new Map<string, { y: number; height: number; messageOffset: number | undefined }>();
+  let lastContentLayout: { height: number; messageOffset: number | undefined } = {
+    height: 0,
+    messageOffset: undefined,
+  };
   const trailingScrollReserve = signal(0);
-  let pendingReserveScroll: {
-    sessionId: string;
-    targetY: number;
-    minReserve: number;
-  } | undefined;
+  let currentTrailingReserve = 0;
+  let pendingReserveScroll: PendingReserveScroll | undefined;
+  let reserveRafOuter: number | undefined;
+  let reserveRafInner: number | undefined;
+  const cancelPendingReserveRafs = () => {
+    if (reserveRafOuter !== undefined) {
+      cancelAnimationFrame(reserveRafOuter);
+      reserveRafOuter = undefined;
+    }
+    if (reserveRafInner !== undefined) {
+      cancelAnimationFrame(reserveRafInner);
+      reserveRafInner = undefined;
+    }
+  };
+  const setTrailingScrollReserve = (nextReserve: number) => {
+    if (currentTrailingReserve !== nextReserve) {
+      currentTrailingReserve = nextReserve;
+      lastMeasuredReserveHeight = 0;
+      trailingScrollReserve.set(nextReserve);
+    }
+  };
+  const collectAnchorCandidates = (offsetY: number): readonly PrependRowAnchorCandidate[] => {
+    const paddingTop = isRegular() ? 24 : 16;
+    const entries = groupTranscriptEntries(transcriptItems());
+    const durableIndices: number[] = [];
+    let firstVisiblePos = -1;
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]!;
+      if (!isDurableEntry(entry)) continue;
+      const bounds = rowBounds.get(entry.id);
+      if (!bounds) continue;
+      const durablePos = durableIndices.length;
+      durableIndices.push(i);
+      if (firstVisiblePos < 0 && paddingTop + bounds.y + bounds.height > offsetY + 1) {
+        firstVisiblePos = durablePos;
+      }
+    }
+    if (durableIndices.length === 0) return [];
+    const startPos = offsetY <= 4 || firstVisiblePos < 0 ? 0 : firstVisiblePos;
+    const candidates: PrependRowAnchorCandidate[] = [];
+    for (let pos = startPos; pos < durableIndices.length && candidates.length < 4; pos += 1) {
+      const entry = entries[durableIndices[pos]!]!;
+      const bounds = rowBounds.get(entry.id);
+      if (bounds) {
+        candidates.push({ rowId: entry.id, prevY: bounds.y });
+      }
+    }
+    return candidates;
+  };
   const pinnedToBottom = signal(true);
   const scrollToBottom = (animated: boolean) => {
     pinnedToBottom.set(true);
+    cancelPendingReserveRafs();
     pendingReserveScroll = undefined;
-    if (trailingScrollReserve() !== 0) {
-      trailingScrollReserve.set(0);
+    if (currentTrailingReserve !== 0) {
+      setTrailingScrollReserve(0);
       requestAnimationFrame(() => scrollRef?.scrollToEnd({ animated }));
       return;
     }
     scrollRef?.scrollToEnd({ animated });
   };
   const applyPendingReserveScroll = (measuredReserveHeight: number) => {
+    lastMeasuredReserveHeight = measuredReserveHeight;
     const pending = pendingReserveScroll;
     if (!pending) return;
     if (activeSessionId() !== pending.sessionId) {
       pendingReserveScroll = undefined;
       return;
     }
-    if (measuredReserveHeight + 1 < pending.minReserve) return;
+    if (
+      !canConsumePendingReserveScroll(pending, {
+        activeSessionId: activeSessionId(),
+        sessionId: pending.sessionId,
+        requestId: pending.requestId,
+        measuredReserveHeight,
+      })
+    ) {
+      return;
+    }
+    const target = pending.targetY;
     pendingReserveScroll = undefined;
-    scrollRef?.scrollTo({ y: pending.targetY, animated: false });
-    lastOffsetY = pending.targetY;
+    scrollRef?.scrollTo({ y: target, animated: false });
+    lastOffsetY = target;
   };
-  const applyPrependScrollAnchor = (nextContentHeight: number, measuredViewportHeight?: number) => {
+  const applyPrependScrollAnchor = (
+    nextContentHeight: number,
+    measuredViewportHeight?: number,
+    resolvedRowDelta?: { readonly prevAnchorY: number; readonly nextAnchorY: number },
+  ) => {
     const sid = activeSessionId();
     const anchor = getPendingPrependAnchor(anchorRegistry, sid);
     if (!anchor || !sid) return;
@@ -468,14 +555,33 @@ export function Transcript() {
     if (offset === undefined || offset >= anchor.prevMessageOffset) {
       return;
     }
-    if (nextContentHeight <= anchor.prevContentHeight) {
+    let anchorDelta = resolvedRowDelta;
+    if (!anchorDelta && anchor.anchorCandidates?.length) {
+      if (lastContentLayout.messageOffset !== offset) {
+        return;
+      }
+      for (const candidate of anchor.anchorCandidates) {
+        const bounds = rowBounds.get(candidate.rowId);
+        if (bounds && bounds.messageOffset === offset) {
+          anchorDelta = { prevAnchorY: candidate.prevY, nextAnchorY: bounds.y };
+          break;
+        }
+      }
+      if (!anchorDelta) {
+        return;
+      }
+    }
+    if (!anchorDelta && nextContentHeight <= anchor.prevContentHeight) {
       return;
     }
-    anchorRegistry = clearPendingPrependAnchor(anchorRegistry, sid, anchor.requestId);
     const viewportHeight =
       measuredViewportHeight && measuredViewportHeight > 0
         ? measuredViewportHeight
         : lastViewportHeight;
+    if (viewportHeight <= 0 && measuredViewportHeight === undefined) {
+      return;
+    }
+    anchorRegistry = clearPendingPrependAnchor(anchorRegistry, sid, anchor.requestId);
     const verticalPadding = isRegular() ? 48 : 32;
     const plan = computePrependScrollPlan({
       prevOffsetY: anchor.prevOffsetY,
@@ -483,43 +589,67 @@ export function Transcript() {
       nextContentHeight,
       viewportHeight,
       verticalPadding,
+      ...(anchorDelta
+        ? { prevAnchorY: anchorDelta.prevAnchorY, nextAnchorY: anchorDelta.nextAnchorY }
+        : {}),
     });
-    const targetY = plan.trailingReserve > 0
-      ? plan.targetY
-      : Math.min(
-          computePrependScrollTarget({
-            prevOffsetY: anchor.prevOffsetY,
-            prevContentHeight: anchor.prevContentHeight,
-            nextContentHeight,
-          }),
-          plan.maxScrollY,
-        );
+    const targetY = plan.targetY;
     if (plan.trailingReserve > 0) {
+      const capturedSessionId = sid;
+      const capturedRequestId = anchor.requestId;
+      cancelPendingReserveRafs();
       pendingReserveScroll = {
-        sessionId: sid,
+        sessionId: capturedSessionId,
+        requestId: capturedRequestId,
         targetY,
         minReserve: plan.trailingReserve,
       };
-      trailingScrollReserve.set(plan.trailingReserve);
-      scrollRef?.scrollTo({ y: targetY, animated: false });
-      lastOffsetY = targetY;
+      setTrailingScrollReserve(plan.trailingReserve);
       lastContentHeight = nextContentHeight;
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          const pending = pendingReserveScroll;
-          if (pending && pending.sessionId === activeSessionId()) {
-            const target = pending.targetY;
+      reserveRafOuter = requestAnimationFrame(() => {
+        reserveRafOuter = undefined;
+        reserveRafInner = requestAnimationFrame(() => {
+          reserveRafInner = undefined;
+          void (async () => {
+            const currentPending = pendingReserveScroll;
+            if (
+              !currentPending ||
+              activeSessionId() !== capturedSessionId ||
+              currentPending.sessionId !== capturedSessionId ||
+              currentPending.requestId !== capturedRequestId
+            ) {
+              return;
+            }
+            let measuredReserve = lastMeasuredReserveHeight;
+            if (measuredReserve + 1 < currentPending.minReserve && reserveSpacerRef) {
+              const measured = await reserveSpacerRef.measure();
+              if (measured) {
+                measuredReserve = measured.bounds.size.height;
+                lastMeasuredReserveHeight = measuredReserve;
+              }
+            }
+            const latestPending = pendingReserveScroll;
+            if (
+              !canConsumePendingReserveScroll(latestPending, {
+                activeSessionId: activeSessionId(),
+                sessionId: capturedSessionId,
+                requestId: capturedRequestId,
+                measuredReserveHeight: measuredReserve,
+              })
+            ) {
+              return;
+            }
+            const target = latestPending!.targetY;
             pendingReserveScroll = undefined;
             scrollRef?.scrollTo({ y: target, animated: false });
             lastOffsetY = target;
-          }
+          })();
         });
       });
       return;
     }
-    if (trailingScrollReserve() !== 0) {
-      trailingScrollReserve.set(0);
-    }
+    cancelPendingReserveRafs();
+    setTrailingScrollReserve(0);
     pendingReserveScroll = undefined;
     scrollRef?.scrollTo({ y: targetY, animated: false });
     lastOffsetY = targetY;
@@ -528,9 +658,16 @@ export function Transcript() {
   effect(() => {
     scrollToBottomTick();
     const sid = activeSessionId();
+    if (sid !== lastRowsSessionId) {
+      rowRefs.clear();
+      rowBounds.clear();
+      lastContentLayout = { height: 0, messageOffset: undefined };
+      lastRowsSessionId = sid;
+    }
     anchorRegistry = clearPendingPrependAnchor(anchorRegistry, sid);
+    cancelPendingReserveRafs();
     pendingReserveScroll = undefined;
-    trailingScrollReserve.set(0);
+    setTrailingScrollReserve(0);
     pinnedToBottom.set(true);
     lastOffsetY = 0;
     const frame = requestAnimationFrame(() => scrollRef?.scrollToEnd({ animated: false }));
@@ -545,20 +682,43 @@ export function Transcript() {
       const capturedRequestId = anchor.requestId;
       requestAnimationFrame(() => {
         if (activeSessionId() !== sid) return;
-        if (!getPendingPrependAnchor(anchorRegistry, sid, capturedRequestId)) return;
+        const currentAnchor = getPendingPrependAnchor(anchorRegistry, sid, capturedRequestId);
+        if (!currentAnchor) return;
         void (async () => {
-          const [measuredContent, measuredScroll] = await Promise.all([
+          const candidates = currentAnchor.anchorCandidates ?? [];
+          const [measuredContent, measuredScroll, ...measuredCandidates] = await Promise.all([
             contentRef?.measure(),
             lastViewportHeight <= 0 ? scrollRef?.measure() : Promise.resolve(null),
+            ...candidates.map((candidate) => rowRefs.get(candidate.rowId)?.measure() ?? Promise.resolve(null)),
           ]);
           if (activeSessionId() !== sid) return;
           if (!getPendingPrependAnchor(anchorRegistry, sid, capturedRequestId)) return;
           const nextContentHeight = measuredContent?.bounds.size.height ?? lastContentHeight;
-          const measuredViewport = measuredScroll?.bounds.size.height;
+          const measuredViewport = measuredScroll ? measuredScroll.bounds.size.height : undefined;
           if (measuredViewport && measuredViewport > 0) {
             lastViewportHeight = measuredViewport;
           }
-          applyPrependScrollAnchor(nextContentHeight, measuredViewport);
+          let resolvedRowDelta: { prevAnchorY: number; nextAnchorY: number } | undefined;
+          for (let i = 0; i < candidates.length; i += 1) {
+            const candidate = candidates[i]!;
+            const layoutBounds = rowBounds.get(candidate.rowId);
+            if (layoutBounds && layoutBounds.messageOffset === offset) {
+              resolvedRowDelta = {
+                prevAnchorY: candidate.prevY,
+                nextAnchorY: layoutBounds.y,
+              };
+              break;
+            }
+            const measuredRow = measuredCandidates[i];
+            if (measuredRow) {
+              resolvedRowDelta = {
+                prevAnchorY: candidate.prevY,
+                nextAnchorY: measuredRow.bounds.origin.y,
+              };
+              break;
+            }
+          }
+          applyPrependScrollAnchor(nextContentHeight, measuredViewport ?? (lastViewportHeight <= 0 ? 0 : undefined), resolvedRowDelta);
         })();
       });
     }
@@ -624,6 +784,10 @@ export function Transcript() {
               onLayout={(event) => {
                 const nextHeight = event.bounds.size.height;
                 lastContentHeight = nextHeight;
+                lastContentLayout = {
+                  height: nextHeight,
+                  messageOffset: activeSnapshot()?.transcript?.messageOffset,
+                };
                 applyPrependScrollAnchor(nextHeight);
               }}
               class={`mx-auto w-full max-w-[780px] ${isRegular() ? "gap-6 px-6" : "gap-4 px-4"}`}
@@ -644,6 +808,7 @@ export function Transcript() {
                       const sid = activeSessionId();
                       const offset = activeSnapshot()?.transcript?.messageOffset;
                       const prevHeight = lastContentHeight > 0 ? lastContentHeight : lastScrollContentHeight;
+                      const anchorCandidates = collectAnchorCandidates(lastOffsetY);
                       let registeredRequestId: number | undefined;
                       if (sid && offset !== undefined && prevHeight > 0) {
                         const registered = registerPendingPrependAnchor(anchorRegistry, {
@@ -651,6 +816,7 @@ export function Transcript() {
                           prevMessageOffset: offset,
                           prevOffsetY: lastOffsetY,
                           prevContentHeight: prevHeight,
+                          ...(anchorCandidates.length > 0 ? { anchorCandidates } : {}),
                         });
                         anchorRegistry = registered.registry;
                         registeredRequestId = registered.anchor.requestId;
@@ -672,7 +838,30 @@ export function Transcript() {
                 </View>
               </If>
               <Each of={groupTranscriptEntries(transcriptItems())} key={(entry) => entry.id}>
-                {(entry) => <GroupedEntryRow entry={entry()} />}
+                {(entry) => {
+                  const entryId = entry().id;
+                  return (
+                    <View
+                      ref={(ref) => {
+                        rowRefs.set(entryId, ref);
+                      }}
+                      onLayout={(event) => {
+                        rowBounds.set(entryId, {
+                          y: event.bounds.origin.y,
+                          height: event.bounds.size.height,
+                          messageOffset: activeSnapshot()?.transcript?.messageOffset,
+                        });
+                        const sid = activeSessionId();
+                        const pending = getPendingPrependAnchor(anchorRegistry, sid);
+                        if (pending?.anchorCandidates?.some((candidate) => candidate.rowId === entryId)) {
+                          applyPrependScrollAnchor(lastContentHeight);
+                        }
+                      }}
+                    >
+                      <GroupedEntryRow entry={entry()} />
+                    </View>
+                  );
+                }}
               </Each>
               <LiveWorkingRow />
               <If when={!activeWorking() && (activeStatus() === "failed" || activeStatus() === "cancelled" || activeStatus() === "interrupted")}>
@@ -696,6 +885,7 @@ export function Transcript() {
           </If>
         </If>
         <View
+          ref={(ref) => { reserveSpacerRef = ref; }}
           style={{ height: hasTranscriptContent() ? trailingScrollReserve() : 0, flexShrink: 0 }}
           onLayout={(event) => {
             applyPendingReserveScroll(event.bounds.size.height);

@@ -549,12 +549,22 @@ function parseTimestampMs(iso: string | undefined): number | undefined {
 interface TurnBoundaryMeta {
   startTimestamp?: string;
   finishTimestamp?: string;
+  allowRetry: boolean;
 }
 
 interface RunStartMarker {
   eventIndex: number;
   timestamp?: string;
   messageIndex?: number;
+  turn?: number;
+  runId?: string;
+}
+
+export interface RunAttemptInputState {
+  readonly runId?: string;
+  readonly input?: RetryTurnInput;
+  readonly journaled: boolean;
+  readonly baselineMessages?: number;
 }
 
 interface ActiveTurnState {
@@ -586,18 +596,53 @@ function computeTurnDurationMs(turn: ActiveTurnState, nextTurnStartMs?: number):
   return undefined;
 }
 
+function eventRunId(event: { readonly [key: string]: unknown } | undefined): string | undefined {
+  if (!event) return undefined;
+  return typeof event.runId === "string" && event.runId ? event.runId : undefined;
+}
+
 function collectRunStartMarkers(snapshot: SessionSnapshot): RunStartMarker[] {
   const starts: RunStartMarker[] = [];
   for (const [eventIndex, event] of snapshot.events.entries()) {
     if (event.type !== "run_started") continue;
     const timestamp = validTimestampString(event.timestamp);
+    const runId = eventRunId(event);
     starts.push({
       eventIndex,
       ...(timestamp ? { timestamp } : {}),
       messageIndex: event.messageIndex,
+      ...(typeof event.turn === "number" ? { turn: event.turn } : {}),
+      ...(runId ? { runId } : {}),
     });
   }
   return starts;
+}
+
+function findMatchingRunFinishEventIndex(
+  snapshot: SessionSnapshot,
+  start: RunStartMarker,
+  nextStartEventIndex: number,
+): number | undefined {
+  let fallbackIndex: number | undefined;
+  for (let i = start.eventIndex + 1; i < nextStartEventIndex; i += 1) {
+    const event = snapshot.events[i];
+    if (!event || event.type !== "run_finished" || event.status === "superseded") continue;
+    if (start.turn !== undefined && typeof event.turn === "number" && event.turn !== start.turn) {
+      continue;
+    }
+    const finishRunId = eventRunId(event);
+    if (start.runId !== undefined) {
+      if (finishRunId === start.runId) {
+        return i;
+      }
+      if (finishRunId === undefined && fallbackIndex === undefined) {
+        fallbackIndex = i;
+      }
+      continue;
+    }
+    return i;
+  }
+  return fallbackIndex;
 }
 
 /** Mirror Core's execution-turn anchors: explicit run starts plus aligned legacy turns. */
@@ -614,40 +659,52 @@ function executionTurnBoundaries(
   for (const [index, message] of snapshot.messages.entries()) {
     if (message.role === "user" && index < firstExplicitAnchor && message.origin !== "agent_reconciliation") {
       legacyUserIndices.push(index);
-      boundaries.set(index, {});
     }
   }
   const legacyStarts = runStarts.filter((start) => start.messageIndex === undefined);
-  const attachTurnBoundary = (localUserIdx: number, startIdxInStarts: number) => {
+  const attachTurnBoundary = (localUserIdx: number, startIdxInStarts: number, allowRetry: boolean) => {
     const start = runStarts[startIdxInStarts];
     if (!start || localUserIdx < 0 || localUserIdx >= snapshot.messages.length) return;
     const nextStartEventIndex = runStarts[startIdxInStarts + 1]?.eventIndex ?? snapshot.events.length;
-    let finishTs: string | undefined;
-    for (let i = start.eventIndex + 1; i < nextStartEventIndex; i += 1) {
-      const event = snapshot.events[i];
-      if (event?.type === "run_finished") {
-        finishTs = validTimestampString(event.timestamp);
-      }
-    }
+    const finishIdx = findMatchingRunFinishEventIndex(snapshot, start, nextStartEventIndex);
+    const finishTs = finishIdx !== undefined ? validTimestampString(snapshot.events[finishIdx]?.timestamp) : undefined;
     boundaries.set(localUserIdx, {
       ...(start.timestamp ? { startTimestamp: start.timestamp } : {}),
       ...(finishTs ? { finishTimestamp: finishTs } : {}),
+      allowRetry,
     });
   };
-  if (legacyUserIndices.length === legacyStarts.length) {
+  if (legacyStarts.length > 0 && legacyUserIndices.length === legacyStarts.length) {
     let legacyOrdinal = 0;
     for (let i = 0; i < runStarts.length; i += 1) {
       if (runStarts[i]?.messageIndex === undefined) {
         const localUserIdx = legacyUserIndices[legacyOrdinal];
-        if (localUserIdx !== undefined) attachTurnBoundary(localUserIdx, i);
+        if (localUserIdx !== undefined) attachTurnBoundary(localUserIdx, i, true);
         legacyOrdinal += 1;
       }
+    }
+  } else if (
+    legacyStarts.length === 1 &&
+    legacyUserIndices.length > 1 &&
+    messageOffset === 0 &&
+    (snapshot.transcript?.firstTurn ?? 1) === 1
+  ) {
+    const firstStartIndex = runStarts.findIndex((start) => start.messageIndex === undefined);
+    const firstUserIndex = legacyUserIndices[0];
+    if (firstStartIndex >= 0 && firstUserIndex !== undefined) {
+      // Preserve single-run duration across legacy steering rows without misattributing retry input.
+      attachTurnBoundary(firstUserIndex, firstStartIndex, false);
+    }
+  } else if (legacyStarts.length === 0 && legacyUserIndices.length === 1) {
+    const onlyUserIdx = legacyUserIndices[0];
+    if (onlyUserIdx !== undefined) {
+      boundaries.set(onlyUserIdx, { allowRetry: false });
     }
   }
   for (let i = 0; i < runStarts.length; i += 1) {
     const start = runStarts[i]!;
     if (start.messageIndex !== undefined) {
-      attachTurnBoundary(start.messageIndex - messageOffset, i);
+      attachTurnBoundary(start.messageIndex - messageOffset, i, true);
     }
   }
   return boundaries;
@@ -681,9 +738,65 @@ function replayableTurnInput(message: {
 export function findLatestReplayableTurnInput(snapshot: SessionSnapshot): RetryTurnInput | undefined {
   const boundaries = executionTurnBoundaries(snapshot, collectRunStartMarkers(snapshot));
   let latestIndex = -1;
-  for (const index of boundaries.keys()) latestIndex = Math.max(latestIndex, index);
+  for (const [index, meta] of boundaries.entries()) {
+    if (meta.allowRetry) latestIndex = Math.max(latestIndex, index);
+  }
   const message = latestIndex >= 0 ? snapshot.messages[latestIndex] : undefined;
   return message?.role === "user" ? replayableTurnInput(message) : undefined;
+}
+
+function hasUnanchoredTrailingFinish(snapshot: SessionSnapshot, runStarts: readonly RunStartMarker[]): boolean {
+  let lastFinishIndex = -1;
+  for (let i = snapshot.events.length - 1; i >= 0; i -= 1) {
+    const event = snapshot.events[i];
+    if (event?.type === "run_finished" && event.status !== "superseded") {
+      lastFinishIndex = i;
+      break;
+    }
+  }
+  if (lastFinishIndex < 0) {
+    return (
+      runStarts.length === 0 &&
+      (snapshot.status === "failed" || snapshot.status === "cancelled" || snapshot.status === "interrupted")
+    );
+  }
+  let startIdx = -1;
+  for (let i = runStarts.length - 1; i >= 0; i -= 1) {
+    if (runStarts[i]!.eventIndex < lastFinishIndex) {
+      startIdx = i;
+      break;
+    }
+  }
+  if (startIdx < 0) return true;
+  const start = runStarts[startIdx]!;
+  const nextStartEventIndex = runStarts[startIdx + 1]?.eventIndex ?? snapshot.events.length;
+  const matchedFinishIndex = findMatchingRunFinishEventIndex(snapshot, start, nextStartEventIndex);
+  return matchedFinishIndex !== lastFinishIndex;
+}
+
+export function resolveFailureRetryInput(
+  snapshot: SessionSnapshot | undefined,
+  lastAttempt?: RunAttemptInputState,
+): RetryTurnInput | undefined {
+  if (!snapshot) return undefined;
+  const runStarts = collectRunStartMarkers(snapshot);
+  const snapshotTotal = (snapshot.transcript?.messageOffset ?? 0) + snapshot.messages.length;
+  if (lastAttempt !== undefined) {
+    if (!lastAttempt.journaled) {
+      return lastAttempt.input;
+    }
+    if (lastAttempt.baselineMessages !== undefined && snapshotTotal <= lastAttempt.baselineMessages) {
+      return lastAttempt.input;
+    }
+    if (hasUnanchoredTrailingFinish(snapshot, runStarts)) {
+      return undefined;
+    }
+    return findLatestReplayableTurnInput(snapshot);
+  }
+  if (hasUnanchoredTrailingFinish(snapshot, runStarts)) {
+    return undefined;
+  }
+  return findLatestReplayableTurnInput(snapshot);
 }
 
 export function buildTranscriptItems(
@@ -821,7 +934,7 @@ export function buildTranscriptItems(
 
       if (boundary !== undefined) {
         flushTurnDivider(userMs);
-        const retryInput = replayableTurnInput(message);
+        const retryInput = boundary.allowRetry ? replayableTurnInput(message) : undefined;
         activeTurn = {
           startAbsIndex: absIndex,
           startIso: userTimestamp,
