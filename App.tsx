@@ -29,7 +29,7 @@ import {
   terminalDockSize,
   togglePaneZoom,
 } from "./src/pty-store";
-import { refreshGitForActive, refreshGitSummaryBatch } from "./src/review-store";
+import { refreshGitForActive, refreshGitSummaryBatch, resetFilesForSession } from "./src/review-store";
 import {
   activeAttention,
   activeSessionId,
@@ -191,6 +191,12 @@ function Workbench() {
     }
   };
 
+  // Reset session-scoped file & git review state on active session changes even while Inspector is unmounted.
+  effect(() => {
+    activeSessionId();
+    resetFilesForSession();
+  });
+
   // Debounced Git refresh on PTY completion pulses and workspace path set changes (avoids event-level storms).
   let gitPulseTimer: ReturnType<typeof setTimeout> | undefined;
   effect(() => {
@@ -296,7 +302,9 @@ function Workbench() {
             maxSize={340}
             onResize={(event) => setSidebarWidth(event.size)}
           >
-            <Sidebar />
+            <If when={!sidebarCollapsed()}>
+              <Sidebar />
+            </If>
           </ResizablePanel>
 
           <ResizablePanel minSize={360}>
@@ -311,7 +319,9 @@ function Workbench() {
             maxSize={640}
             onResize={(event) => setReviewWidth(event.size)}
           >
-            <Inspector />
+            <If when={inspectorOpen()}>
+              <Inspector />
+            </If>
           </ResizablePanel>
         </ResizablePanelGroup>
       </If>

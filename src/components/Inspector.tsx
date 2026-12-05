@@ -16,7 +16,6 @@ import {
   refreshContextAndDiagnostics,
   refreshUsageStats,
   removeRepoWorktree,
-  resetFilesForSession,
   usageStats,
 } from "../review-store";
 import {
@@ -378,11 +377,6 @@ const REVIEW_TABS: readonly { id: ReviewTab; label: string; icon: IconName }[] =
 ];
 
 export function Inspector(props: { compact?: boolean }) {
-  effect(() => {
-    activeSessionId();
-    resetFilesForSession();
-  });
-
   const isRegular = () => horizontalSizeClass() === "regular";
 
   const tabCountLabel = (id: ReviewTab): string => {
@@ -402,65 +396,67 @@ export function Inspector(props: { compact?: boolean }) {
   };
 
   return (
-    <View class={props.compact ? "h-full w-[92%] max-w-[400px] border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
-      <View class="h-11 shrink-0 flex-row items-center justify-between gap-1 border-b border-border-subtle px-2" style={{ minHeight: 44 }}>
-        <View class="min-w-0 flex-1 flex-row items-center">
-          <Tabs
-            orientation="horizontal"
-            accessibilityLabel="审阅标签页"
-            class="w-full flex-row items-center gap-0"
-            indicatorClass="bottom-0 h-[2px] bg-foreground"
-          >
-            {REVIEW_TABS.map((tab) => {
-              const active = () => reviewTab() === tab.id;
-              return (
-                <Tab
-                  selected={active()}
-                  accessibilityLabel={tabCountLabel(tab.id)}
-                  onPress={() => reviewTab.set(tab.id)}
-                  class={`group shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1 min-h-8 ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
-                >
-                  <Icon
-                    name={tab.icon}
-                    size={tab.icon === "diff" ? "md" : "xs"}
-                    tone={active() ? "default" : tab.icon === "diff" ? "inherit" : "muted"}
-                  />
-                  <Text
-                    class={`text-[12px] leading-4 ${
-                      active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
-                    }`}
-                    style={{ numberOfLines: 1 }}
+    <If when={inspectorOpen()}>
+      <View class={props.compact ? "h-full w-[92%] max-w-[400px] border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
+        <View class="h-11 shrink-0 flex-row items-center justify-between gap-1 border-b border-border-subtle px-2" style={{ minHeight: 44 }}>
+          <View class="min-w-0 flex-1 flex-row items-center">
+            <Tabs
+              orientation="horizontal"
+              accessibilityLabel="审阅标签页"
+              class="w-full flex-row items-center gap-0"
+              indicatorClass="bottom-0 h-[2px] bg-foreground"
+            >
+              {REVIEW_TABS.map((tab) => {
+                const active = () => reviewTab() === tab.id;
+                return (
+                  <Tab
+                    selected={active()}
+                    accessibilityLabel={tabCountLabel(tab.id)}
+                    onPress={() => reviewTab.set(tab.id)}
+                    class={`group shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1 min-h-8 ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
                   >
-                    {tabCountLabel(tab.id)}
-                  </Text>
-                </Tab>
-              );
-            })}
-          </Tabs>
+                    <Icon
+                      name={tab.icon}
+                      size={tab.icon === "diff" ? "md" : "xs"}
+                      tone={active() ? "default" : tab.icon === "diff" ? "inherit" : "muted"}
+                    />
+                    <Text
+                      class={`text-[12px] leading-4 ${
+                        active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
+                      }`}
+                      style={{ numberOfLines: 1 }}
+                    >
+                      {tabCountLabel(tab.id)}
+                    </Text>
+                  </Tab>
+                );
+              })}
+            </Tabs>
+          </View>
+          <Button
+            variant="ghost"
+            size="icon"
+            class={isRegular() ? "size-8 min-h-8 shrink-0" : "size-9 min-h-9 shrink-0"}
+            onPress={() => inspectorOpen.set(false)}
+            accessibilityLabel="关闭审阅抽屉"
+          >
+            <Icon name="close" size="sm" tone="muted" />
+          </Button>
         </View>
-        <Button
-          variant="ghost"
-          size="icon"
-          class={isRegular() ? "size-8 min-h-8 shrink-0" : "size-9 min-h-9 shrink-0"}
-          onPress={() => inspectorOpen.set(false)}
-          accessibilityLabel="关闭审阅抽屉"
-        >
-          <Icon name="close" size="sm" tone="muted" />
-        </Button>
-      </View>
 
-      <If when={reviewTab() === "changes"}>
-        <ChangesTab />
-      </If>
-      <If when={reviewTab() === "files"}>
-        <FilesTab />
-      </If>
-      <If when={reviewTab() === "agents"}>
-        <AgentsTab />
-      </If>
-      <If when={reviewTab() === "info"}>
-        <InfoTab />
-      </If>
-    </View>
+        <If when={reviewTab() === "changes"}>
+          <ChangesTab />
+        </If>
+        <If when={reviewTab() === "files"}>
+          <FilesTab />
+        </If>
+        <If when={reviewTab() === "agents"}>
+          <AgentsTab />
+        </If>
+        <If when={reviewTab() === "info"}>
+          <InfoTab />
+        </If>
+      </View>
+    </If>
   );
 }

@@ -1660,6 +1660,17 @@ describe("Transcript layout, timestamps, turn duration dividers, and Inspector d
     assert.match(transcriptSrc, /id:\s*`trace:\$\{traceBuffer\[0\]!\.id\}`/);
     assert.match(transcriptSrc, /pointer-events-none absolute inset-x-0 bottom-3 items-center[\s\S]{0,400}rounded-full[\s\S]{0,400}name="arrow-down"/);
   });
+
+  it("VAL-THEME-005: unmounts Inspector and Sidebar contents when collapsed so zero stray inline SVGs or tabs remain in DOM/a11y", async () => {
+    const appSrc = await readFile(join(REPO_ROOT, "App.tsx"), "utf8");
+    assert.match(appSrc, /visible=\{inspectorOpen\(\)\}[\s\S]{0,200}<If when=\{inspectorOpen\(\)\}>[\s\S]{0,80}<Inspector \/>/);
+    assert.match(appSrc, /visible=\{!sidebarCollapsed\(\)\}[\s\S]{0,200}<If when=\{!sidebarCollapsed\(\)\}>[\s\S]{0,80}<Sidebar \/>/);
+    assert.match(appSrc, /activeSessionId\(\);\s*resetFilesForSession\(\);/);
+
+    const inspectorSrc = await readFile(join(REPO_ROOT, "src/components/Inspector.tsx"), "utf8");
+    assert.match(inspectorSrc, /return \(\s*<If when=\{inspectorOpen\(\)\}>/);
+    assert.doesNotMatch(inspectorSrc, /resetFilesForSession/);
+  });
 });
 
 describe("session-pagination: concurrency guard, refresh cursor, metadata merge, and scroll anchor (S2)", () => {
