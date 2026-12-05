@@ -790,6 +790,18 @@ export class HttpStatusError extends Error {
   }
 }
 
+export class RpcError extends Error {
+  readonly code?: string;
+  readonly retryable?: boolean;
+
+  constructor(message: string, code?: string, retryable?: boolean) {
+    super(message);
+    this.name = "RpcError";
+    if (code !== undefined) this.code = code;
+    if (retryable !== undefined) this.retryable = retryable;
+  }
+}
+
 export function isAuthFailureError(error: unknown): boolean {
   if (error instanceof HttpStatusError && error.status === 401) return true;
   if (error instanceof Error && /\b401\b|pairing required|authentication required/i.test(error.message)) {
@@ -861,7 +873,11 @@ export class ForgeApiClient {
       throw new Error("Forge Core returned a mismatched RPC response.");
     }
     if (!envelope.ok) {
-      throw new Error(envelope.error?.message ?? `Forge RPC ${method} failed.`);
+      throw new RpcError(
+        envelope.error?.message ?? `Forge RPC ${method} failed.`,
+        envelope.error?.code,
+        envelope.error?.retryable,
+      );
     }
     return envelope.result;
   }

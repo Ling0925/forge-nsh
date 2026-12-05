@@ -2,7 +2,15 @@ import { createMotion, effect, horizontalSizeClass, Scroll, signal, Text, View }
 import type { ScrollEvent, ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ptyPresets } from "../pty-store";
-import { computePrependScrollTarget } from "../session-pagination";
+import {
+  clearPendingPrependAnchor,
+  computePrependScrollPlan,
+  computePrependScrollTarget,
+  createPrependAnchorRegistry,
+  getPendingPrependAnchor,
+  registerPendingPrependAnchor,
+  shouldClearAnchorAfterLoad,
+} from "../session-pagination";
 import {
   activePlan,
   activeRun,
@@ -20,15 +28,16 @@ import {
   hasTranscriptContent,
   isBotSessionActive,
   isBusy,
+  isLoadingEarlierSession,
   liveSubAgentsForActive,
   loadEarlierSessionPage,
-  loadingEarlierSessionId,
   openBotSession,
   openNewThreadDialog,
   openReview,
   retryLastTurn,
   scrollToBottomTick,
   showLiveWorking,
+  snapshots,
   transcriptItems,
   type TranscriptItem,
 } from "../store";
@@ -420,46 +429,108 @@ export function Transcript() {
   let lastOffsetY = 0;
   let lastContentHeight = 0;
   let lastScrollContentHeight = 0;
-  let pendingScrollAnchor: {
+  let lastViewportHeight = 0;
+  let anchorRegistry = createPrependAnchorRegistry();
+  const trailingScrollReserve = signal(0);
+  let pendingReserveScroll: {
     sessionId: string;
-    prevMessageOffset: number;
-    prevOffsetY: number;
-    prevContentHeight: number;
+    targetY: number;
+    minReserve: number;
   } | undefined;
   const pinnedToBottom = signal(true);
   const scrollToBottom = (animated: boolean) => {
     pinnedToBottom.set(true);
-    scrollRef?.scrollToEnd({ animated });
-  };
-  const applyPrependScrollAnchor = (nextContentHeight: number) => {
-    const anchor = pendingScrollAnchor;
-    if (!anchor) return;
-    const sid = activeSessionId();
-    const offset = activeSnapshot()?.transcript?.messageOffset;
-    if (sid !== anchor.sessionId) {
-      pendingScrollAnchor = undefined;
+    pendingReserveScroll = undefined;
+    if (trailingScrollReserve() !== 0) {
+      trailingScrollReserve.set(0);
+      requestAnimationFrame(() => scrollRef?.scrollToEnd({ animated }));
       return;
     }
+    scrollRef?.scrollToEnd({ animated });
+  };
+  const applyPendingReserveScroll = (measuredReserveHeight: number) => {
+    const pending = pendingReserveScroll;
+    if (!pending) return;
+    if (activeSessionId() !== pending.sessionId) {
+      pendingReserveScroll = undefined;
+      return;
+    }
+    if (measuredReserveHeight + 1 < pending.minReserve) return;
+    pendingReserveScroll = undefined;
+    scrollRef?.scrollTo({ y: pending.targetY, animated: false });
+    lastOffsetY = pending.targetY;
+  };
+  const applyPrependScrollAnchor = (nextContentHeight: number, measuredViewportHeight?: number) => {
+    const sid = activeSessionId();
+    const anchor = getPendingPrependAnchor(anchorRegistry, sid);
+    if (!anchor || !sid) return;
+    const offset = activeSnapshot()?.transcript?.messageOffset;
     if (offset === undefined || offset >= anchor.prevMessageOffset) {
       return;
     }
     if (nextContentHeight <= anchor.prevContentHeight) {
       return;
     }
-    pendingScrollAnchor = undefined;
-    const targetY = computePrependScrollTarget({
+    anchorRegistry = clearPendingPrependAnchor(anchorRegistry, sid, anchor.requestId);
+    const viewportHeight =
+      measuredViewportHeight && measuredViewportHeight > 0
+        ? measuredViewportHeight
+        : lastViewportHeight;
+    const verticalPadding = isRegular() ? 48 : 32;
+    const plan = computePrependScrollPlan({
       prevOffsetY: anchor.prevOffsetY,
       prevContentHeight: anchor.prevContentHeight,
       nextContentHeight,
+      viewportHeight,
+      verticalPadding,
     });
+    const targetY = plan.trailingReserve > 0
+      ? plan.targetY
+      : Math.min(
+          computePrependScrollTarget({
+            prevOffsetY: anchor.prevOffsetY,
+            prevContentHeight: anchor.prevContentHeight,
+            nextContentHeight,
+          }),
+          plan.maxScrollY,
+        );
+    if (plan.trailingReserve > 0) {
+      pendingReserveScroll = {
+        sessionId: sid,
+        targetY,
+        minReserve: plan.trailingReserve,
+      };
+      trailingScrollReserve.set(plan.trailingReserve);
+      scrollRef?.scrollTo({ y: targetY, animated: false });
+      lastOffsetY = targetY;
+      lastContentHeight = nextContentHeight;
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const pending = pendingReserveScroll;
+          if (pending && pending.sessionId === activeSessionId()) {
+            const target = pending.targetY;
+            pendingReserveScroll = undefined;
+            scrollRef?.scrollTo({ y: target, animated: false });
+            lastOffsetY = target;
+          }
+        });
+      });
+      return;
+    }
+    if (trailingScrollReserve() !== 0) {
+      trailingScrollReserve.set(0);
+    }
+    pendingReserveScroll = undefined;
     scrollRef?.scrollTo({ y: targetY, animated: false });
     lastOffsetY = targetY;
     lastContentHeight = nextContentHeight;
   };
   effect(() => {
     scrollToBottomTick();
-    activeSessionId();
-    pendingScrollAnchor = undefined;
+    const sid = activeSessionId();
+    anchorRegistry = clearPendingPrependAnchor(anchorRegistry, sid);
+    pendingReserveScroll = undefined;
+    trailingScrollReserve.set(0);
     pinnedToBottom.set(true);
     lastOffsetY = 0;
     const frame = requestAnimationFrame(() => scrollRef?.scrollToEnd({ animated: false }));
@@ -468,19 +539,26 @@ export function Transcript() {
   effect(() => {
     const sid = activeSessionId();
     const offset = activeSnapshot()?.transcript?.messageOffset;
-    const anchor = pendingScrollAnchor;
-    if (!anchor) return;
-    if (sid !== anchor.sessionId) {
-      pendingScrollAnchor = undefined;
-      return;
-    }
+    const anchor = getPendingPrependAnchor(anchorRegistry, sid);
+    if (!sid || !anchor) return;
     if (offset !== undefined && offset < anchor.prevMessageOffset) {
+      const capturedRequestId = anchor.requestId;
       requestAnimationFrame(() => {
-        if (!pendingScrollAnchor || pendingScrollAnchor.sessionId !== activeSessionId()) return;
+        if (activeSessionId() !== sid) return;
+        if (!getPendingPrependAnchor(anchorRegistry, sid, capturedRequestId)) return;
         void (async () => {
-          const measured = await contentRef?.measure();
-          const nextContentHeight = measured?.bounds.size.height ?? lastContentHeight;
-          applyPrependScrollAnchor(nextContentHeight);
+          const [measuredContent, measuredScroll] = await Promise.all([
+            contentRef?.measure(),
+            lastViewportHeight <= 0 ? scrollRef?.measure() : Promise.resolve(null),
+          ]);
+          if (activeSessionId() !== sid) return;
+          if (!getPendingPrependAnchor(anchorRegistry, sid, capturedRequestId)) return;
+          const nextContentHeight = measuredContent?.bounds.size.height ?? lastContentHeight;
+          const measuredViewport = measuredScroll?.bounds.size.height;
+          if (measuredViewport && measuredViewport > 0) {
+            lastViewportHeight = measuredViewport;
+          }
+          applyPrependScrollAnchor(nextContentHeight, measuredViewport);
         })();
       });
     }
@@ -491,7 +569,7 @@ export function Transcript() {
     activeRun().activity;
     activeRun().currentTool;
     activeRun().currentToolTarget;
-    if (!pinnedToBottom()) return;
+    if (!pinnedToBottom() || pendingReserveScroll !== undefined) return;
     const frame = requestAnimationFrame(() => scrollRef?.scrollToEnd({ animated: false }));
     return () => cancelAnimationFrame(frame);
   });
@@ -507,9 +585,19 @@ export function Transcript() {
         contentClass={isRegular() ? "py-6" : "py-4"}
         contentStyle={{ flexGrow: 1 }}
         scrollEventThrottle={16}
+        onLayout={(event) => {
+          lastViewportHeight = event.bounds.size.height;
+        }}
         onScroll={(event: ScrollEvent) => {
           const y = event.offset.y;
           lastScrollContentHeight = event.contentSize.height;
+          if (event.size.height > 0) {
+            lastViewportHeight = event.size.height;
+          }
+          if (pendingReserveScroll !== undefined) {
+            lastOffsetY = y;
+            return;
+          }
           const distance = event.contentSize.height - (y + event.size.height);
           if (y < lastOffsetY - 4 && distance > 32) {
             pinnedToBottom.set(false);
@@ -546,9 +634,9 @@ export function Transcript() {
                     variant="secondary"
                     size="xs"
                     icon="refresh"
-                    disabled={connectionState() !== "online" || loadingEarlierSessionId() === activeSessionId()}
+                    disabled={connectionState() !== "online" || isLoadingEarlierSession(activeSessionId())}
                     label={
-                      loadingEarlierSessionId() === activeSessionId()
+                      isLoadingEarlierSession(activeSessionId())
                         ? "正在加载更早对话…"
                         : `加载更早对话（前面还有 ${activeSnapshot()?.transcript?.messageOffset ?? 0} 条记录）`
                     }
@@ -556,25 +644,27 @@ export function Transcript() {
                       const sid = activeSessionId();
                       const offset = activeSnapshot()?.transcript?.messageOffset;
                       const prevHeight = lastContentHeight > 0 ? lastContentHeight : lastScrollContentHeight;
+                      let registeredRequestId: number | undefined;
                       if (sid && offset !== undefined && prevHeight > 0) {
-                        pendingScrollAnchor = {
+                        const registered = registerPendingPrependAnchor(anchorRegistry, {
                           sessionId: sid,
                           prevMessageOffset: offset,
                           prevOffsetY: lastOffsetY,
                           prevContentHeight: prevHeight,
-                        };
+                        });
+                        anchorRegistry = registered.registry;
+                        registeredRequestId = registered.anchor.requestId;
                       }
                       pinnedToBottom.set(false);
                       void loadEarlierSessionPage(sid).finally(() => {
-                        const anchor = pendingScrollAnchor;
-                        const currentOffset = activeSnapshot()?.transcript?.messageOffset;
-                        if (
-                          anchor &&
-                          (activeSessionId() !== anchor.sessionId ||
-                            currentOffset === undefined ||
-                            currentOffset >= anchor.prevMessageOffset)
-                        ) {
-                          pendingScrollAnchor = undefined;
+                        if (sid && registeredRequestId !== undefined) {
+                          const sessionOffset = snapshots()[sid]?.transcript?.messageOffset;
+                          anchorRegistry = shouldClearAnchorAfterLoad(
+                            anchorRegistry,
+                            sid,
+                            registeredRequestId,
+                            sessionOffset,
+                          );
                         }
                       });
                     }}
@@ -605,6 +695,12 @@ export function Transcript() {
             </View>
           </If>
         </If>
+        <View
+          style={{ height: hasTranscriptContent() ? trailingScrollReserve() : 0, flexShrink: 0 }}
+          onLayout={(event) => {
+            applyPendingReserveScroll(event.bounds.size.height);
+          }}
+        />
       </Scroll>
       <If when={!pinnedToBottom() && hasTranscriptContent()}>
         <View class="pointer-events-none absolute inset-x-0 bottom-3 items-center">

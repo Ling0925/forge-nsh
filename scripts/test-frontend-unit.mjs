@@ -1637,6 +1637,359 @@ describe("session-pagination: concurrency guard, refresh cursor, metadata merge,
     assert.match(transcriptSrc, /computePrependScrollTarget/);
     assert.match(transcriptSrc, /scrollRef\?\.scrollTo\(\s*\{\s*y:\s*targetY,\s*animated:\s*false\s*\}\s*\)/);
   });
+
+  it("VAL-PAGINATION-002: reconciles tail from newly accepted cursor when prepend supersedes an in-flight refresh", async () => {
+    const mod = await import("../src/session-pagination.ts");
+    let sync = mod.createSessionPageSyncState();
+
+    // 1. Run-completion refresh starts at v1
+    const refreshReq = mod.beginSessionRequest(sync, "s1", "refresh");
+    sync = refreshReq.state;
+
+    // 2. Before refresh resolves, prepend starts at v2 (superseding v1)
+    const earlierReq = mod.beginSessionRequest(sync, "s1", "earlier");
+    sync = earlierReq.state;
+
+    // 3. Stale v1 refresh is rejected in either response order
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s1", refreshReq.snapshotVersion), false);
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s1", earlierReq.snapshotVersion), true);
+
+    const cachedLatest = {
+      id: "s1",
+      title: "Chat",
+      workspace: "/tmp/ws",
+      model: "gpt-5.4",
+      createdAt: "2026-12-04T08:00:00.000Z",
+      updatedAt: "2026-12-04T09:00:00.000Z",
+      status: "running",
+      messages: [{ role: "user", content: "Turn 2" }],
+      events: [],
+      transcript: {
+        messageOffset: 4,
+        eventOffset: 2,
+        messageEnd: 5,
+        eventEnd: 4,
+        totalMessages: 5,
+        firstTurn: 2,
+        hasMore: true,
+      },
+    };
+    const earlierPage = {
+      snapshot: {
+        ...cachedLatest,
+        messages: [{ role: "user", content: "Turn 1" }, { role: "assistant", content: "Reply 1" }],
+      },
+      page: {
+        messageOffset: 2,
+        eventOffset: 0,
+        messageEnd: 4,
+        eventEnd: 2,
+        totalMessages: 6,
+        firstTurn: 1,
+        hasMore: true,
+      },
+    };
+    const merged = mod.mergeEarlierSessionPage(cachedLatest, earlierPage);
+    const reconcile = mod.consumeTailReconcileAfterPrepend(sync, "s1", merged);
+    sync = reconcile.state;
+    assert.equal(reconcile.shouldReconcile, true);
+    // Follow-up refresh request uses newly accepted cursor (from: 2)
+    assert.deepEqual(mod.buildRefreshPageRequest(merged.transcript), { from: 2 });
+
+    // 4. Subsequent prepend after a completed refresh with matching totalMessages does not trigger unnecessary reconcile
+    const cleanRefresh = mod.beginSessionRequest(sync, "s1", "refresh");
+    sync = cleanRefresh.state;
+    sync = mod.completeSessionRequest(sync, "s1", cleanRefresh.snapshotVersion);
+    const cleanEarlier = mod.beginSessionRequest(sync, "s1", "earlier");
+    sync = cleanEarlier.state;
+    const syncedSnapshot = {
+      ...merged,
+      transcript: {
+        ...merged.transcript,
+        messageOffset: 0,
+        messageEnd: 6,
+        totalMessages: 6,
+        hasMore: false,
+      },
+    };
+    const noReconcile = mod.consumeTailReconcileAfterPrepend(sync, "s1", syncedSnapshot);
+    assert.equal(noReconcile.shouldReconcile, false);
+  });
+
+  it("VAL-PAGINATION-003: retries transient from:0 failures with the same cursor and preserves loaded history on persistent failure", async () => {
+    const mod = await import("../src/session-pagination.ts");
+
+    assert.equal(mod.isInvalidPageCursorError(new Error("HTTP 502")), false);
+    assert.equal(mod.isInvalidPageCursorError(new TypeError("Failed to fetch")), false);
+    assert.equal(
+      mod.isInvalidPageCursorError({ code: "busy", message: "Session is locked" }),
+      false,
+    );
+    assert.equal(
+      mod.isInvalidPageCursorError({
+        code: "invalid_input",
+        message: "The session page cursor is not an existing execution-turn boundary.",
+      }),
+      true,
+    );
+
+    // Transient failure at from:0 retries with { from: 0 } and succeeds without falling back to tail
+    const seenRequests = [];
+    let attempt = 0;
+    const retriedResult = await mod.fetchSessionPageWithPolicy(
+      async (req) => {
+        seenRequests.push(req);
+        attempt += 1;
+        if (attempt === 1) throw new Error("HTTP 503");
+        return {
+          snapshot: {
+            id: "s1",
+            title: "Full",
+            workspace: "/tmp/ws",
+            model: "gpt-5.4",
+            createdAt: "2026-12-04T08:00:00.000Z",
+            updatedAt: "2026-12-04T09:00:00.000Z",
+            status: "completed",
+            messages: [{ role: "user", content: "First" }, { role: "assistant", content: "Reply" }],
+            events: [],
+          },
+          page: {
+            messageOffset: 0,
+            eventOffset: 0,
+            messageEnd: 2,
+            eventEnd: 2,
+            totalMessages: 2,
+            firstTurn: 1,
+            hasMore: false,
+          },
+        };
+      },
+      { from: 0 },
+    );
+    assert.deepEqual(seenRequests, [{ from: 0 }, { from: 0 }]);
+    assert.equal(retriedResult.page.messageOffset, 0);
+
+    // Persistent failure at from:0 throws (preserving caller's loaded page) and never requests unqualified tail
+    const persistentRequests = [];
+    await assert.rejects(
+      () =>
+        mod.fetchSessionPageWithPolicy(
+          async (req) => {
+            persistentRequests.push(req);
+            throw new Error("network timeout");
+          },
+          { from: 0 },
+        ),
+      /network timeout/,
+    );
+    assert.deepEqual(persistentRequests, [{ from: 0 }, { from: 0 }]);
+
+    // Proven invalid cursor at positive offset falls back to tail
+    const invalidCursorRequests = [];
+    await mod.fetchSessionPageWithPolicy(
+      async (req) => {
+        invalidCursorRequests.push(req);
+        if (req?.from === 8) {
+          throw Object.assign(
+            new Error("The session page cursor is not an existing execution-turn boundary."),
+            { code: "invalid_input" },
+          );
+        }
+        return {
+          snapshot: {
+            id: "s1",
+            title: "Tail",
+            workspace: "/tmp/ws",
+            model: "gpt-5.4",
+            createdAt: "2026-12-04T08:00:00.000Z",
+            updatedAt: "2026-12-04T09:00:00.000Z",
+            status: "completed",
+            messages: [],
+            events: [],
+          },
+          page: {
+            messageOffset: 0,
+            eventOffset: 0,
+            messageEnd: 0,
+            eventEnd: 0,
+            totalMessages: 0,
+            firstTurn: 1,
+            hasMore: false,
+          },
+        };
+      },
+      { from: 8 },
+    );
+    assert.deepEqual(invalidCursorRequests, [{ from: 8 }, undefined]);
+  });
+
+  it("VAL-PAGINATION-004: invalidates older page responses on metadata mutations and merges newer title/archive state", async () => {
+    const mod = await import("../src/session-pagination.ts");
+    let sync = mod.createSessionPageSyncState();
+
+    // Refresh starts before rename/archive
+    const staleRefresh = mod.beginSessionRequest(sync, "s1", "refresh");
+    sync = staleRefresh.state;
+
+    // Rename & archive commit metadata mutations
+    const renameMut = mod.recordSessionMetadataMutation(sync, "s1", {
+      title: "重命名后标题",
+      updatedAt: "2026-12-04T10:00:00.000Z",
+    });
+    sync = renameMut.state;
+    assert.equal(renameMut.shouldReconcileTail, true);
+
+    const archiveMut = mod.recordSessionMetadataMutation(sync, "s1", {
+      archived: true,
+      updatedAt: "2026-12-04T10:01:00.000Z",
+    });
+    sync = archiveMut.state;
+
+    // Stale page captured before rename/archive is rejected by version gate
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s1", staleRefresh.snapshotVersion), false);
+
+    // Even if merged via metadata guard, newer title/archive wins while incoming messages are preserved
+    const incomingOlderMeta = {
+      id: "s1",
+      title: "旧标题",
+      workspace: "/tmp/ws",
+      model: "gpt-5.4",
+      createdAt: "2026-12-04T08:00:00.000Z",
+      updatedAt: "2026-12-04T09:00:00.000Z",
+      status: "completed",
+      archived: false,
+      messages: [{ role: "user", content: "Loaded message" }],
+      events: [],
+      transcript: {
+        messageOffset: 2,
+        eventOffset: 1,
+        messageEnd: 4,
+        eventEnd: 2,
+        totalMessages: 4,
+        firstTurn: 2,
+        hasMore: true,
+      },
+    };
+    const reconciled = mod.reconcileCommittedPageMetadata(
+      incomingOlderMeta,
+      sync,
+      "s1",
+      staleRefresh.snapshotVersion,
+    );
+    assert.equal(reconciled.title, "重命名后标题");
+    assert.equal(reconciled.archived, true);
+    assert.deepEqual(reconciled.messages, incomingOlderMeta.messages);
+    assert.deepEqual(reconciled.transcript, incomingOlderMeta.transcript);
+  });
+
+  it("VAL-PAGINATION-004: compactSession acquires ticket after durable write, prefers newer post-compact read, and retains valid paged state on read failure", async () => {
+    const mod = await import("../src/session-pagination.ts");
+    let sync = mod.createSessionPageSyncState();
+
+    // Pre-compact refresh starts while compaction is awaiting Core write
+    const preCompactRefresh = mod.beginSessionRequest(sync, "s1", "refresh");
+    sync = preCompactRefresh.state;
+
+    // Durable compaction write completes -> ticket acquired AFTER write invalidates pre-compact refresh
+    const postCompactTicket = mod.beginSessionRequest(sync, "s1", "refresh");
+    sync = postCompactTicket.state;
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s1", preCompactRefresh.snapshotVersion), false);
+    assert.equal(mod.shouldCommitSessionResponse(sync, "s1", postCompactTicket.snapshotVersion), true);
+
+    // Check store.ts calls compactSession RPC before beginSessionRequest and does not fall back to unpaged snapshot
+    const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+    const compactMatch = storeSrc.match(/export async function compactSession[\s\S]*?\n\}/);
+    assert.ok(compactMatch, "compactSession function should exist in src/store.ts");
+    const compactBody = compactMatch[0];
+    const rpcIdx = compactBody.indexOf('client.rpc<SessionSnapshot>("compactSession"');
+    const ticketIdx = compactBody.indexOf("beginSessionRequest(");
+    assert.ok(rpcIdx >= 0 && ticketIdx > rpcIdx, "compactSession must acquire page ticket after compact RPC");
+    assert.equal(/\.catch\(\(\)\s*=>\s*snapshot\)/.test(compactBody), false);
+    assert.match(compactBody, /reconcileCommittedPageMetadata|putSnapshot\(paged\)/);
+  });
+
+  it("VAL-PAGINATION-001: keys pendingScrollAnchor by sessionId + requestId so A/B prepends never clear each other", async () => {
+    const mod = await import("../src/session-pagination.ts");
+    let reg = mod.createPrependAnchorRegistry();
+
+    const anchorA = mod.registerPendingPrependAnchor(reg, {
+      sessionId: "A",
+      prevMessageOffset: 8,
+      prevOffsetY: 0,
+      prevContentHeight: 600,
+    });
+    reg = anchorA.registry;
+
+    const anchorB = mod.registerPendingPrependAnchor(reg, {
+      sessionId: "B",
+      prevMessageOffset: 10,
+      prevOffsetY: 0,
+      prevContentHeight: 500,
+    });
+    reg = anchorB.registry;
+
+    // A completes without changing offset (or fails) -> only A is cleared, B remains intact
+    reg = mod.shouldClearAnchorAfterLoad(reg, "A", anchorA.anchor.requestId, 8);
+    assert.equal(mod.getPendingPrependAnchor(reg, "A"), undefined);
+    assert.deepEqual(mod.getPendingPrependAnchor(reg, "B"), anchorB.anchor);
+
+    // Re-register B with a newer requestId; old requestId cleanup cannot erase newer B anchor
+    const anchorB2 = mod.registerPendingPrependAnchor(reg, {
+      sessionId: "B",
+      prevMessageOffset: 10,
+      prevOffsetY: 12,
+      prevContentHeight: 520,
+    });
+    reg = anchorB2.registry;
+    reg = mod.shouldClearAnchorAfterLoad(reg, "B", anchorB.anchor.requestId, 10);
+    assert.deepEqual(mod.getPendingPrependAnchor(reg, "B"), anchorB2.anchor);
+
+    // B2 succeeds (offset reduced to 6) -> anchor stays until layout measurement consumes it
+    reg = mod.shouldClearAnchorAfterLoad(reg, "B", anchorB2.anchor.requestId, 6);
+    assert.deepEqual(mod.getPendingPrependAnchor(reg, "B"), anchorB2.anchor);
+    reg = mod.clearPendingPrependAnchor(reg, "B", anchorB2.anchor.requestId);
+    assert.equal(mod.getPendingPrependAnchor(reg, "B"), undefined);
+  });
+
+  it("VAL-PAGINATION-001: computePrependScrollPlan preserves trailing scroll extent on short-tail fixtures and clamps cleanly", async () => {
+    const mod = await import("../src/session-pagination.ts");
+
+    // Short tail: 180px content + 48px vertical padding in 700px viewport; prepend adds 1000px
+    const shortTail = mod.computePrependScrollPlan({
+      prevOffsetY: 0,
+      prevContentHeight: 180,
+      nextContentHeight: 1180,
+      viewportHeight: 700,
+      verticalPadding: 48,
+    });
+    assert.equal(shortTail.targetY, 1000);
+    assert.equal(shortTail.trailingReserve, 472);
+    assert.equal(shortTail.maxScrollY, 1000);
+
+    // Even shorter result where post-prepend height is still under viewport
+    const stillShort = mod.computePrependScrollPlan({
+      prevOffsetY: 0,
+      prevContentHeight: 180,
+      nextContentHeight: 480,
+      viewportHeight: 700,
+      verticalPadding: 48,
+    });
+    assert.equal(stillShort.targetY, 300);
+    assert.equal(stillShort.trailingReserve, 472);
+    assert.equal(stillShort.maxScrollY, 300);
+
+    // Tall transcript already has sufficient scrollable extent -> zero trailing reserve
+    const tallTranscript = mod.computePrependScrollPlan({
+      prevOffsetY: 20,
+      prevContentHeight: 900,
+      nextContentHeight: 1500,
+      viewportHeight: 700,
+      verticalPadding: 48,
+    });
+    assert.equal(tallTranscript.targetY, 620);
+    assert.equal(tallTranscript.trailingReserve, 0);
+    assert.equal(tallTranscript.maxScrollY, 848);
+  });
 });
 
 

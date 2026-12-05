@@ -110,9 +110,14 @@ import {
 import {
   beginSessionRequest,
   buildRefreshPageRequest,
+  completeSessionRequest,
+  consumeTailReconcileAfterPrepend,
   createSessionPageSyncState,
+  fetchSessionPageWithPolicy,
   mergeEarlierSessionPage,
   mergeSessionMetadata,
+  reconcileCommittedPageMetadata,
+  recordSessionMetadataMutation,
   shouldCommitSessionResponse,
 } from "./session-pagination";
 import {
@@ -1303,7 +1308,11 @@ function sortSessions(list: readonly SessionSummary[]): readonly SessionSummary[
 }
 
 let sessionPageSyncState = createSessionPageSyncState();
-export const loadingEarlierSessionId = signal<string | undefined>();
+const loadingEarlierSessions = signal<Readonly<Record<string, boolean>>>({});
+
+export function isLoadingEarlierSession(sessionId: string | undefined): boolean {
+  return Boolean(sessionId && loadingEarlierSessions()[sessionId]);
+}
 
 function snapshotTotalMessages(snapshot: SessionSnapshot | undefined): number {
   if (!snapshot) return 0;
@@ -1321,34 +1330,31 @@ async function fetchSessionPage(
   sessionId: string,
   page?: SessionPageRequest,
 ): Promise<SessionSnapshot> {
-  try {
-    const res = await client.rpc<SessionPage>("getSessionPage", {
-      sessionId,
-      ...(page ? { page } : {}),
-    });
-    return attachPage(res);
-  } catch (error) {
-    // If a stored `from` cursor became stale (e.g., after session compaction), retry latest page.
-    if (page?.from !== undefined) {
-      const latest = await client.rpc<SessionPage>("getSessionPage", { sessionId });
-      return attachPage(latest);
-    }
-    throw error;
-  }
+  const res = await fetchSessionPageWithPolicy(
+    (reqPage) =>
+      client.rpc<SessionPage>("getSessionPage", {
+        sessionId,
+        ...(reqPage ? { page: reqPage } : {}),
+      }),
+    page,
+    { isAuthError: isAuthFailureError },
+  );
+  return attachPage(res);
 }
 
 export async function loadEarlierSessionPage(targetId?: string): Promise<void> {
   const sessionId = targetId ?? activeSessionId();
   if (!sessionId || connectionState() !== "online") return;
-  if (loadingEarlierSessionId() === sessionId) return;
+  if (loadingEarlierSessions()[sessionId]) return;
   const current = snapshots()[sessionId];
   const currentPage = current?.transcript;
   if (!current || !currentPage?.hasMore || currentPage.messageOffset <= 0) return;
 
   const before = currentPage.messageOffset;
-  const req = beginSessionRequest(sessionPageSyncState, sessionId);
+  const req = beginSessionRequest(sessionPageSyncState, sessionId, "earlier");
   sessionPageSyncState = req.state;
-  loadingEarlierSessionId.set(sessionId);
+  loadingEarlierSessions.set({ ...loadingEarlierSessions(), [sessionId]: true });
+  let shouldReconcileTail = false;
   try {
     const earlier = await client.rpc<SessionPage>("getSessionPage", {
       sessionId,
@@ -1362,15 +1368,27 @@ export async function loadEarlierSessionPage(targetId?: string): Promise<void> {
     if (!latest || !latestPage || latestPage.messageOffset !== before) {
       return;
     }
-    putSnapshot(mergeEarlierSessionPage(latest, earlier));
+    const merged = mergeEarlierSessionPage(latest, earlier);
+    putSnapshot(merged);
+    const reconcile = consumeTailReconcileAfterPrepend(sessionPageSyncState, sessionId, merged);
+    sessionPageSyncState = reconcile.state;
+    shouldReconcileTail = reconcile.shouldReconcile;
   } catch (error) {
     if (shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
       lastError.set(errorText(error));
+      const reconcile = consumeTailReconcileAfterPrepend(sessionPageSyncState, sessionId);
+      sessionPageSyncState = reconcile.state;
+      shouldReconcileTail = reconcile.shouldReconcile;
     }
   } finally {
-    if (loadingEarlierSessionId() === sessionId) {
-      loadingEarlierSessionId.set(undefined);
+    if (loadingEarlierSessions()[sessionId]) {
+      const next = { ...loadingEarlierSessions() };
+      delete next[sessionId];
+      loadingEarlierSessions.set(next);
     }
+  }
+  if (shouldReconcileTail) {
+    void refreshSession(sessionId);
   }
 }
 
@@ -1385,12 +1403,19 @@ export async function refreshInputQueue(sessionId: string): Promise<void> {
 }
 
 export async function refreshSession(sessionId: string): Promise<void> {
-  const req = beginSessionRequest(sessionPageSyncState, sessionId);
+  const req = beginSessionRequest(sessionPageSyncState, sessionId, "refresh");
   sessionPageSyncState = req.state;
   try {
     const pageReq = buildRefreshPageRequest(snapshots()[sessionId]?.transcript);
-    const snapshot = await fetchSessionPage(sessionId, pageReq);
+    const rawSnapshot = await fetchSessionPage(sessionId, pageReq);
     if (!shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) return;
+    sessionPageSyncState = completeSessionRequest(sessionPageSyncState, sessionId, req.snapshotVersion);
+    const snapshot = reconcileCommittedPageMetadata(
+      rawSnapshot,
+      sessionPageSyncState,
+      sessionId,
+      req.snapshotVersion,
+    );
     const currentRun = runFor(sessionId);
     const runPatch: Partial<RunUiState> = {};
     if (snapshot.plan) runPatch.plan = snapshot.plan;
@@ -1475,6 +1500,7 @@ export async function refreshSession(sessionId: string): Promise<void> {
     void refreshInputQueue(sessionId);
   } catch (error) {
     if (shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
+      sessionPageSyncState = completeSessionRequest(sessionPageSyncState, sessionId, req.snapshotVersion);
       lastError.set(errorText(error));
     }
   }
@@ -2382,9 +2408,17 @@ export async function renameSession(sessionId: string, title: string): Promise<v
   lastError.set(undefined);
   try {
     const snapshot = await client.rpc<SessionSnapshot>("renameSession", { sessionId, title: trimmed });
+    const syncResult = recordSessionMetadataMutation(sessionPageSyncState, sessionId, {
+      title: snapshot.title,
+      updatedAt: snapshot.updatedAt,
+    });
+    sessionPageSyncState = syncResult.state;
     const merged = mergeSessionMetadata(snapshots()[sessionId], snapshot);
     if (merged) putSnapshot(merged);
     updateSummary(sessionId, { title: snapshot.title, updatedAt: snapshot.updatedAt });
+    if (syncResult.shouldReconcileTail) {
+      void refreshSession(sessionId);
+    }
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
@@ -2405,11 +2439,18 @@ async function archiveSessionCore(sessionId: string, archived: boolean): Promise
   }
   if (connectionState() !== "online") return;
   const snapshot = await client.rpc<SessionSnapshot>("archiveSession", { sessionId, archived });
+  const syncResult = recordSessionMetadataMutation(sessionPageSyncState, sessionId, {
+    archived: snapshot.archived,
+    updatedAt: snapshot.updatedAt,
+  });
+  sessionPageSyncState = syncResult.state;
   const merged = mergeSessionMetadata(snapshots()[sessionId], snapshot);
   if (merged) putSnapshot(merged);
   updateSummary(sessionId, { archived: snapshot.archived, updatedAt: snapshot.updatedAt });
   if (archived && !showArchivedSessions()) {
     await reconcileAfterThreadRemoval(sessionId);
+  } else if (syncResult.shouldReconcileTail) {
+    void refreshSession(sessionId);
   }
 }
 
@@ -2469,19 +2510,33 @@ export async function compactSession(sessionId: string): Promise<void> {
   setBusy("sessionOp", true);
   lastError.set(undefined);
   try {
-    const req = beginSessionRequest(sessionPageSyncState, sessionId);
+    await client.rpc<SessionSnapshot>("compactSession", { sessionId });
+    const req = beginSessionRequest(sessionPageSyncState, sessionId, "refresh");
     sessionPageSyncState = req.state;
-    const snapshot = await client.rpc<SessionSnapshot>("compactSession", { sessionId });
-    const paged = await fetchSessionPage(sessionId).catch(() => snapshot);
-    if (shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
-      putSnapshot(paged);
-      updateSummary(sessionId, {
-        title: paged.title,
-        status: paged.status,
-        updatedAt: paged.updatedAt,
-        model: paged.model,
-        archived: paged.archived,
-      });
+    try {
+      const rawPaged = await fetchSessionPage(sessionId);
+      if (shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
+        sessionPageSyncState = completeSessionRequest(sessionPageSyncState, sessionId, req.snapshotVersion);
+        const paged = reconcileCommittedPageMetadata(
+          rawPaged,
+          sessionPageSyncState,
+          sessionId,
+          req.snapshotVersion,
+        );
+        putSnapshot(paged);
+        updateSummary(sessionId, {
+          title: paged.title,
+          status: paged.status,
+          updatedAt: paged.updatedAt,
+          model: paged.model,
+          archived: paged.archived,
+        });
+      }
+    } catch (readError) {
+      if (shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
+        sessionPageSyncState = completeSessionRequest(sessionPageSyncState, sessionId, req.snapshotVersion);
+        lastError.set(errorText(readError));
+      }
     }
   } catch (error) {
     lastError.set(errorText(error));
@@ -3376,10 +3431,17 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   }
 
   if (event.type === "title_changed" && event.title) {
+    const syncResult = recordSessionMetadataMutation(sessionPageSyncState, sessionId, {
+      title: event.title,
+    });
+    sessionPageSyncState = syncResult.state;
     updateRun(sessionId, { lastEventAt: event.timestamp });
     updateSummary(sessionId, { title: event.title });
     const snapshot = snapshots()[sessionId];
     if (snapshot) putSnapshot({ ...snapshot, title: event.title });
+    if (syncResult.shouldReconcileTail) {
+      queueRefresh(pending, sessionId);
+    }
     return;
   }
 

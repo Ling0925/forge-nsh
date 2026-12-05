@@ -43,8 +43,23 @@ export interface SessionPageLike<T extends SessionSnapshotLike = SessionSnapshot
   readonly page: SessionPageInfoLike;
 }
 
+export type SessionRequestKind = "refresh" | "earlier" | "metadata";
+
+export interface SessionMetadataPatch {
+  readonly title?: string;
+  readonly archived?: boolean;
+  readonly updatedAt?: string;
+}
+
+export interface SessionMetadataGuard extends SessionMetadataPatch {
+  readonly version: number;
+}
+
 export interface SessionPageSyncState {
   readonly versions: ReadonlyMap<string, number>;
+  readonly inFlightRefreshVersions?: ReadonlyMap<string, number>;
+  readonly tailReconcilePending?: ReadonlySet<string>;
+  readonly metadataGuards?: ReadonlyMap<string, SessionMetadataGuard>;
 }
 
 export interface BeginSessionRequestResult {
@@ -53,14 +68,54 @@ export interface BeginSessionRequestResult {
   readonly snapshotVersion: number;
 }
 
+export interface RecordMetadataMutationResult {
+  readonly state: SessionPageSyncState;
+  readonly snapshotVersion: number;
+  readonly shouldReconcileTail: boolean;
+}
+
+export interface TailReconcileResult {
+  readonly state: SessionPageSyncState;
+  readonly shouldReconcile: boolean;
+}
+
 export interface PrependScrollAnchorInput {
   readonly prevOffsetY: number;
   readonly prevContentHeight: number;
   readonly nextContentHeight: number;
 }
 
+export interface PrependScrollPlanInput extends PrependScrollAnchorInput {
+  readonly viewportHeight: number;
+  readonly verticalPadding?: number;
+}
+
+export interface PrependScrollPlan {
+  readonly targetY: number;
+  readonly trailingReserve: number;
+  readonly maxScrollY: number;
+}
+
+export interface PendingPrependAnchor {
+  readonly requestId: number;
+  readonly sessionId: string;
+  readonly prevMessageOffset: number;
+  readonly prevOffsetY: number;
+  readonly prevContentHeight: number;
+}
+
+export interface PrependAnchorRegistry {
+  readonly nextRequestId: number;
+  readonly anchors: ReadonlyMap<string, PendingPrependAnchor>;
+}
+
 export function createSessionPageSyncState(): SessionPageSyncState {
-  return { versions: new Map() };
+  return {
+    versions: new Map(),
+    inFlightRefreshVersions: new Map(),
+    tailReconcilePending: new Set(),
+    metadataGuards: new Map(),
+  };
 }
 
 export function getSessionSnapshotVersion(
@@ -73,14 +128,127 @@ export function getSessionSnapshotVersion(
 export function beginSessionRequest(
   state: SessionPageSyncState,
   sessionId: string,
+  kind: SessionRequestKind = "refresh",
 ): BeginSessionRequestResult {
   const nextVersion = getSessionSnapshotVersion(state, sessionId) + 1;
   const nextVersions = new Map(state.versions);
   nextVersions.set(sessionId, nextVersion);
+  const nextInFlight = new Map(state.inFlightRefreshVersions);
+  const nextReconcile = new Set(state.tailReconcilePending);
+  if (kind === "refresh") {
+    nextInFlight.set(sessionId, nextVersion);
+    nextReconcile.delete(sessionId);
+  } else if (nextInFlight.has(sessionId)) {
+    nextReconcile.add(sessionId);
+    nextInFlight.delete(sessionId);
+  }
   return {
-    state: { versions: nextVersions },
+    state: {
+      versions: nextVersions,
+      inFlightRefreshVersions: nextInFlight,
+      tailReconcilePending: nextReconcile,
+      metadataGuards: state.metadataGuards ?? new Map(),
+    },
     sessionId,
     snapshotVersion: nextVersion,
+  };
+}
+
+export function completeSessionRequest(
+  state: SessionPageSyncState,
+  sessionId: string,
+  snapshotVersion: number,
+): SessionPageSyncState {
+  if (state.inFlightRefreshVersions?.get(sessionId) !== snapshotVersion) {
+    return state;
+  }
+  const nextInFlight = new Map(state.inFlightRefreshVersions);
+  nextInFlight.delete(sessionId);
+  return {
+    versions: state.versions,
+    inFlightRefreshVersions: nextInFlight,
+    tailReconcilePending: state.tailReconcilePending ?? new Set(),
+    metadataGuards: state.metadataGuards ?? new Map(),
+  };
+}
+
+export function consumeTailReconcileAfterPrepend(
+  state: SessionPageSyncState,
+  sessionId: string,
+  mergedSnapshot?: Pick<SessionSnapshotLike, "transcript">,
+): TailReconcileResult {
+  const wasPending = state.tailReconcilePending?.has(sessionId) ?? false;
+  const transcript = mergedSnapshot?.transcript;
+  const tailBehind = Boolean(
+    transcript && transcript.totalMessages > transcript.messageEnd,
+  );
+  const shouldReconcile = wasPending || tailBehind;
+  if (!wasPending) {
+    return { state, shouldReconcile };
+  }
+  const nextReconcile = new Set(state.tailReconcilePending);
+  nextReconcile.delete(sessionId);
+  return {
+    state: {
+      versions: state.versions,
+      inFlightRefreshVersions: state.inFlightRefreshVersions ?? new Map(),
+      tailReconcilePending: nextReconcile,
+      metadataGuards: state.metadataGuards ?? new Map(),
+    },
+    shouldReconcile,
+  };
+}
+
+export function recordSessionMetadataMutation(
+  state: SessionPageSyncState,
+  sessionId: string,
+  patch: SessionMetadataPatch,
+): RecordMetadataMutationResult {
+  const req = beginSessionRequest(state, sessionId, "metadata");
+  const prevGuard = req.state.metadataGuards?.get(sessionId);
+  const nextGuards = new Map(req.state.metadataGuards);
+  const nextGuard: SessionMetadataGuard = {
+    ...(prevGuard?.title !== undefined ? { title: prevGuard.title } : {}),
+    ...(prevGuard?.archived !== undefined ? { archived: prevGuard.archived } : {}),
+    ...(prevGuard?.updatedAt !== undefined ? { updatedAt: prevGuard.updatedAt } : {}),
+    ...(patch.title !== undefined ? { title: patch.title } : {}),
+    ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+    ...(patch.updatedAt !== undefined ? { updatedAt: patch.updatedAt } : {}),
+    version: req.snapshotVersion,
+  };
+  nextGuards.set(sessionId, nextGuard);
+  const wasReconcilePending = req.state.tailReconcilePending?.has(sessionId) ?? false;
+  const nextReconcile = new Set(req.state.tailReconcilePending);
+  nextReconcile.delete(sessionId);
+  return {
+    state: {
+      versions: req.state.versions,
+      inFlightRefreshVersions: req.state.inFlightRefreshVersions ?? new Map(),
+      tailReconcilePending: nextReconcile,
+      metadataGuards: nextGuards,
+    },
+    snapshotVersion: req.snapshotVersion,
+    shouldReconcileTail: wasReconcilePending,
+  };
+}
+
+export function reconcileCommittedPageMetadata<T extends SessionSnapshotLike>(
+  incoming: T,
+  state: SessionPageSyncState,
+  sessionId: string,
+  requestVersion: number,
+): T {
+  const guard = state.metadataGuards?.get(sessionId);
+  if (!guard || requestVersion >= guard.version) {
+    return incoming;
+  }
+  return {
+    ...incoming,
+    ...(guard.title !== undefined ? { title: guard.title } : {}),
+    ...(guard.archived !== undefined ? { archived: guard.archived } : {}),
+    ...(guard.updatedAt !== undefined && guard.updatedAt > incoming.updatedAt
+      ? { updatedAt: guard.updatedAt }
+      : {}),
   };
 }
 
@@ -93,6 +261,40 @@ export function shouldCommitSessionResponse(
     return false;
   }
   return getSessionSnapshotVersion(state, sessionId) === snapshotVersion;
+}
+
+export function isInvalidPageCursorError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = "code" in error ? (error as { code?: unknown }).code : undefined;
+  const message =
+    "message" in error && typeof (error as { message?: unknown }).message === "string"
+      ? (error as { message: string }).message
+      : "";
+  if (code !== undefined && code !== "invalid_input") return false;
+  return /session page cursor|execution-turn boundary|session page "(?:from|before)"/i.test(
+    message,
+  );
+}
+
+export async function fetchSessionPageWithPolicy<T extends SessionSnapshotLike>(
+  rpc: (page?: SessionPageRequestLike) => Promise<SessionPageLike<T>>,
+  page?: SessionPageRequestLike,
+  options?: { readonly isAuthError?: (error: unknown) => boolean },
+): Promise<SessionPageLike<T>> {
+  try {
+    return await rpc(page);
+  } catch (error) {
+    if (options?.isAuthError?.(error)) throw error;
+    if (page?.from !== undefined) {
+      if (page.from > 0 && isInvalidPageCursorError(error)) {
+        return await rpc(undefined);
+      }
+      if (!isInvalidPageCursorError(error)) {
+        return await rpc(page);
+      }
+    }
+    throw error;
+  }
 }
 
 export function buildRefreshPageRequest(
@@ -163,4 +365,105 @@ export function computePrependScrollTarget(input: PrependScrollAnchorInput): num
   const nextHeight = Number.isFinite(input.nextContentHeight) ? Math.max(0, input.nextContentHeight) : 0;
   const delta = Math.max(0, nextHeight - prevHeight);
   return Math.max(0, prevOffsetY + delta);
+}
+
+export function computePrependScrollPlan(input: PrependScrollPlanInput): PrependScrollPlan {
+  const prevOffsetY = Number.isFinite(input.prevOffsetY) ? Math.max(0, input.prevOffsetY) : 0;
+  const prevHeight = Number.isFinite(input.prevContentHeight) ? Math.max(0, input.prevContentHeight) : 0;
+  const nextHeight = Number.isFinite(input.nextContentHeight) ? Math.max(0, input.nextContentHeight) : 0;
+  const viewportHeight = Number.isFinite(input.viewportHeight) ? Math.max(0, input.viewportHeight) : 0;
+  const verticalPadding =
+    input.verticalPadding !== undefined && Number.isFinite(input.verticalPadding)
+      ? Math.max(0, input.verticalPadding)
+      : 0;
+
+  const desiredTargetY = computePrependScrollTarget({
+    prevOffsetY,
+    prevContentHeight: prevHeight,
+    nextContentHeight: nextHeight,
+  });
+  if (viewportHeight <= 0) {
+    return {
+      targetY: desiredTargetY,
+      trailingReserve: 0,
+      maxScrollY: desiredTargetY,
+    };
+  }
+  const naturalScrollHeight = nextHeight + verticalPadding;
+  const neededScrollHeight = desiredTargetY + viewportHeight;
+  const trailingReserve = Math.max(0, neededScrollHeight - naturalScrollHeight);
+  const totalScrollHeight = Math.max(viewportHeight, naturalScrollHeight + trailingReserve);
+  const maxScrollY = Math.max(0, totalScrollHeight - viewportHeight);
+  return {
+    targetY: Math.min(desiredTargetY, maxScrollY),
+    trailingReserve,
+    maxScrollY,
+  };
+}
+
+export function createPrependAnchorRegistry(): PrependAnchorRegistry {
+  return { nextRequestId: 0, anchors: new Map() };
+}
+
+export function registerPendingPrependAnchor(
+  registry: PrependAnchorRegistry,
+  input: Omit<PendingPrependAnchor, "requestId">,
+): { readonly registry: PrependAnchorRegistry; readonly anchor: PendingPrependAnchor } {
+  const requestId = registry.nextRequestId + 1;
+  const anchor: PendingPrependAnchor = {
+    requestId,
+    sessionId: input.sessionId,
+    prevMessageOffset: input.prevMessageOffset,
+    prevOffsetY: input.prevOffsetY,
+    prevContentHeight: input.prevContentHeight,
+  };
+  const nextAnchors = new Map(registry.anchors);
+  nextAnchors.set(input.sessionId, anchor);
+  return {
+    registry: { nextRequestId: requestId, anchors: nextAnchors },
+    anchor,
+  };
+}
+
+export function getPendingPrependAnchor(
+  registry: PrependAnchorRegistry,
+  sessionId: string | undefined,
+  requestId?: number,
+): PendingPrependAnchor | undefined {
+  if (!sessionId) return undefined;
+  const anchor = registry.anchors.get(sessionId);
+  if (!anchor) return undefined;
+  if (requestId !== undefined && anchor.requestId !== requestId) return undefined;
+  return anchor;
+}
+
+export function clearPendingPrependAnchor(
+  registry: PrependAnchorRegistry,
+  sessionId: string | undefined,
+  requestId?: number,
+): PrependAnchorRegistry {
+  if (!sessionId) return registry;
+  const existing = registry.anchors.get(sessionId);
+  if (!existing) return registry;
+  if (requestId !== undefined && existing.requestId !== requestId) return registry;
+  const nextAnchors = new Map(registry.anchors);
+  nextAnchors.delete(sessionId);
+  return {
+    nextRequestId: registry.nextRequestId,
+    anchors: nextAnchors,
+  };
+}
+
+export function shouldClearAnchorAfterLoad(
+  registry: PrependAnchorRegistry,
+  sessionId: string,
+  requestId: number,
+  currentMessageOffset: number | undefined,
+): PrependAnchorRegistry {
+  const anchor = getPendingPrependAnchor(registry, sessionId, requestId);
+  if (!anchor) return registry;
+  if (currentMessageOffset === undefined || currentMessageOffset >= anchor.prevMessageOffset) {
+    return clearPendingPrependAnchor(registry, sessionId, requestId);
+  }
+  return registry;
 }
