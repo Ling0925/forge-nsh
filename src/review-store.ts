@@ -1,4 +1,4 @@
-import { batch, signal } from "nsh";
+import { batch, signal, untracked } from "nsh";
 import {
   createFileIndexCache,
   DEFAULT_FILE_INDEX_LIMIT,
@@ -105,6 +105,7 @@ export const checkpointBusy = signal(false);
 
 export const fileEntriesByDir = signal<Record<string, readonly WorkspaceFileEntryDto[]>>({});
 export const fileRootPath = signal<string>("");
+export const fileWorkspaceRoot = signal<string>("");
 export const fileExpandedDirs = signal<readonly string[]>([]);
 export const selectedFilePath = signal<string | undefined>();
 export const filePreview = signal<WorkspaceFilePreviewDto | undefined>();
@@ -171,12 +172,38 @@ export function invalidateWorkspaceFileIndex(rootPath?: string): void {
   fileIndexCache = invalidateFileIndex(fileIndexCache, rootPath);
 }
 
+interface InFlightGitRefresh {
+  readonly key: string;
+  wantHeavy: boolean;
+  promise: Promise<void>;
+}
+
 let gitRefreshSeq = 0;
 let gitRefreshAbort: AbortController | undefined;
+let inFlightGitRefresh: InFlightGitRefresh | undefined;
 let summaryBatchSeq = 0;
-let filesListSeq = 0;
+const filesListSeqByDir = new Map<string, number>();
+let filesListEpoch = 0;
+let filesLoadingCount = 0;
 let filePreviewSeq = 0;
 let checkpointDiffSeq = 0;
+
+function normalizeRootPath(path: string | undefined): string {
+  const trimmed = path?.trim() ?? "";
+  if (!trimmed || trimmed === ".") return "";
+  if (trimmed === "/") return "/";
+  return trimmed.replace(/\/+$/, "");
+}
+
+function beginFilesLoading(): void {
+  filesLoadingCount += 1;
+  if (filesLoadingCount === 1) filesLoading.set(true);
+}
+
+function endFilesLoading(): void {
+  filesLoadingCount = Math.max(0, filesLoadingCount - 1);
+  if (filesLoadingCount === 0) filesLoading.set(false);
+}
 
 const prStatusCache = new Map<string, { value: PullRequestStatus; fetchedAt: number }>();
 const scriptsCache = new Map<string, { value: readonly ProjectScript[]; fetchedAt: number }>();
@@ -230,161 +257,209 @@ function handleGitActionError(
 export async function refreshGitForActive(options?: {
   forceNetwork?: boolean;
   includeDeferred?: boolean;
+  fresh?: boolean;
 }): Promise<void> {
-  const path = activeCheckoutPath();
-  const sessionId = activeSessionId() ?? "";
+  const ctx = untracked(() => {
+    const path = activeCheckoutPath();
+    const sessionId = activeSessionId() ?? "";
+    const online = connectionState() === "online";
+    const pty = Boolean(sessionId && isPtyThread(sessionId));
+    const mode: "working" | "branch" = changesSourceMode() === "branch" ? "branch" : "working";
+    const baseRef = activeThreadMeta()?.baseRevision || activeSnapshot()?.agentWorktree?.baseRevision;
+    const wantHeavy = Boolean(inspectorOpen() || options?.includeDeferred || options?.forceNetwork);
+    const hasStatus = Boolean(gitStatusData());
+    return { path, sessionId, online, pty, mode, baseRef, wantHeavy, hasStatus };
+  });
+
+  const { path, sessionId, online, pty, mode, baseRef } = ctx;
+  const bypassCoalesce = Boolean(options?.forceNetwork || options?.fresh);
+
+  if (!path || (sessionId && !pty && !online)) {
+    gitRefreshSeq += 1;
+    if (gitRefreshAbort) {
+      gitRefreshAbort.abort();
+      gitRefreshAbort = undefined;
+    }
+    inFlightGitRefresh = undefined;
+    untracked(() => {
+      batch(() => {
+        gitStatusData.set(undefined);
+        gitRepoData.set(undefined);
+        gitDiffData.set(undefined);
+        gitDiffError.set(undefined);
+        gitLoading.set(false);
+      });
+    });
+    return;
+  }
+
+  const reqKey = `${sessionId}\0${path}\0${mode}\0${baseRef ?? ""}`;
+  if (!bypassCoalesce && inFlightGitRefresh && inFlightGitRefresh.key === reqKey) {
+    if (ctx.wantHeavy) inFlightGitRefresh.wantHeavy = true;
+    return inFlightGitRefresh.promise;
+  }
+
   const seq = ++gitRefreshSeq;
   if (gitRefreshAbort) {
     gitRefreshAbort.abort();
     gitRefreshAbort = undefined;
   }
-  if (!path || (sessionId && !isPtyThread(sessionId) && connectionState() !== "online")) {
-    batch(() => {
-      gitStatusData.set(undefined);
-      gitRepoData.set(undefined);
-      gitDiffData.set(undefined);
-      gitDiffError.set(undefined);
-      gitLoading.set(false);
-    });
-    return;
-  }
 
-  const mode = changesSourceMode() === "branch" ? "branch" : "working";
-  const baseRef = activeThreadMeta()?.baseRevision || activeSnapshot()?.agentWorktree?.baseRevision;
   const controller = new AbortController();
   gitRefreshAbort = controller;
   const reqOpts = { signal: controller.signal };
 
   const isFresh = () =>
-    isGitRefreshFresh({
-      seq,
-      currentSeq: gitRefreshSeq,
-      sessionId,
-      currentSessionId: activeSessionId() ?? "",
-      checkoutPath: path,
-      currentCheckoutPath: activeCheckoutPath(),
-    });
+    untracked(() =>
+      isGitRefreshFresh({
+        seq,
+        currentSeq: gitRefreshSeq,
+        sessionId,
+        currentSessionId: activeSessionId() ?? "",
+        checkoutPath: path,
+        currentCheckoutPath: activeCheckoutPath(),
+      }),
+    );
 
   // Hydrate immediately from workspace SWR cache if current signals are empty.
   const cached = readGitSwr(path);
-  if (cached && !gitStatusData()) {
-    batch(() => {
-      if (cached.gitStatus) gitStatusData.set(cached.gitStatus);
-      if (cached.gitRepo) gitRepoData.set(cached.gitRepo);
-      if (cached.gitDiffMode === mode && cached.gitDiff) gitDiffData.set(cached.gitDiff);
-      if (cached.gitCommits.length > 0) gitCommitsData.set(cached.gitCommits);
-      if (cached.prStatus) prStatusData.set(cached.prStatus);
-      if (cached.stashEntries.length > 0) stashEntries.set(cached.stashEntries);
-      if (cached.projectScripts.length > 0) projectScriptsData.set(cached.projectScripts);
+  if (cached && !ctx.hasStatus) {
+    untracked(() => {
+      batch(() => {
+        if (cached.gitStatus) gitStatusData.set(cached.gitStatus);
+        if (cached.gitRepo) gitRepoData.set(cached.gitRepo);
+        if (cached.gitDiffMode === mode && cached.gitDiff) gitDiffData.set(cached.gitDiff);
+        if (cached.gitCommits.length > 0) gitCommitsData.set(cached.gitCommits);
+        if (cached.prStatus) prStatusData.set(cached.prStatus);
+        if (cached.stashEntries.length > 0) stashEntries.set(cached.stashEntries);
+        if (cached.projectScripts.length > 0) projectScriptsData.set(cached.projectScripts);
+      });
     });
   }
 
   gitLoading.set(true);
 
-  // Tier 1 (fast): status + diff settle and render immediately without waiting for slow PR/log calls.
-  try {
-    const [statusRes, diffRes] = await Promise.allSettled([
-      gitStatus(path, reqOpts),
-      gitDiff({ path, mode, ...(mode === "branch" && baseRef ? { baseRef } : {}) }, reqOpts),
-    ]);
+  const inFlightEntry: InFlightGitRefresh = {
+    key: reqKey,
+    wantHeavy: ctx.wantHeavy,
+    promise: undefined as unknown as Promise<void>,
+  };
+
+  const run = (async () => {
+    // Tier 1 (fast): status + diff settle and render immediately without waiting for slow PR/log calls.
+    try {
+      const [statusRes, diffRes] = await Promise.allSettled([
+        gitStatus(path, reqOpts),
+        gitDiff({ path, mode, ...(mode === "branch" && baseRef ? { baseRef } : {}) }, reqOpts),
+      ]);
+      if (!isFresh()) return;
+
+      const fastResolved = untracked(() =>
+        resolveGitRefreshSettlement({
+          status: statusRes,
+          repo: { status: "rejected" },
+          diff: diffRes,
+          log: { status: "rejected" },
+          pr: { status: "rejected" },
+          stash: { status: "rejected" },
+          scripts: { status: "rejected" },
+          currentStatus: gitStatusData(),
+          currentSelectedPaths: selectedStagePaths(),
+          mode,
+        }),
+      );
+      writeGitSwr(path, {
+        ...(fastResolved.gitStatus !== undefined ? { gitStatus: fastResolved.gitStatus } : {}),
+        gitDiff: fastResolved.gitDiff,
+        gitDiffMode: mode,
+        gitDiffError: fastResolved.gitDiffError,
+      });
+      untracked(() => {
+        batch(() => {
+          if (fastResolved.gitStatus !== undefined) gitStatusData.set(fastResolved.gitStatus);
+          gitDiffData.set(fastResolved.gitDiff);
+          gitDiffError.set(fastResolved.gitDiffError);
+          selectedStagePaths.set(fastResolved.selectedStagePaths);
+        });
+      });
+    } catch (error) {
+      if (isAbortError(error)) return;
+    } finally {
+      if (inFlightGitRefresh === inFlightEntry) inFlightGitRefresh = undefined;
+      if (seq === gitRefreshSeq) gitLoading.set(false);
+    }
+
     if (!isFresh()) return;
 
-    const fastResolved = resolveGitRefreshSettlement({
-      status: statusRes,
-      repo: { status: "rejected" },
-      diff: diffRes,
-      log: { status: "rejected" },
-      pr: { status: "rejected" },
-      stash: { status: "rejected" },
-      scripts: { status: "rejected" },
-      currentStatus: gitStatusData(),
-      currentSelectedPaths: selectedStagePaths(),
-      mode,
-    });
-    writeGitSwr(path, {
-      ...(fastResolved.gitStatus !== undefined ? { gitStatus: fastResolved.gitStatus } : {}),
-      gitDiff: fastResolved.gitDiff,
-      gitDiffMode: mode,
-      gitDiffError: fastResolved.gitDiffError,
-    });
-    batch(() => {
-      if (fastResolved.gitStatus !== undefined) gitStatusData.set(fastResolved.gitStatus);
-      gitDiffData.set(fastResolved.gitDiff);
-      gitDiffError.set(fastResolved.gitDiffError);
-      selectedStagePaths.set(fastResolved.selectedStagePaths);
-    });
-  } catch (error) {
-    if (isAbortError(error)) return;
-  } finally {
-    if (seq === gitRefreshSeq) gitLoading.set(false);
-  }
+    // Tier 2 (deferred): settle independently so slow gh pr / log never blocks branch or diff UI.
+    const wantHeavy = Boolean(inFlightEntry.wantHeavy || untracked(() => inspectorOpen()));
+    const wantRepo = wantHeavy || !readGitSwr(path)?.gitRepo;
 
-  if (!isFresh()) return;
+    if (wantRepo) {
+      void gitRepoInfo(path, reqOpts)
+        .then((repo) => {
+          if (!isFresh()) return;
+          writeGitSwr(path, { gitRepo: repo });
+          gitRepoData.set(repo);
+        })
+        .catch(() => {});
+    }
 
-  // Tier 2 (deferred): settle independently so slow gh pr / log never blocks branch or diff UI.
-  const wantHeavy = Boolean(inspectorOpen() || options?.includeDeferred || options?.forceNetwork);
-  const wantRepo = wantHeavy || !readGitSwr(path)?.gitRepo;
+    if (!wantHeavy) return;
 
-  if (wantRepo) {
-    void gitRepoInfo(path, reqOpts)
-      .then((repo) => {
+    const now = Date.now();
+    const cachedPr = !options?.forceNetwork ? prStatusCache.get(path) : undefined;
+    const cachedScripts = !options?.forceNetwork ? scriptsCache.get(path) : undefined;
+
+    void gitLog(path, 15, reqOpts)
+      .then((logRes) => {
         if (!isFresh()) return;
-        writeGitSwr(path, { gitRepo: repo });
-        gitRepoData.set(repo);
+        writeGitSwr(path, { gitCommits: logRes.commits });
+        gitCommitsData.set(logRes.commits);
       })
       .catch(() => {});
-  }
 
-  if (!wantHeavy) return;
+    void gitStash({ path, action: "list" }, reqOpts)
+      .then((stashRes) => {
+        if (!isFresh()) return;
+        const entries = stashRes.entries ?? [];
+        writeGitSwr(path, { stashEntries: entries });
+        stashEntries.set(entries);
+      })
+      .catch(() => {});
 
-  const now = Date.now();
-  const cachedPr = !options?.forceNetwork ? prStatusCache.get(path) : undefined;
-  const cachedScripts = !options?.forceNetwork ? scriptsCache.get(path) : undefined;
-
-  void gitLog(path, 15, reqOpts)
-    .then((logRes) => {
+    const prPromise = cachedPr && now - cachedPr.fetchedAt < PR_CACHE_TTL_MS
+      ? Promise.resolve(cachedPr.value)
+      : gitPrStatus(path, reqOpts)
+          .then((res) => {
+            prStatusCache.set(path, { value: res, fetchedAt: Date.now() });
+            return res;
+          })
+          .catch(() => ({ hasPr: false }) as PullRequestStatus);
+    void prPromise.then((pr) => {
       if (!isFresh()) return;
-      writeGitSwr(path, { gitCommits: logRes.commits });
-      gitCommitsData.set(logRes.commits);
-    })
-    .catch(() => {});
+      writeGitSwr(path, { prStatus: pr });
+      prStatusData.set(pr);
+    });
 
-  void gitStash({ path, action: "list" }, reqOpts)
-    .then((stashRes) => {
+    const scriptsPromise = cachedScripts && now - cachedScripts.fetchedAt < SCRIPTS_CACHE_TTL_MS
+      ? Promise.resolve(cachedScripts.value)
+      : gitDiscoverScripts(path, reqOpts)
+          .then((res) => {
+            scriptsCache.set(path, { value: res.scripts, fetchedAt: Date.now() });
+            return res.scripts;
+          })
+          .catch(() => [] as readonly ProjectScript[]);
+    void scriptsPromise.then((scripts) => {
       if (!isFresh()) return;
-      const entries = stashRes.entries ?? [];
-      writeGitSwr(path, { stashEntries: entries });
-      stashEntries.set(entries);
-    })
-    .catch(() => {});
+      writeGitSwr(path, { projectScripts: scripts });
+      projectScriptsData.set(scripts);
+    });
+  })();
 
-  const prPromise = cachedPr && now - cachedPr.fetchedAt < PR_CACHE_TTL_MS
-    ? Promise.resolve(cachedPr.value)
-    : gitPrStatus(path, reqOpts)
-        .then((res) => {
-          prStatusCache.set(path, { value: res, fetchedAt: Date.now() });
-          return res;
-        })
-        .catch(() => ({ hasPr: false }) as PullRequestStatus);
-  void prPromise.then((pr) => {
-    if (!isFresh()) return;
-    writeGitSwr(path, { prStatus: pr });
-    prStatusData.set(pr);
-  });
-
-  const scriptsPromise = cachedScripts && now - cachedScripts.fetchedAt < SCRIPTS_CACHE_TTL_MS
-    ? Promise.resolve(cachedScripts.value)
-    : gitDiscoverScripts(path, reqOpts)
-        .then((res) => {
-          scriptsCache.set(path, { value: res.scripts, fetchedAt: Date.now() });
-          return res.scripts;
-        })
-        .catch(() => [] as readonly ProjectScript[]);
-  void scriptsPromise.then((scripts) => {
-    if (!isFresh()) return;
-    writeGitSwr(path, { projectScripts: scripts });
-    projectScriptsData.set(scripts);
-  });
+  inFlightEntry.promise = run;
+  inFlightGitRefresh = inFlightEntry;
+  return run;
 }
 
 export async function checkoutGitBranch(branch: string, force = false): Promise<boolean> {
@@ -405,7 +480,7 @@ export async function checkoutGitBranch(branch: string, force = false): Promise<
     const msg = `已切换到分支 ${statusInfo.branch ?? branch}`;
     gitActionMessage.set(msg);
     showToast(msg, { tone: "primary" });
-    await refreshGitForActive({ includeDeferred: true });
+    await refreshGitForActive({ includeDeferred: true, fresh: true });
     return true;
   } catch (error) {
     const message = handleGitActionError(error, force ? undefined : () => void checkoutGitBranch(branch, true));
@@ -455,7 +530,7 @@ export async function removeRepoWorktree(worktreePath: string): Promise<boolean>
   try {
     await gitRemoveWorktree({ worktreePath, repoRoot });
     gitActionMessage.set(`已移除工作树 ${worktreePath.split("/").pop() ?? worktreePath}`);
-    await refreshGitForActive({ includeDeferred: true });
+    await refreshGitForActive({ includeDeferred: true, fresh: true });
     return true;
   } catch (error) {
     gitActionError.set(errorText(error));
@@ -483,7 +558,7 @@ export async function createActiveGitBranch(branch: string, force = false): Prom
     const msg = `已创建并切换到分支 ${statusInfo.branch ?? branch.trim()}`;
     gitActionMessage.set(msg);
     showToast(msg, { tone: "primary" });
-    await refreshGitForActive({ includeDeferred: true });
+    await refreshGitForActive({ includeDeferred: true, fresh: true });
     return true;
   } catch (error) {
     handleGitActionError(error, force ? undefined : () => void createActiveGitBranch(branch, true));
@@ -505,7 +580,7 @@ export async function pullActiveGit(force = false): Promise<boolean> {
     const msg = res.output.split("\n")[0] || "已拉取最新代码";
     gitActionMessage.set(msg);
     showToast(msg, { tone: "primary" });
-    await refreshGitForActive({ includeDeferred: true });
+    await refreshGitForActive({ includeDeferred: true, fresh: true });
     return true;
   } catch (error) {
     handleGitActionError(error, force ? undefined : () => void pullActiveGit(true));
@@ -527,7 +602,7 @@ export async function stashActiveGit(action: "push" | "pop", message?: string, f
     const msg = res.output?.split("\n")[0] || (action === "push" ? "已暂存工作区变更" : "已恢复最近暂存");
     gitActionMessage.set(msg);
     showToast(msg, { tone: "primary" });
-    await refreshGitForActive({ includeDeferred: true });
+    await refreshGitForActive({ includeDeferred: true, fresh: true });
     return true;
   } catch (error) {
     handleGitActionError(error, force ? undefined : () => void stashActiveGit(action, message, true));
@@ -567,19 +642,22 @@ function normalizeWorkspaceFilePath(path: string, rootPath: string | undefined):
 }
 
 export async function saveEditedWorkspaceFile(filePath: string, content: string): Promise<boolean> {
-  const rootPath = fileRootPath() || activeCheckoutPath();
+  const rootPath = untracked(() => {
+    const root = fileRootPath();
+    return (root && root !== "." ? root : "") || fileWorkspaceRoot() || activeCheckoutPath();
+  });
   const normalizedPath = normalizeWorkspaceFilePath(filePath, rootPath);
   if (!rootPath || !normalizedPath) return false;
-  filesLoading.set(true);
+  beginFilesLoading();
   try {
     const res = await gatewayWriteFile({ rootPath, filePath: normalizedPath, content });
     invalidateWorkspaceFileIndex(rootPath);
-    const current = filePreview();
+    const current = untracked(() => filePreview());
     if (current && (current.path === filePath || normalizeWorkspaceFilePath(current.path, rootPath) === normalizedPath)) {
       filePreview.set({ ...current, path: normalizedPath, content, sizeBytes: res.sizeBytes });
     }
     showToast(`已保存 ${normalizedPath.split("/").pop() ?? normalizedPath}`, { tone: "primary" });
-    void refreshGitForActive();
+    void refreshGitForActive({ fresh: true });
     return true;
   } catch (error) {
     const msg = errorText(error);
@@ -587,7 +665,7 @@ export async function saveEditedWorkspaceFile(filePath: string, content: string)
     showToast(msg, { tone: "danger" });
     return false;
   } finally {
-    filesLoading.set(false);
+    endFilesLoading();
   }
 }
 
@@ -618,7 +696,7 @@ export async function commitActiveGit(message: string): Promise<boolean> {
     invalidateWorkspaceFileIndex(path);
     gitActionMessage.set(`已提交 ${result.commitHash}`);
     showToast(`已提交 ${result.commitHash}`, { tone: "primary" });
-    await refreshGitForActive({ includeDeferred: true });
+    await refreshGitForActive({ includeDeferred: true, fresh: true });
     return true;
   } catch (error) {
     const msg = errorText(error);
@@ -686,7 +764,7 @@ export async function discardActiveGitFile(filePath: string, force = false): Pro
     invalidateWorkspaceFileIndex(path);
     gitActionMessage.set(`已丢弃更改：${filePath}`);
     if (selectedDiffPath() === filePath) selectedDiffPath.set(undefined);
-    await refreshGitForActive({ includeDeferred: true });
+    await refreshGitForActive({ includeDeferred: true, fresh: true });
     return true;
   } catch (error) {
     handleGitActionError(error, force ? undefined : () => void discardActiveGitFile(filePath, true));
@@ -727,12 +805,17 @@ export function suggestCommitMessage(): string {
 }
 
 export async function refreshCheckpoints(sessionId?: string): Promise<void> {
-  const id = sessionId ?? activeSessionId();
-  if (!id || isPtyThread(id) || connectionState() !== "online") return;
+  const ctx = untracked(() => {
+    const id = sessionId ?? activeSessionId();
+    const skip = !id || isPtyThread(id) || connectionState() !== "online";
+    return { id, skip };
+  });
+  if (ctx.skip || !ctx.id) return;
+  const id = ctx.id;
   checkpointsLoading.set(true);
   try {
     const list = await client.rpc<readonly CheckpointDto[]>("listCheckpoints", { sessionId: id });
-    if (activeSessionId() !== id) return;
+    if (untracked(() => activeSessionId()) !== id) return;
     checkpoints.set(list);
   } catch (error) {
     lastError.set(errorText(error));
@@ -775,7 +858,7 @@ export async function restoreCheckpoint(checkpointId: string): Promise<void> {
     await client.rpc<CheckpointDto>("restoreCheckpoint", { sessionId: id, checkpointId });
     await refreshCheckpoints(id);
     await refreshSession(id);
-    await refreshGitForActive();
+    await refreshGitForActive({ fresh: true });
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
@@ -784,38 +867,62 @@ export async function restoreCheckpoint(checkpointId: string): Promise<void> {
 }
 
 export async function loadWorkspaceDirectory(dirPath?: string, asRoot = false): Promise<void> {
-  const id = activeSessionId();
-  const fallbackRoot = activeCheckoutPath();
-  const useGateway = !id || isPtyThread(id) || connectionState() !== "online";
-  if (useGateway && !fallbackRoot) return;
-  const seq = ++filesListSeq;
-  filesLoading.set(true);
+  const ctx = untracked(() => {
+    const id = activeSessionId();
+    const fallbackRoot = activeCheckoutPath();
+    const useGateway = !id || isPtyThread(id) || connectionState() !== "online";
+    return { id, fallbackRoot, useGateway };
+  });
+  if (ctx.useGateway && !ctx.fallbackRoot) return;
+  const trimmedDir = dirPath?.trim() || "";
+  if (asRoot) {
+    filesListEpoch += 1;
+    filesListSeqByDir.clear();
+  }
+  const epoch = filesListEpoch;
+  const dirKey = !trimmedDir || asRoot ? `__root__:${trimmedDir || "."}` : trimmedDir;
+  const seq = (filesListSeqByDir.get(dirKey) ?? 0) + 1;
+  filesListSeqByDir.set(dirKey, seq);
+  beginFilesLoading();
   try {
-    const listing: WorkspaceDirectoryListingDto = useGateway
-      ? await gatewayListFiles({ rootPath: fallbackRoot!, ...(dirPath ? { dirPath } : {}) })
+    const listing: WorkspaceDirectoryListingDto = ctx.useGateway
+      ? await gatewayListFiles({ rootPath: ctx.fallbackRoot!, ...(trimmedDir ? { dirPath: trimmedDir } : {}) })
       : await client.rpc<WorkspaceDirectoryListingDto>("listWorkspaceEntries", {
-          sessionId: id!,
-          ...(dirPath ? { path: dirPath } : {}),
+          sessionId: ctx.id!,
+          ...(trimmedDir ? { path: trimmedDir } : {}),
         });
-    if (seq !== filesListSeq || activeSessionId() !== id) return;
-    batch(() => {
-      if (!dirPath || asRoot) {
-        fileRootPath.set(listing.path);
-        if (asRoot) {
-          fileExpandedDirs.set([]);
-          fileEntriesByDir.set({ [listing.path]: listing.entries });
-          return;
+    const stillCurrent = untracked(
+      () => epoch === filesListEpoch && filesListSeqByDir.get(dirKey) === seq && activeSessionId() === ctx.id,
+    );
+    if (!stillCurrent) return;
+    untracked(() => {
+      batch(() => {
+        if (!trimmedDir || asRoot) {
+          const resolvedWorkspaceRoot = normalizeRootPath(
+            listing.path && listing.path !== "."
+              ? listing.path
+              : listing.workspace || ctx.fallbackRoot,
+          );
+          fileRootPath.set(listing.path);
+          fileWorkspaceRoot.set(resolvedWorkspaceRoot);
+          if (asRoot) {
+            fileExpandedDirs.set([]);
+            fileEntriesByDir.set({ [listing.path]: listing.entries });
+            return;
+          }
         }
-      }
-      fileEntriesByDir.set({
-        ...fileEntriesByDir(),
-        [listing.path]: listing.entries,
+        fileEntriesByDir.set({
+          ...fileEntriesByDir(),
+          [listing.path]: listing.entries,
+        });
       });
     });
   } catch (error) {
-    if (seq === filesListSeq) lastError.set(errorText(error));
+    if (epoch === filesListEpoch && filesListSeqByDir.get(dirKey) === seq) {
+      lastError.set(errorText(error));
+    }
   } finally {
-    if (seq === filesListSeq) filesLoading.set(false);
+    endFilesLoading();
   }
 }
 
@@ -826,30 +933,42 @@ function recordRecentOpenedFile(relPath: string): void {
 }
 
 export async function openWorkspaceFile(path: string): Promise<void> {
-  const id = activeSessionId();
-  const fallbackRoot = fileRootPath() || activeCheckoutPath();
-  const normalizedPath = normalizeWorkspaceFilePath(path, fallbackRoot);
-  const useGateway = !id || isPtyThread(id) || connectionState() !== "online";
-  if (useGateway && !fallbackRoot) return;
+  const ctx = untracked(() => {
+    const id = activeSessionId();
+    const root = fileRootPath();
+    const fallbackRoot = (root && root !== "." ? root : "") || fileWorkspaceRoot() || activeCheckoutPath();
+    const useGateway = !id || isPtyThread(id) || connectionState() !== "online";
+    return { id, fallbackRoot, useGateway };
+  });
+  const normalizedPath = normalizeWorkspaceFilePath(path, ctx.fallbackRoot);
+  if (ctx.useGateway && !ctx.fallbackRoot) return;
   const seq = ++filePreviewSeq;
   selectedFilePath.set(normalizedPath);
-  filesLoading.set(true);
+  beginFilesLoading();
   try {
-    const preview: WorkspaceFilePreviewDto = useGateway
-      ? await gatewayReadFile({ rootPath: fallbackRoot!, filePath: normalizedPath })
+    const preview: WorkspaceFilePreviewDto = ctx.useGateway
+      ? await gatewayReadFile({ rootPath: ctx.fallbackRoot!, filePath: normalizedPath })
       : await client.rpc<WorkspaceFilePreviewDto>("readWorkspaceFile", {
-          sessionId: id!,
+          sessionId: ctx.id!,
           path: normalizedPath,
         });
-    if (seq === filePreviewSeq && selectedFilePath() === normalizedPath) {
-      const displayPath = normalizeWorkspaceFilePath(preview.path || normalizedPath, fallbackRoot);
-      filePreview.set({ ...preview, path: displayPath });
-      recordRecentOpenedFile(displayPath);
+    const stillCurrent = untracked(() => seq === filePreviewSeq && selectedFilePath() === normalizedPath);
+    if (stillCurrent) {
+      const displayPath = normalizeWorkspaceFilePath(preview.path || normalizedPath, ctx.fallbackRoot);
+      untracked(() => {
+        batch(() => {
+          if (!fileWorkspaceRoot() && ctx.fallbackRoot) {
+            fileWorkspaceRoot.set(normalizeRootPath(ctx.fallbackRoot));
+          }
+          filePreview.set({ ...preview, path: displayPath });
+          recordRecentOpenedFile(displayPath);
+        });
+      });
     }
   } catch (error) {
     if (seq === filePreviewSeq) lastError.set(errorText(error));
   } finally {
-    if (seq === filePreviewSeq) filesLoading.set(false);
+    endFilesLoading();
   }
 }
 
@@ -865,50 +984,64 @@ export async function openWorkspaceFileAtLine(path: string, line?: number): Prom
 }
 
 export function resetFilesForSession(): void {
-  const nextCheckout = activeCheckoutPath();
-  const cachedGit = readGitSwr(nextCheckout);
-  const sameFileRoot = Boolean(nextCheckout && fileRootPath() && fileRootPath() === nextCheckout);
-  batch(() => {
-    if (!sameFileRoot) {
-      fileEntriesByDir.set({});
-      fileRootPath.set("");
-      fileExpandedDirs.set([]);
-    }
-    selectedFilePath.set(undefined);
-    filePreview.set(undefined);
-    pendingJumpLine.set(undefined);
-    selectedDiffPath.set(undefined);
-    selectedStagePaths.set([]);
-    selectedCheckpointId.set(undefined);
-    checkpointDiffText.set("");
-    checkpoints.set([]);
-    if (cachedGit) {
-      gitStatusData.set(cachedGit.gitStatus);
-      gitRepoData.set(cachedGit.gitRepo);
-      const mode = changesSourceMode() === "branch" ? "branch" : "working";
-      gitDiffData.set(cachedGit.gitDiffMode === mode ? cachedGit.gitDiff : undefined);
-      gitDiffError.set(cachedGit.gitDiffMode === mode ? cachedGit.gitDiffError : undefined);
-      gitCommitsData.set(cachedGit.gitCommits);
-      prStatusData.set(cachedGit.prStatus);
-      stashEntries.set(cachedGit.stashEntries);
-      projectScriptsData.set(cachedGit.projectScripts);
-    } else {
-      gitStatusData.set(undefined);
-      gitRepoData.set(undefined);
-      gitDiffData.set(undefined);
-      gitDiffError.set(undefined);
-      gitCommitsData.set([]);
-      prStatusData.set(undefined);
-      stashEntries.set([]);
-      projectScriptsData.set([]);
-    }
-    selectedCommitHash.set(undefined);
-    selectedCommitPatch.set("");
-    gitActionMessage.set(undefined);
-    gitActionError.set(undefined);
-    lastCreatedPrUrl.set(undefined);
-    projectContextData.set(undefined);
-    diagnosticsData.set(undefined);
+  untracked(() => {
+    const nextCheckout = activeCheckoutPath();
+    const cachedGit = readGitSwr(nextCheckout);
+    const normalizedNextCheckout = normalizeRootPath(nextCheckout);
+    const currentWorkspaceRoot = normalizeRootPath(
+      fileWorkspaceRoot() || (fileRootPath() && fileRootPath() !== "." ? fileRootPath() : ""),
+    );
+    const sameFileRoot = Boolean(
+      normalizedNextCheckout &&
+      currentWorkspaceRoot &&
+      currentWorkspaceRoot === normalizedNextCheckout,
+    );
+    batch(() => {
+      if (!sameFileRoot) {
+        filesListEpoch += 1;
+        filesListSeqByDir.clear();
+        filePreviewSeq += 1;
+        fileEntriesByDir.set({});
+        fileRootPath.set("");
+        fileWorkspaceRoot.set("");
+        fileExpandedDirs.set([]);
+        selectedFilePath.set(undefined);
+        filePreview.set(undefined);
+        pendingJumpLine.set(undefined);
+      }
+      selectedDiffPath.set(undefined);
+      selectedStagePaths.set([]);
+      selectedCheckpointId.set(undefined);
+      checkpointDiffText.set("");
+      checkpoints.set([]);
+      if (cachedGit) {
+        gitStatusData.set(cachedGit.gitStatus);
+        gitRepoData.set(cachedGit.gitRepo);
+        const mode = changesSourceMode() === "branch" ? "branch" : "working";
+        gitDiffData.set(cachedGit.gitDiffMode === mode ? cachedGit.gitDiff : undefined);
+        gitDiffError.set(cachedGit.gitDiffMode === mode ? cachedGit.gitDiffError : undefined);
+        gitCommitsData.set(cachedGit.gitCommits);
+        prStatusData.set(cachedGit.prStatus);
+        stashEntries.set(cachedGit.stashEntries);
+        projectScriptsData.set(cachedGit.projectScripts);
+      } else {
+        gitStatusData.set(undefined);
+        gitRepoData.set(undefined);
+        gitDiffData.set(undefined);
+        gitDiffError.set(undefined);
+        gitCommitsData.set([]);
+        prStatusData.set(undefined);
+        stashEntries.set([]);
+        projectScriptsData.set([]);
+      }
+      selectedCommitHash.set(undefined);
+      selectedCommitPatch.set("");
+      gitActionMessage.set(undefined);
+      gitActionError.set(undefined);
+      lastCreatedPrUrl.set(undefined);
+      projectContextData.set(undefined);
+      diagnosticsData.set(undefined);
+    });
   });
 }
 

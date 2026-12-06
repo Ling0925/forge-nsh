@@ -207,16 +207,31 @@ function Workbench() {
   };
 
   // Reset session-scoped file & git review state on active session changes even while Inspector is unmounted.
+  let lastResetSessionId: string | undefined;
   effect(() => {
-    activeSessionId();
-    resetFilesForSession();
+    const id = activeSessionId();
+    if (id === lastResetSessionId) return;
+    lastResetSessionId = id;
+    queueMicrotask(() => {
+      if (activeSessionId() === id) resetFilesForSession();
+    });
   });
 
   // Ensure workspace Git status loads cleanly even on an empty workbench before any thread exists.
+  let lastEmptyWorkspaceGitKey = "";
   effect(() => {
+    const id = activeSessionId();
     const ws = workspace();
-    if (!activeSessionId() && ws) {
-      void refreshGitForActive();
+    if (!id && ws) {
+      if (ws === lastEmptyWorkspaceGitKey) return;
+      lastEmptyWorkspaceGitKey = ws;
+      queueMicrotask(() => {
+        if (!activeSessionId() && workspace() === ws) {
+          void refreshGitForActive();
+        }
+      });
+    } else {
+      lastEmptyWorkspaceGitKey = "";
     }
   });
 
@@ -239,7 +254,7 @@ function Workbench() {
     if (gitPulseTimer !== undefined) clearTimeout(gitPulseTimer);
     gitPulseTimer = setTimeout(() => {
       gitPulseTimer = undefined;
-      void refreshGitForActive();
+      void refreshGitForActive({ fresh: true });
     }, 400);
   });
 

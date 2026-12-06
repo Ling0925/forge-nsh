@@ -1155,6 +1155,52 @@ describe("Git large output and literal paths", () => {
     assert.equal(batchRes.summaries[path].changedFiles, (await service.status(path)).totalChanged);
   });
 
+  it("aligns summaryBatch added/removed line counts with diff() including untracked files", async (t) => {
+    const { launchWorkspace: path, gitService: service } = await workspaceFixture(t, { repo: true });
+    // Modify tracked file (remove 1 line, add 3 lines), add staged file (+2), and add untracked files (text + CRLF + binary + oversized).
+    await writeFile(join(path, "tracked.txt"), "line1\nline2\nline3\n");
+    await writeFile(join(path, "staged-new.txt"), "s1\ns2\n");
+    git(path, "add", "--", "staged-new.txt");
+
+    const nested = join(path, "src", "api");
+    await mkdir(nested, { recursive: true });
+    await writeFile(join(nested, "client.ts"), "export const a = 1;\nexport const b = 2;\nexport const c = 3;\n");
+    await writeFile(join(nested, "crlf.txt"), "x\r\ny"); // 2 lines without trailing newline
+    await writeFile(join(nested, "empty.txt"), ""); // 0 lines
+    await writeFile(join(nested, "bin.dat"), Buffer.from([0x89, 0x50, 0x00, 0x47])); // binary -> 0 lines
+    await writeFile(join(nested, "huge.txt"), "a\n".repeat(40_000)); // >64 KiB -> 0 lines (matches diff())
+
+    const [df, batchRes] = await Promise.all([
+      service.diff({ path }),
+      service.summaryBatch({ paths: [path, nested] }),
+    ]);
+
+    const summary = batchRes.summaries[path];
+    assert.ok(summary, "Expected summaryBatch entry for workspace");
+    assert.deepEqual(summary, batchRes.summaries[nested]);
+    // Tracked: tracked.txt (+3 -1) + staged-new.txt (+2 -0) = +5 -1
+    // Untracked: client.ts (+3) + crlf.txt (+2) + empty (+0) + bin (+0) + huge (+0) = +5
+    // Total: +10 -1
+    assert.equal(df.totalAdded, 10);
+    assert.equal(df.totalRemoved, 1);
+    assert.equal(summary.added, df.totalAdded);
+    assert.equal(summary.removed, df.totalRemoved);
+    assert.equal(summary.changedFiles, df.files.length);
+
+    // Unborn repository (no commits yet) with only untracked files should also match diff() cleanly.
+    const { launchWorkspace: unbornPath, gitService: unbornService } = await workspaceFixture(t, { repo: false });
+    git(unbornPath, "init", "-q", "-b", "main");
+    await writeFile(join(unbornPath, "hello.ts"), "const x = 1;\nconst y = 2;\n");
+    const [unbornDiff, unbornBatch] = await Promise.all([
+      unbornService.diff({ path: unbornPath }),
+      unbornService.summaryBatch({ paths: [unbornPath] }),
+    ]);
+    assert.equal(unbornDiff.totalAdded, 2);
+    assert.equal(unbornDiff.totalRemoved, 0);
+    assert.equal(unbornBatch.summaries[unbornPath].added, unbornDiff.totalAdded);
+    assert.equal(unbornBatch.summaries[unbornPath].removed, unbornDiff.totalRemoved);
+  });
+
   it("gzips large control-plane JSON responses >= 4 KiB only when Accept-Encoding includes gzip", async (t) => {
     const { launchWorkspace: rootPath, gitService } = await workspaceFixture(t, { repo: true });
     await writeFile(join(rootPath, "large.txt"), "hello world line\n".repeat(400));

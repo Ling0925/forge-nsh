@@ -9,6 +9,9 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === "nsh") {
+      return { url: "nsh-test-runtime:nsh", shortCircuit: true };
+    }
     if (
       context.parentURL?.includes("/src/") &&
       specifier.startsWith(".") &&
@@ -20,6 +23,111 @@ registerHooks({
       return nextResolve(`${specifier}.ts`, context);
     }
     return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url === "nsh-test-runtime:nsh") {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `
+let activeObserver = null;
+let batchDepth = 0;
+const pendingEffects = new Set();
+
+function runEffect(eff) {
+  for (const deps of eff.deps) deps.delete(eff);
+  eff.deps.clear();
+  if (eff.disposed) return;
+  const prev = activeObserver;
+  activeObserver = eff;
+  try {
+    if (typeof eff.cleanup === "function") eff.cleanup();
+    eff.cleanup = eff.fn();
+  } finally {
+    activeObserver = prev;
+  }
+}
+
+function flushEffects() {
+  if (batchDepth > 0) return;
+  while (pendingEffects.size > 0) {
+    const queue = Array.from(pendingEffects);
+    pendingEffects.clear();
+    for (const eff of queue) {
+      if (!eff.disposed) runEffect(eff);
+    }
+  }
+}
+
+export function signal(initial, options) {
+  let value = initial;
+  const subs = new Set();
+  const equals = options && "equals" in options ? options.equals : Object.is;
+  function read() {
+    if (activeObserver) {
+      subs.add(activeObserver);
+      activeObserver.deps.add(subs);
+    }
+    return value;
+  }
+  read.set = (next) => {
+    if (equals !== false && (typeof equals === "function" ? equals(value, next) : value === next)) return;
+    value = next;
+    for (const sub of Array.from(subs)) pendingEffects.add(sub);
+    flushEffects();
+  };
+  read.update = (fn) => read.set(fn(value));
+  return read;
+}
+
+export function computed(fn) {
+  return () => fn(undefined);
+}
+
+export function effect(fn) {
+  const eff = { fn, deps: new Set(), cleanup: undefined, disposed: false };
+  runEffect(eff);
+  return () => {
+    eff.disposed = true;
+    for (const deps of eff.deps) deps.delete(eff);
+    eff.deps.clear();
+    if (typeof eff.cleanup === "function") eff.cleanup();
+  };
+}
+
+export function batch(fn) {
+  batchDepth += 1;
+  try {
+    return fn();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0) flushEffects();
+  }
+}
+
+export function untracked(fn) {
+  const prev = activeObserver;
+  activeObserver = null;
+  try {
+    return fn();
+  } finally {
+    activeObserver = prev;
+  }
+}
+
+const memStorage = new Map();
+export const Storage = {
+  async getItem(k) { return memStorage.has(k) ? memStorage.get(k) : null; },
+  async setItem(k, v) { memStorage.set(k, String(v)); },
+  async removeItem(k) { memStorage.delete(k); },
+};
+
+export function setColorScheme() {}
+export const UrlScheme = { url: () => undefined };
+`,
+      };
+    }
+    return nextLoad(url, context);
   },
 });
 
@@ -1665,7 +1773,7 @@ describe("Transcript layout, timestamps, turn duration dividers, and Inspector d
     const appSrc = await readFile(join(REPO_ROOT, "App.tsx"), "utf8");
     assert.match(appSrc, /visible=\{inspectorOpen\(\)\}[\s\S]{0,200}<If when=\{inspectorOpen\(\)\}>[\s\S]{0,80}<Inspector \/>/);
     assert.match(appSrc, /visible=\{!sidebarCollapsed\(\)\}[\s\S]{0,200}<If when=\{!sidebarCollapsed\(\)\}>[\s\S]{0,80}<Sidebar \/>/);
-    assert.match(appSrc, /activeSessionId\(\);\s*resetFilesForSession\(\);/);
+    assert.match(appSrc, /activeSessionId\(\);[\s\S]{0,200}queueMicrotask\(\(\) => \{[\s\S]{0,80}resetFilesForSession\(\)/);
 
     const inspectorSrc = await readFile(join(REPO_ROOT, "src/components/Inspector.tsx"), "utf8");
     assert.match(inspectorSrc, /return \(\s*<If when=\{inspectorOpen\(\)\}>/);
@@ -3127,5 +3235,320 @@ describe("Phase 2A: persistent draft LRU, fuzzy file search, cache-hit switch, H
     assert.equal(copy.fileStageBadgeZh({ untracked: true }), "未跟踪");
     assert.equal(copy.fileStageBadgeZh({ staged: true, unstaged: false }), "已暂存");
     assert.equal(copy.fileStageBadgeZh({ staged: true, unstaged: true }), "未暂存");
+  });
+});
+
+describe("Reactive isolation, per-directory file loading, and Git refresh coalescing", () => {
+  it("guards App.tsx session-reset & empty-workspace effects with dedupe keys and queueMicrotask", async () => {
+    const appSrc = await readFile(join(REPO_ROOT, "App.tsx"), "utf8");
+    assert.match(
+      appSrc,
+      /let lastResetSessionId: string \| undefined;[\s\S]{0,220}effect\(\(\) => \{[\s\S]{0,160}if \(id === lastResetSessionId\) return;[\s\S]{0,160}queueMicrotask\(\(\) => \{[\s\S]{0,120}resetFilesForSession\(\)/,
+      "App.tsx must guard activeSessionId() reset effect with lastResetSessionId and defer resetFilesForSession() in queueMicrotask",
+    );
+    assert.match(
+      appSrc,
+      /let lastEmptyWorkspaceGitKey = "";[\s\S]{0,280}queueMicrotask\(\(\) => \{[\s\S]{0,140}void refreshGitForActive\(\)/,
+      "App.tsx must guard empty-workspace Git refresh effect and defer refreshGitForActive() in queueMicrotask",
+    );
+
+    const reviewStoreSrc = await readFile(join(REPO_ROOT, "src/review-store.ts"), "utf8");
+    assert.match(reviewStoreSrc, /import \{ batch, signal, untracked \} from "nsh";/);
+    assert.match(reviewStoreSrc, /export const fileWorkspaceRoot = signal<string>\(""\);/);
+    assert.match(reviewStoreSrc, /const filesListSeqByDir = new Map<string, number>\(\);/);
+  });
+
+  it("keeps resetFilesForSession() reactively isolated and preserves filePreview across same-repo thread switches", async () => {
+    const nsh = await import("nsh");
+    const store = await import("../src/store.ts");
+    const review = await import("../src/review-store.ts");
+
+    const prevRpc = store.client.rpc;
+    try {
+      store.connectionState.set("online");
+      store.workspace.set("/tmp/ws-alpha");
+      store.activeSessionId.set("sess-a1");
+      store.client.rpc = async (method, params) => {
+        if (method === "listWorkspaceEntries") {
+          return {
+            workspace: "/tmp/ws-alpha",
+            path: params?.path ?? ".",
+            parentPath: null,
+            entries: [
+              { name: "src", path: "src", kind: "directory" },
+              { name: "README.md", path: "README.md", kind: "file" },
+            ],
+            truncated: false,
+          };
+        }
+        if (method === "readWorkspaceFile") {
+          return {
+            path: params?.path ?? "README.md",
+            sizeBytes: 12,
+            content: "# Hello\n",
+            truncated: false,
+            binary: false,
+          };
+        }
+        throw new Error(`Unexpected RPC: ${method}`);
+      };
+
+      // Simulate an effect that calls resetFilesForSession() synchronously (defense-in-depth).
+      let effectRuns = 0;
+      const dispose = nsh.effect(() => {
+        store.activeSessionId();
+        effectRuns += 1;
+        review.resetFilesForSession();
+      });
+
+      try {
+        assert.equal(effectRuns, 1);
+
+        // Loading root directory sets fileRootPath(".") and fileWorkspaceRoot("/tmp/ws-alpha").
+        // It must NEVER re-trigger the effect or wipe filePreview.
+        await review.loadWorkspaceDirectory();
+        assert.equal(effectRuns, 1, "fileRootPath.set('.') must NOT re-trigger session reset effect");
+        assert.equal(review.fileRootPath(), ".");
+        assert.equal(review.fileWorkspaceRoot(), "/tmp/ws-alpha");
+        assert.equal(review.fileEntriesByDir()["."]?.length, 2);
+
+        await review.openWorkspaceFile("README.md");
+        assert.equal(effectRuns, 1);
+        assert.equal(review.selectedFilePath(), "README.md");
+        assert.equal(review.filePreview()?.path, "README.md");
+        assert.equal(review.filePreview()?.content, "# Hello\n");
+
+        // Switch to another session in the SAME repo (/tmp/ws-alpha): file tree & preview stay intact!
+        store.activeSessionId.set("sess-a2");
+        assert.equal(effectRuns, 2);
+        assert.equal(review.fileRootPath(), ".");
+        assert.equal(review.fileWorkspaceRoot(), "/tmp/ws-alpha");
+        assert.equal(review.fileEntriesByDir()["."]?.length, 2);
+        assert.equal(review.selectedFilePath(), "README.md");
+        assert.equal(review.filePreview()?.content, "# Hello\n");
+
+        // Switch to another session in a DIFFERENT repo (/tmp/ws-beta): file tree & preview wipe cleanly!
+        nsh.batch(() => {
+          store.workspace.set("/tmp/ws-beta");
+          store.activeSessionId.set("sess-b1");
+        });
+        assert.equal(effectRuns, 3);
+        assert.equal(review.fileRootPath(), "");
+        assert.equal(review.fileWorkspaceRoot(), "");
+        assert.deepEqual(review.fileEntriesByDir(), {});
+        assert.equal(review.selectedFilePath(), undefined);
+        assert.equal(review.filePreview(), undefined);
+      } finally {
+        dispose();
+      }
+    } finally {
+      store.client.rpc = prevRpc;
+      review.resetFilesForSession();
+    }
+  });
+
+  it("allows concurrent loadWorkspaceDirectory(dir) calls for different directories without cancelling each other", async () => {
+    const store = await import("../src/store.ts");
+    const review = await import("../src/review-store.ts");
+
+    const prevRpc = store.client.rpc;
+    try {
+      store.connectionState.set("online");
+      store.workspace.set("/tmp/ws-concurrent");
+      store.activeSessionId.set("sess-conc-1");
+      review.resetFilesForSession();
+
+      const deferred = new Map();
+      const makeDeferred = (key) => {
+        let resolve;
+        const promise = new Promise((r) => { resolve = r; });
+        deferred.set(key, { promise, resolve });
+        return promise;
+      };
+
+      let srcCallCount = 0;
+      store.client.rpc = async (method, params) => {
+        assert.equal(method, "listWorkspaceEntries");
+        const dir = params?.path ?? ".";
+        if (dir === "src") {
+          srcCallCount += 1;
+          return makeDeferred(`src#${srcCallCount}`);
+        }
+        return makeDeferred(dir);
+      };
+
+      // Concurrent ancestor loads: "src" and "src/api" must BOTH land regardless of completion order.
+      const pSrc = review.loadWorkspaceDirectory("src");
+      const pApi = review.loadWorkspaceDirectory("src/api");
+      assert.equal(review.filesLoading(), true);
+
+      // Resolve "src/api" first, then "src" second (reverse order).
+      deferred.get("src/api").resolve({
+        workspace: "/tmp/ws-concurrent",
+        path: "src/api",
+        parentPath: "src",
+        entries: [{ name: "client.ts", path: "src/api/client.ts", kind: "file" }],
+        truncated: false,
+      });
+      await pApi;
+      assert.equal(review.filesLoading(), true, "filesLoading stays true while 'src' is still in flight");
+
+      deferred.get("src#1").resolve({
+        workspace: "/tmp/ws-concurrent",
+        path: "src",
+        parentPath: ".",
+        entries: [{ name: "api", path: "src/api", kind: "directory" }],
+        truncated: false,
+      });
+      await pSrc;
+      assert.equal(review.filesLoading(), false);
+
+      assert.deepEqual(
+        review.fileEntriesByDir()["src"]?.map((e) => e.path),
+        ["src/api"],
+        "Earlier ancestor dir 'src' must NOT be discarded by concurrent 'src/api' load",
+      );
+      assert.deepEqual(
+        review.fileEntriesByDir()["src/api"]?.map((e) => e.path),
+        ["src/api/client.ts"],
+      );
+
+      // Same-directory race: newer call for "src" must supersede older call for "src".
+      const pOld = review.loadWorkspaceDirectory("src");
+      const pNew = review.loadWorkspaceDirectory("src");
+      deferred.get("src#3").resolve({
+        workspace: "/tmp/ws-concurrent",
+        path: "src",
+        parentPath: ".",
+        entries: [{ name: "fresh.ts", path: "src/fresh.ts", kind: "file" }],
+        truncated: false,
+      });
+      await pNew;
+      deferred.get("src#2").resolve({
+        workspace: "/tmp/ws-concurrent",
+        path: "src",
+        parentPath: ".",
+        entries: [{ name: "stale.ts", path: "src/stale.ts", kind: "file" }],
+        truncated: false,
+      });
+      await pOld;
+
+      assert.deepEqual(
+        review.fileEntriesByDir()["src"]?.map((e) => e.path),
+        ["src/fresh.ts"],
+        "Stale response for the same directory must be ignored",
+      );
+      assert.equal(review.filesLoading(), false);
+    } finally {
+      store.client.rpc = prevRpc;
+      review.resetFilesForSession();
+    }
+  });
+
+  it("isolates refreshGitForActive() from reactive effect feedback loops and coalesces identical concurrent requests", async () => {
+    const nsh = await import("nsh");
+    const store = await import("../src/store.ts");
+    const review = await import("../src/review-store.ts");
+
+    const prevFetch = globalThis.fetch;
+    try {
+      store.connectionState.set("online");
+      store.inspectorOpen.set(false);
+      store.workspace.set("/tmp/ws-git-loop");
+      store.activeSessionId.set("sess-git-1");
+      review.resetFilesForSession();
+
+      let statusCalls = 0;
+      let diffCalls = 0;
+      let logCalls = 0;
+      let releaseStatus;
+      let releaseDiff;
+
+      globalThis.fetch = async (url) => {
+        const u = String(url);
+        if (u.includes("/api/git/status")) {
+          statusCalls += 1;
+          await new Promise((r) => { releaseStatus = r; });
+          return new Response(
+            JSON.stringify({
+              path: "/tmp/ws-git-loop",
+              repoRoot: "/tmp/ws-git-loop",
+              isGitRepo: true,
+              branch: "main",
+              ahead: 0,
+              behind: 0,
+              staged: [],
+              unstaged: [{ path: "a.ts", status: "M" }],
+              untracked: [],
+              totalChanged: 1,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (u.includes("/api/git/diff")) {
+          diffCalls += 1;
+          await new Promise((r) => { releaseDiff = r; });
+          return new Response(
+            JSON.stringify({
+              isGitRepo: true,
+              repoRoot: "/tmp/ws-git-loop",
+              branch: "main",
+              files: [{ path: "a.ts", kind: "modified", added: 3, removed: 1, patch: "", staged: false, unstaged: true, untracked: false }],
+              totalAdded: 3,
+              totalRemoved: 1,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (u.includes("/api/git/log")) {
+          logCalls += 1;
+          return new Response(JSON.stringify({ isGitRepo: true, commits: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, isGitRepo: true, branches: ["main"], worktrees: [], dirtyCount: 1, entries: [], scripts: [], hasPr: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+
+      // Even if a caller invokes refreshGitForActive() synchronously inside an effect,
+      // settling gitStatusData.set(...) MUST NOT re-trigger the effect!
+      let effectRuns = 0;
+      let firstPromise;
+      const dispose = nsh.effect(() => {
+        store.activeSessionId();
+        effectRuns += 1;
+        firstPromise = review.refreshGitForActive();
+      });
+
+      try {
+        assert.equal(effectRuns, 1);
+        assert.equal(statusCalls, 1);
+        assert.equal(diffCalls, 1);
+
+        // Concurrent identical call (upgrading to includeDeferred: true) must coalesce onto the in-flight Tier 1 request!
+        const secondPromise = review.refreshGitForActive({ includeDeferred: true });
+        assert.equal(statusCalls, 1, "Identical concurrent refreshGitForActive must coalesce status calls");
+        assert.equal(diffCalls, 1, "Identical concurrent refreshGitForActive must coalesce diff calls");
+
+        releaseStatus();
+        releaseDiff();
+        await Promise.all([firstPromise, secondPromise]);
+        // Wait a microtask for deferred Tier 2 dispatch.
+        await Promise.resolve();
+
+        assert.equal(effectRuns, 1, "Settling gitStatusData() must NEVER create a reactive feedback loop");
+        assert.equal(review.gitStatusData()?.branch, "main");
+        assert.equal(review.gitDiffData()?.totalAdded, 3);
+        assert.equal(logCalls, 1, "Coalesced includeDeferred upgrade must still trigger Tier 2 gitLog");
+      } finally {
+        dispose();
+      }
+    } finally {
+      globalThis.fetch = prevFetch;
+      review.resetFilesForSession();
+    }
   });
 });

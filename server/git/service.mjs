@@ -229,32 +229,44 @@ function parseNameStatus(output) {
   return byPath;
 }
 
-async function syntheticPatchForUntracked(cwd, filePath) {
+async function readUntrackedTextLines(cwd, filePath) {
   const full = resolve(cwd, filePath);
   const realCwd = await realpath(cwd).catch(() => cwd);
   const realFull = await realpath(full).catch(() => undefined);
-  if (!realFull || !isInside(realFull, realCwd)) return undefined;
+  if (!realFull || !isInside(realFull, realCwd)) return { valid: false };
   const info = await stat(realFull).catch(() => undefined);
   if (!info?.isFile() || info.size > MAX_UNTRACKED_FILE_BYTES) {
+    return { valid: true, oversized: true, binary: false, lines: [] };
+  }
+  const buf = await readFile(realFull);
+  if (buf.includes(0)) {
+    return { valid: true, oversized: false, binary: true, lines: [] };
+  }
+  const text = buf.toString("utf8");
+  const lines = text.length === 0 ? [] : text.replace(/\r\n/g, "\n").split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return { valid: true, oversized: false, binary: false, lines };
+}
+
+async function syntheticPatchForUntracked(cwd, filePath) {
+  const res = await readUntrackedTextLines(cwd, filePath);
+  if (!res.valid) return undefined;
+  if (res.oversized) {
     return {
       added: 0,
       removed: 0,
       patch: `diff --git a/${filePath} b/${filePath}\nnew file\n--- /dev/null\n+++ b/${filePath}\n`,
     };
   }
-  const buf = await readFile(realFull);
-  if (buf.includes(0)) {
+  if (res.binary) {
     return {
       added: 0,
       removed: 0,
       patch: `diff --git a/${filePath} b/${filePath}\nBinary file\n`,
     };
   }
-  const text = buf.toString("utf8");
-  const lines = text.length === 0 ? [] : text.replace(/\r\n/g, "\n").split("\n");
-  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  const body = lines.map((line) => `+${line}`).join("\n");
-  const count = lines.length;
+  const body = res.lines.map((line) => `+${line}`).join("\n");
+  const count = res.lines.length;
   const patch = [
     `diff --git a/${filePath} b/${filePath}`,
     "--- /dev/null",
@@ -1250,12 +1262,29 @@ export function createGitService({
         if (!st.isGitRepo) return;
         let added = 0;
         let removed = 0;
-        const numstat = await runSummaryGit(["diff", "--numstat", "-z", "HEAD"], repoRoot, 6000);
+        const revisionArgs = st.head ? ["HEAD"] : [];
+        const numstat = await runSummaryGit(["diff", "--numstat", "-z", ...revisionArgs, "--"], repoRoot, 6000);
+        const existingPaths = new Set();
         if (numstat.ok) {
           for (const file of parseNumstat(numstat.stdout)) {
+            existingPaths.add(file.path);
             added += file.added;
             removed += file.removed;
           }
+        }
+        const untrackedCandidates = st.untracked
+          .slice(0, MAX_UNTRACKED_FILES)
+          .filter((untrackedPath) => !existingPaths.has(untrackedPath));
+        if (untrackedCandidates.length > 0) {
+          const untrackedCounts = await mapBounded(
+            untrackedCandidates,
+            UNTRACKED_PATCH_CONCURRENCY,
+            async (untrackedPath) => {
+              const res = await readUntrackedTextLines(repoRoot, untrackedPath);
+              return res.valid && !res.oversized && !res.binary ? res.lines.length : 0;
+            },
+          );
+          for (const count of untrackedCounts) added += count;
         }
         const summary = {
           branch: st.branch,
