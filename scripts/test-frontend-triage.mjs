@@ -1,0 +1,378 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+describe("Phase 2B Track D: triage-model pure-TS contracts", () => {
+  it("keeps src/triage-model.ts pure TS with zero nsh imports", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/triage-model.ts"), "utf8");
+    assert.equal(/\bfrom\s+["']nsh/.test(src), false, "src/triage-model.ts must not import nsh");
+  });
+
+  it("groups blocked approvals, done threads, working runs, and non-duplicate PTY panes into unified triage buckets", async () => {
+    const mod = await import("../src/triage-model.ts");
+
+    const grouped = mod.buildTriageGroups({
+      inboxEntries: [
+        {
+          session: {
+            id: "s-approval",
+            title: "修复生产鉴权",
+            workspace: "/repo/app",
+            updatedAt: "2026-12-06T09:05:00.000Z",
+          },
+          attention: { state: "blocked", reason: "待审批", needsInbox: true, dismissable: false },
+          subtitle: "app",
+        },
+        {
+          session: {
+            id: "s-failed",
+            title: "数据库迁移失败",
+            workspace: "/repo/app",
+            updatedAt: "2026-12-06T09:08:00.000Z",
+          },
+          attention: { state: "blocked", reason: "执行失败", needsInbox: true, dismissable: true },
+          subtitle: "app",
+        },
+        {
+          session: {
+            id: "s-done",
+            title: "重构侧边栏",
+            workspace: "/repo/app",
+            updatedAt: "2026-12-06T09:02:00.000Z",
+          },
+          attention: { state: "done", reason: "待查看", needsInbox: true, dismissable: true },
+        },
+        {
+          session: {
+            id: "s-working",
+            title: "运行回归测试",
+            workspace: "/repo/app",
+            updatedAt: "2026-12-06T09:09:00.000Z",
+          },
+          attention: { state: "working", reason: "执行中", needsInbox: true, dismissable: false },
+        },
+      ],
+      attentionPanes: [
+        // Attached to s-approval -> must NOT duplicate s-approval
+        {
+          id: "p-dup",
+          title: "Shell",
+          state: "blocked",
+          reason: "Approve",
+          threadId: "s-approval",
+          cwd: "/repo/app",
+          updatedAt: "2026-12-06T09:06:00.000Z",
+        },
+        // Standalone blocked pane -> MUST appear in blocked
+        {
+          id: "p-standalone-blocked",
+          title: "Claude CLI",
+          state: "blocked",
+          reason: "Password",
+          cwd: "/repo/infra",
+          updatedAt: "2026-12-06T09:10:00.000Z",
+        },
+        // Standalone done pane -> MUST appear in done
+        {
+          id: "p-standalone-done",
+          title: "Build",
+          state: "done",
+          reason: "Done",
+          cwd: "/repo/app",
+          updatedAt: "2026-12-06T09:07:00.000Z",
+        },
+      ],
+      pendingSuggestionCount: 2,
+      pendingOutboxCount: 1,
+      formatPaneReason: (r) => (r === "Password" ? "需要密码" : r === "Done" ? "已完成" : r ?? ""),
+    });
+
+    assert.equal(grouped.isEmpty, false);
+    assert.equal(grouped.blocked.length, 3);
+    assert.deepEqual(
+      grouped.blocked.map((item) => item.key),
+      ["pane:p-standalone-blocked", "session:s-failed", "session:s-approval"],
+    );
+    assert.equal(grouped.blocked[0].reason, "需要密码");
+    assert.equal(grouped.blocked[0].dismissable, true);
+    assert.equal(grouped.blocked[1].dismissable, true);
+    assert.equal(grouped.blocked[2].dismissable, false);
+    assert.equal(grouped.hasDismissableBlocked, true);
+
+    assert.equal(grouped.done.length, 2);
+    assert.deepEqual(
+      grouped.done.map((item) => item.key),
+      ["pane:p-standalone-done", "session:s-done"],
+    );
+
+    assert.equal(grouped.working.length, 1);
+    assert.equal(grouped.working[0].key, "session:s-working");
+    assert.equal(grouped.totalCount, 3 + 2 + 1 + 2 + 1);
+
+    const empty = mod.buildTriageGroups({ inboxEntries: [], attentionPanes: [] });
+    assert.equal(empty.isEmpty, true);
+    assert.equal(empty.totalCount, 0);
+    assert.equal(empty.hasDismissableBlocked, false);
+  });
+
+  it("suppresses repeated workspace diff stats on untouched threads and hides +0/-0 noise", async () => {
+    const mod = await import("../src/triage-model.ts");
+
+    // Untouched thread sharing the same workspace as card -> no per-thread diff badge
+    assert.equal(
+      mod.resolveThreadRowDiffStat({
+        isolation: "shared",
+        threadWorkspace: "/repo/app",
+        cardWorkspacePath: "/repo/app",
+        worktreeSummary: { added: 14, removed: 6 },
+      }),
+      undefined,
+    );
+
+    // Scratch thread -> never show git diff
+    assert.equal(
+      mod.resolveThreadRowDiffStat({
+        isolation: "scratch",
+        worktreePath: "/tmp/scratch-1",
+        cardWorkspacePath: "/repo/app",
+        worktreeSummary: { added: 5, removed: 2 },
+      }),
+      undefined,
+    );
+
+    // Thread owning a distinct worktree -> show its own worktree diff
+    assert.deepEqual(
+      mod.resolveThreadRowDiffStat({
+        isolation: "worktree",
+        worktreePath: "/repo/.worktrees/feat-x",
+        cardWorkspacePath: "/repo/app",
+        worktreeSummary: { added: 12, removed: 0 },
+      }),
+      { added: 12, removed: 0 },
+    );
+
+    // Thread with its own file edits in snapshot -> show its own diff
+    assert.deepEqual(
+      mod.resolveThreadRowDiffStat({
+        isolation: "shared",
+        threadWorkspace: "/repo/app",
+        cardWorkspacePath: "/repo/app",
+        threadOwnChanges: { added: 4, removed: 3 },
+      }),
+      { added: 4, removed: 3 },
+    );
+
+    // Workspace card diff resolves with trailing slash normalization
+    assert.deepEqual(
+      mod.resolveWorkspaceCardDiffStat("/repo/app/", {
+        "/repo/app": { added: 14, removed: 6 },
+      }),
+      { added: 14, removed: 6 },
+    );
+
+    // Compact diff labels omit +0 / -0
+    assert.equal(mod.formatCompactDiffStat({ added: 0, removed: 0 }), undefined);
+    assert.deepEqual(mod.formatCompactDiffStat({ added: 9, removed: 0 }), { addedLabel: "+9" });
+    assert.deepEqual(mod.formatCompactDiffStat({ added: 0, removed: 4 }), { removedLabel: "-4" });
+    assert.deepEqual(mod.formatCompactDiffStat({ added: 9, removed: 4 }), { addedLabel: "+9", removedLabel: "-4" });
+  });
+
+  it("filters sidebar thread groups by search query, pending state, and draft presence", async () => {
+    const mod = await import("../src/triage-model.ts");
+
+    const groups = {
+      active: [
+        { id: "s1", title: "修复登录鉴权", workspace: "/repo/auth", model: "gpt-5" },
+      ],
+      recent: [
+        { id: "s2", title: "重构 API 重试逻辑", workspace: "/repo/api", model: "claude" },
+        { id: "s3", title: "整理设计文档", workspace: "/repo/docs", model: "gpt-5" },
+      ],
+      older: [
+        { id: "s4", title: "旧版登录脚本", workspace: "/repo/auth", model: "gpt-4" },
+      ],
+    };
+    const attentionById = {
+      s1: "blocked",
+      s2: "done",
+      s3: "idle",
+      s4: "idle",
+    };
+    const draftSessionIds = new Set(["s3"]);
+
+    const allRes = mod.filterSidebarThreadGroups({
+      groups,
+      query: "",
+      filterMode: "all",
+      attentionById,
+      draftSessionIds,
+    });
+    assert.equal(allRes.isFiltered, false);
+    assert.equal(allRes.totalCount, 4);
+    assert.equal(allRes.pendingCount, 2);
+    assert.equal(allRes.draftCount, 1);
+
+    const pendingRes = mod.filterSidebarThreadGroups({
+      groups,
+      query: "",
+      filterMode: "pending",
+      attentionById,
+      draftSessionIds,
+    });
+    assert.equal(pendingRes.isFiltered, true);
+    assert.deepEqual(pendingRes.active.map((s) => s.id), ["s1"]);
+    assert.deepEqual(pendingRes.recent.map((s) => s.id), ["s2"]);
+    assert.deepEqual(pendingRes.older.map((s) => s.id), []);
+
+    const draftRes = mod.filterSidebarThreadGroups({
+      groups,
+      query: "",
+      filterMode: "draft",
+      attentionById,
+      draftSessionIds,
+    });
+    assert.equal(draftRes.totalCount, 1);
+    assert.deepEqual(draftRes.recent.map((s) => s.id), ["s3"]);
+
+    const searchRes = mod.filterSidebarThreadGroups({
+      groups,
+      query: "登录 auth",
+      filterMode: "all",
+      attentionById,
+      draftSessionIds,
+    });
+    assert.equal(searchRes.isFiltered, true);
+    assert.deepEqual(searchRes.active.map((s) => s.id), ["s1"]);
+    assert.deepEqual(searchRes.older.map((s) => s.id), ["s4"]);
+    assert.equal(searchRes.totalCount, 2);
+  });
+
+  it("deduplicates command palette category headers into contiguous groups and selects recent threads from navHistory", async () => {
+    const mod = await import("../src/triage-model.ts");
+
+    const fragmented = [
+      { id: "a1", group: "常用操作" },
+      { id: "v1", group: "视图" },
+      { id: "a2", group: "常用操作" },
+      { id: "sc1", group: "项目脚本" },
+      { id: "a3", group: "常用操作" },
+      { id: "a2", group: "常用操作" }, // duplicate ID should be dropped
+      { id: "t1", group: "终端" },
+      { id: "r1", group: "最近线程" },
+      { id: "dyn1", group: "项目 · Demo" },
+      { id: "v2", group: "视图" },
+    ];
+
+    const grouped = mod.groupCommandPaletteItems(fragmented);
+    assert.deepEqual(
+      grouped.map((i) => i.id),
+      ["r1", "a1", "a2", "a3", "v1", "v2", "sc1", "t1", "dyn1"],
+    );
+
+    // Verify each category header appears strictly once (no non-contiguous repeats)
+    const seenHeaders = new Set();
+    let prevHeader = null;
+    for (const item of grouped) {
+      if (item.group !== prevHeader) {
+        assert.equal(seenHeaders.has(item.group), false, `Duplicate group header detected: ${item.group}`);
+        seenHeaders.add(item.group);
+        prevHeader = item.group;
+      }
+    }
+
+    // Recent thread selection excludes active and deleted sessions, most recent first
+    const recent = mod.selectRecentThreadIds(
+      { entries: ["s1", "s2", "s3", "s2", "s-deleted", "s4"], index: 5 },
+      "s4",
+      new Set(["s1", "s2", "s3", "s4"]),
+      3,
+    );
+    assert.deepEqual(recent, ["s2", "s3", "s1"]);
+
+    // Theme toggle target
+    assert.equal(mod.resolveThemeToggleTarget("dark"), "light");
+    assert.equal(mod.resolveThemeToggleTarget("light"), "dark");
+  });
+});
+
+describe("Phase 2B Track D: component wiring & design guardrails", () => {
+  it("wires PendingBoardDialog as unified triage cockpit with inbox-zero empty state", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/PendingBoardDialog.tsx"), "utf8");
+    assert.match(src, /buildTriageGroups/);
+    assert.match(src, /等待确认/);
+    assert.match(src, /待查看/);
+    assert.match(src, /运行中/);
+    assert.match(src, /跳转处理/);
+    assert.match(src, /全部标为已读/);
+    assert.match(src, /全部已处理，当前无待办事项/);
+    assert.match(src, /settleAllDone/);
+    assert.match(src, /dismissAllBlockedNotices/);
+    assert.match(src, /<Icon name="kanban" size="md"/);
+    assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false);
+  });
+
+  it("wires Sidebar quick filter, draft/pin badges, single-workspace chrome hiding, workspace-level diff, and offline reconnect", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
+    assert.match(src, /openPendingBoard,/);
+    assert.doesNotMatch(src, /const openPendingBoard =/);
+    assert.match(src, /filterSidebarThreadGroups/);
+    assert.match(src, /resolveThreadRowDiffStat/);
+    assert.match(src, /resolveWorkspaceCardDiffStat/);
+    assert.match(src, /draftSessionIds\(\)\.has/);
+    assert.match(src, /草稿/);
+    assert.match(src, /离线 · 点击重连/);
+    assert.match(src, /reconnectNow\(\)/);
+    assert.match(src, /ariaQuickSettleThread/);
+    assert.match(src, /<If when=\{cards\(\)\.length > 1\}>/);
+    assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false);
+  });
+
+  it("removes CenterHeader updatedAt refresh storm, adds desktop Git pill & diff chip + rename, and deduplicates mobile drawer trigger", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/CenterHeader.tsx"), "utf8");
+    assert.doesNotMatch(src, /activeSnapshot\(\)\?\.updatedAt/);
+    assert.match(src, /refreshGitForActive\(\{\s*includeDeferred:\s*true\s*\}\)/);
+    assert.match(src, /formatCompactDiffStat/);
+    assert.match(src, /ARIA_LABELS\.renameActiveThread/);
+    assert.match(src, /min-w-\[140px\]/);
+    assert.match(src, /min-w-\[120px\]/);
+    assert.match(src, /max-w-\[180px\] shrink/);
+    assert.match(src, /max-w-\[212px\]/);
+    assert.match(src, /<If when=\{!isRegular\(\) && hasDirtyChanges\(\)\}>/);
+    assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false);
+  });
+
+  it("wires CommandPalette grouped categories, recent threads, instant theme toggle, model/reasoning switchers, and Escape handling", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8");
+    assert.match(src, /groupCommandPaletteItems/);
+    assert.match(src, /selectRecentThreadIds/);
+    assert.match(src, /navHistory\(\)/);
+    assert.match(src, /切换浅色\/深色主题/);
+    assert.match(src, /对话内搜索 \(⌘⇧F\)/);
+    assert.match(src, /transcriptSearchOpen\.set\(true\)/);
+    assert.match(src, /selectableModels\(\)/);
+    assert.match(src, /REASONING_OPTIONS_ZH/);
+    assert.match(src, /captureKeys=\{\["escape"\]\}/);
+    assert.match(src, /keymap\.bind\("escape",\s*close,\s*\{\s*when:\s*"always",\s*overFocused:\s*true\s*\}\)/);
+    assert.match(src, /onCancel=\{close\}/);
+    assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false);
+  });
+
+  it("applies GeneralSettings theme changes immediately with clean persistence and preserves Settings accessibility contracts", async () => {
+    const generalSrc = await readFile(join(REPO_ROOT, "src/components/settings/GeneralSettings.tsx"), "utf8");
+    const settingsSrc = await readFile(join(REPO_ROOT, "src/components/Settings.tsx"), "utf8");
+    assert.match(generalSrc, /setColorScheme\(nextTheme\)/);
+    assert.match(generalSrc, /applyThemePreference\(nextTheme\)/);
+    assert.match(generalSrc, /adoptGeneralSettings/);
+    assert.match(generalSrc, /<RadioGroup/);
+    assert.match(generalSrc, /<Radio/);
+    assert.match(settingsSrc, /role="tab"/);
+    assert.match(settingsSrc, /if \(settingsSection\(\) !== "provider"\) return undefined;/);
+    assert.match(settingsSrc, /setColorScheme\(coreSettings\(\)\?\.theme \?\? "system"\)/);
+    assert.equal(/\btext-primary(?!-foreground)\b/.test(generalSrc), false);
+    assert.equal(/\btext-primary(?!-foreground)\b/.test(settingsSrc), false);
+  });
+});

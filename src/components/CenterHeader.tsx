@@ -1,5 +1,6 @@
 import { Clipboard, effect, horizontalSizeClass, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
+import { ARIA_LABELS } from "../copy";
 import { attentionDotClass, workspaceDisplayName } from "../fleet";
 import { hasUncommittedWorktreeChanges, headerStageActionLabel, nextHeaderStageMode } from "../header-model";
 import { paneAttentionForThread, panesForThread, setStageMode, spawnThreadPane, stageMode } from "../pty-store";
@@ -40,15 +41,18 @@ import {
   sidebarOpen,
   snoozeSession,
   togglePinSession,
+  workspace,
 } from "../store";
-import { focusRingClass, motionClasses } from "../theme";
+import { focusRingClass, intentRevealClass, motionClasses } from "../theme";
+import { formatCompactDiffStat } from "../triage-model";
 import { Button, CascadeMenu, type CascadeMenuItem, Icon } from "../ui";
 
 export function CenterHeader() {
+  // Trigger fast-tier Git refresh ONLY on session/workspace switch or reconnect — never on streaming updatedAt ticks.
   effect(() => {
     const id = activeSessionId();
-    const updated = activeSnapshot()?.updatedAt;
-    if (id && updated && connectionState() === "online") {
+    const ws = activeThreadMeta()?.worktreePath || workspace();
+    if ((id || ws) && connectionState() === "online") {
       void refreshGitForActive();
     }
   });
@@ -77,6 +81,9 @@ export function CenterHeader() {
     const forgeDiff = activeDiff();
     return { files: forgeDiff.files.length, added: forgeDiff.added, removed: forgeDiff.removed };
   };
+
+  const compactDiff = () =>
+    formatCompactDiffStat({ added: diffTotals().added, removed: diffTotals().removed });
 
   const hasDirtyChanges = () => hasUncommittedWorktreeChanges(gitStatusData());
 
@@ -336,6 +343,16 @@ export function CenterHeader() {
   const terminalActive = () => isPtyThread(activeSessionId()) || stageMode() !== "chat";
   const ptyAttention = () => paneAttentionForThread(activeSessionId());
   const hasBranchMenu = () => branchMenuItems().length > 0 && meta()?.isolation !== "scratch";
+  const canRenameActive = () =>
+    isRegular() && activeSessionId() !== undefined && activeSnapshot() !== undefined && !isBotSessionActive();
+
+  const toggleInspector = () => {
+    if (!isRegular() && !inspectorOpen() && hasDirtyChanges()) {
+      openReview("changes");
+      return;
+    }
+    inspectorOpen.update((v) => !v);
+  };
 
   return (
     <View
@@ -422,62 +439,125 @@ export function CenterHeader() {
               </If>
             </If>
             <If when={!isBotSessionActive() || !isRegular() || (activeSnapshot()?.title !== undefined && activeSnapshot()!.title !== "Bot")}>
-              <Text
-                class={isRegular() ? "min-w-[120px] flex-1 text-[13.5px] font-semibold leading-5 text-foreground" : "min-w-0 flex-1 text-[13.5px] font-semibold leading-5 text-foreground"}
-                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-              >
-                {activeSnapshot()?.title ?? "未命名线程"}
-              </Text>
+              <View class={isRegular() ? "group min-w-[140px] flex-1 flex-row items-center gap-1" : "min-w-0 flex-1 flex-row items-center gap-1"}>
+                <Text
+                  class={isRegular() ? "min-w-[120px] flex-1 text-[13.5px] font-semibold leading-5 text-foreground" : "min-w-0 flex-1 text-[13.5px] font-semibold leading-5 text-foreground"}
+                  style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                >
+                  {activeSnapshot()?.title ?? "未命名线程"}
+                </Text>
+                <If when={canRenameActive()}>
+                  <View class={`shrink-0 ${intentRevealClass}`}>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      class="size-8 min-h-8"
+                      onPress={() => {
+                        const id = activeSessionId();
+                        if (id) renameTargetSessionId.set(id);
+                      }}
+                      accessibilityLabel={ARIA_LABELS.renameActiveThread}
+                      tooltip="重命名线程"
+                    >
+                      <Icon name="edit" size="xs" tone="muted" />
+                    </Button>
+                  </View>
+                </If>
+              </View>
             </If>
           </View>
         </If>
       </View>
 
-      <View class={`max-w-[212px] shrink-0 flex-row items-center ${isRegular() ? "gap-1" : "gap-0"}`}>
-        <If
-          when={hasBranchMenu()}
-          else={(
-            <Button
-              variant="ghost"
-              size="icon"
-              class={iconBtnClass()}
-              disabled
-              accessibilityLabel={branchLabel() ? `Git 分支：${branchLabel()}` : "Git 分支（当前工作区不可切换）"}
-              tooltip={branchLabel() ? `分支：${branchLabel()}` : "当前工作区无可用 Git 分支"}
-            >
-              <Icon name="git-branch" size="sm" tone={branchLabel() ? "muted" : "disabled"} />
-            </Button>
-          )}
-        >
-          <CascadeMenu
-            items={branchMenuItems()}
-            accessibilityLabel={branchLabel() ? `切换 Git 分支（当前：${branchLabel()}）` : "切换 Git 分支"}
-            triggerClass={cascadeTriggerClass(false)}
-            trigger={<Icon name="git-branch" size="sm" tone="muted" />}
-          />
+      <View class={isRegular() ? "shrink-0 flex-row items-center gap-1" : "max-w-[212px] shrink-0 flex-row items-center gap-0"}>
+        <If when={isRegular() || hasBranchMenu()}>
+          <If
+            when={hasBranchMenu()}
+            else={(
+              <Button
+                variant="ghost"
+                size="icon"
+                class={iconBtnClass()}
+                disabled
+                accessibilityLabel={branchLabel() ? `Git 分支：${branchLabel()}` : "Git 分支（当前工作区不可切换）"}
+                tooltip={branchLabel() ? `分支：${branchLabel()}` : "当前工作区无可用 Git 分支"}
+              >
+                <Icon name="git-branch" size="sm" tone={branchLabel() ? "muted" : "disabled"} />
+              </Button>
+            )}
+          >
+            <CascadeMenu
+              items={branchMenuItems()}
+              onOpenChange={(open) => {
+                if (open) void refreshGitForActive({ includeDeferred: true });
+              }}
+              accessibilityLabel={branchLabel() ? `切换 Git 分支（当前：${branchLabel()}）` : "切换 Git 分支"}
+              triggerClass={
+                isRegular() && branchLabel()
+                  ? `min-h-8 max-w-[148px] flex-row items-center gap-1.5 rounded-(--radius) border border-border-subtle bg-surface-soft px-2 py-1 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`
+                  : cascadeTriggerClass(false)
+              }
+              trigger={
+                isRegular() && branchLabel()
+                  ? (
+                    <View class="min-w-0 flex-row items-center gap-1">
+                      <Icon name="git-branch" size="xs" tone="muted" />
+                      <Text
+                        class="min-w-0 font-mono text-[11.5px] leading-4 text-muted-foreground"
+                        style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                      >
+                        {branchLabel()}
+                      </Text>
+                    </View>
+                  )
+                  : <Icon name="git-branch" size="sm" tone="muted" />
+              }
+            />
+          </If>
         </If>
 
-        <Button
-          variant={inspectorOpen() && reviewTab() === "changes" ? "secondary" : "ghost"}
-          size="icon"
-          class={iconBtnClass()}
-          onPress={() => openReview("changes")}
-          accessibilityLabel={
-            hasDirtyChanges()
-              ? `查看代码变更（${diffTotals().files} 个文件，+${diffTotals().added} -${diffTotals().removed}）`
-              : "查看代码变更"
-          }
-          tooltip={
-            diffTotals().files > 0
-              ? `代码变更 +${diffTotals().added} -${diffTotals().removed} (⌘⇧R)`
-              : "代码变更 (⌘⇧R)"
-          }
-        >
-          <Icon name="diff" size="md" tone={hasDirtyChanges() ? "default" : "inherit"} />
-          <If when={hasDirtyChanges()}>
-            <View class="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />
-          </If>
-        </Button>
+        {/* Desktop shows compact Changes chip (+A -R, hiding +0/-0); Mobile folds Changes into the single Review Drawer trigger */}
+        <If when={isRegular()}>
+          <Button
+            variant={inspectorOpen() && reviewTab() === "changes" ? "secondary" : "ghost"}
+            size={compactDiff() ? "xs" : "icon"}
+            class={
+              compactDiff()
+                ? "relative min-h-8 flex-row items-center gap-1 rounded-(--radius) px-2"
+                : iconBtnClass()
+            }
+            onPress={() => openReview("changes")}
+            accessibilityLabel={
+              hasDirtyChanges()
+                ? `查看代码变更（${diffTotals().files} 个文件，+${diffTotals().added} -${diffTotals().removed}）`
+                : "查看代码变更"
+            }
+            tooltip={
+              diffTotals().files > 0
+                ? `代码变更 +${diffTotals().added} -${diffTotals().removed} (⌘⇧R)`
+                : "代码变更 (⌘⇧R)"
+            }
+          >
+            <Icon name="diff" size="md" tone={hasDirtyChanges() ? "default" : "inherit"} />
+            <If when={compactDiff() !== undefined}>
+              <View class="shrink-0 flex-row items-center gap-1">
+                <If when={compactDiff()?.addedLabel !== undefined}>
+                  <Text class="font-mono text-[11px] leading-4 text-muted-foreground">
+                    {compactDiff()!.addedLabel}
+                  </Text>
+                </If>
+                <If when={compactDiff()?.removedLabel !== undefined}>
+                  <Text class="font-mono text-[11px] leading-4 text-danger-foreground">
+                    {compactDiff()!.removedLabel}
+                  </Text>
+                </If>
+              </View>
+            </If>
+            <If when={hasDirtyChanges() && compactDiff() === undefined}>
+              <View class="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />
+            </If>
+          </Button>
+        </If>
 
         <Button
           variant={terminalActive() ? "secondary" : "ghost"}
@@ -531,11 +611,20 @@ export function CenterHeader() {
           variant={inspectorOpen() ? "secondary" : "ghost"}
           size="icon"
           class={iconBtnClass()}
-          onPress={() => inspectorOpen.update((v) => !v)}
-          accessibilityLabel={inspectorOpen() ? "收起审阅抽屉" : "展开审阅抽屉"}
+          onPress={toggleInspector}
+          accessibilityLabel={
+            inspectorOpen()
+              ? "收起审阅抽屉"
+              : !isRegular() && hasDirtyChanges()
+                ? `展开审阅抽屉（有 ${diffTotals().files} 处代码变更）`
+                : "展开审阅抽屉"
+          }
           tooltip="审阅抽屉 (⌘⇧R)"
         >
           <Icon name="panel-right" size="sm" tone={inspectorOpen() ? "default" : "muted"} />
+          <If when={!isRegular() && hasDirtyChanges()}>
+            <View class="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />
+          </If>
         </Button>
 
         <CascadeMenu

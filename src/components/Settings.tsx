@@ -1,4 +1,4 @@
-import { horizontalSizeClass, keymap, Scroll, Text, View } from "nsh";
+import { horizontalSizeClass, keymap, Scroll, setColorScheme, Text, View } from "nsh";
 import { ARIA_LABELS, ariaOpenSettingsSection } from "../copy";
 import { prepareSettingsPage, requestCloseSettings, seedSettingsFormsFromCache } from "../settings";
 import {
@@ -6,6 +6,7 @@ import {
   coreSettings,
   settingsLoadError,
   settingsLoadState,
+  settingsOpen,
   settingsSection,
   type SettingsSection,
 } from "../store";
@@ -95,6 +96,13 @@ function SettingsUnavailable() {
   );
 }
 
+async function handleCloseSettings(): Promise<void> {
+  await requestCloseSettings();
+  if (!settingsOpen()) {
+    setColorScheme(coreSettings()?.theme ?? "system");
+  }
+}
+
 function SettingsRail() {
   return (
     <View
@@ -110,7 +118,7 @@ function SettingsRail() {
           icon="arrow-left"
           class="w-fit px-2"
           label="返回工作台"
-          onPress={() => void requestCloseSettings()}
+          onPress={() => void handleCloseSettings()}
           accessibilityLabel={ARIA_LABELS.backToWorkbench}
         />
         <View class="flex-row items-center gap-2 px-1">
@@ -172,7 +180,7 @@ function CompactSettingsHeader() {
           size="xs"
           icon="arrow-left"
           label="返回"
-          onPress={() => void requestCloseSettings()}
+          onPress={() => void handleCloseSettings()}
           accessibilityLabel={ARIA_LABELS.backToWorkbench}
         />
         <View class="flex-row items-center gap-2">
@@ -235,7 +243,7 @@ export function SettingsScreen() {
     seedSettingsFormsFromCache();
     void prepareSettingsPage();
   });
-  keymap.bind("escape", () => void requestCloseSettings());
+  keymap.bind("escape", () => void handleCloseSettings());
   const isRegular = () => horizontalSizeClass() === "regular";
   return (
     <View class={`h-full w-full overflow-hidden bg-background ${isRegular() ? "flex-row" : "flex-col"}`}>

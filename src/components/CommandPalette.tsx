@@ -1,7 +1,8 @@
-import { Clipboard, horizontalSizeClass, signal, Text, View } from "nsh";
+import { Clipboard, colorScheme, effect, horizontalSizeClass, type KeyEvent, keymap, signal, Text, View } from "nsh";
 import { Command, type CommandItem, Dialog } from "nsh/base";
-import { ARIA_LABELS, ptyReasonLabelZh } from "../copy";
+import { ARIA_LABELS, ptyReasonLabelZh, REASONING_OPTIONS_ZH } from "../copy";
 import { attentionLabel, workspaceDisplayName } from "../fleet";
+import type { ReasoningEffort } from "../protocol";
 import { focusPane, ptyPanes, ptyPresets, setStageMode, spawnThreadPane, stageMode, togglePaneZoom } from "../pty-store";
 import { projectScriptsData } from "../review-store";
 import {
@@ -10,8 +11,10 @@ import {
   activeThreadMeta,
   applyThemePreference,
   attentionFor,
+  closeAllModals,
   commandPaletteOpen,
   compactSession,
+  composerModelOverride,
   composerRunMode,
   connectInfo,
   coreSettings,
@@ -25,27 +28,38 @@ import {
   isPtyThread,
   isSessionPinned,
   jumpToNextBlocked,
+  navHistory,
   openBotSession,
   openNewThreadDialog,
+  openPendingBoard,
   openProjectDialog,
   openReview,
   openSettings,
   projectById,
   projects,
   quickOpenDialogOpen,
+  saveSettings,
+  selectableModels,
   selectSession,
   setPermissionMode,
+  settingsWritable,
   settleAllDone,
   settleSession,
   shortcutsDialogOpen,
   sidebarCollapsed,
   togglePinSession,
+  transcriptSearchOpen,
   visibleSessions,
   workspace,
   workspaceBrowserOpen,
 } from "../store";
-import { showToast } from "../toast";
 import { elevatedShadow, textClasses } from "../theme";
+import { showToast } from "../toast";
+import {
+  groupCommandPaletteItems,
+  resolveThemeToggleTarget,
+  selectRecentThreadIds,
+} from "../triage-model";
 import { Icon, Kbd } from "../ui";
 
 export function CommandPalette() {
@@ -56,8 +70,68 @@ export function CommandPalette() {
     query.set("");
   };
 
+  effect(() => {
+    if (!commandPaletteOpen()) return;
+    return keymap.bind("escape", close, { when: "always", overFocused: true });
+  });
+
+  const handleKeyDown = (event: KeyEvent) => {
+    if (event.key === "Escape" || event.key === "escape") {
+      close();
+    }
+  };
+
   const items = (): CommandItem[] => {
-    const list: CommandItem[] = [
+    const activeId = activeSessionId();
+    const currentScheme = colorScheme();
+    const nextToggleScheme = resolveThemeToggleTarget(currentScheme);
+    const currentModel = composerModelOverride() ?? activeSnapshot()?.model ?? coreSettings()?.model;
+    const currentReasoning = coreSettings()?.reasoningEffort ?? "default";
+    const sessionsList = visibleSessions();
+    const sessionById = new Map(sessionsList.map((session) => [session.id, session]));
+    const recentIds = selectRecentThreadIds(navHistory(), activeId, new Set(sessionById.keys()), 5);
+    const recentIdSet = new Set(recentIds);
+
+    const raw: CommandItem[] = [];
+
+    // 最近线程（来自导航历史）
+    for (const sid of recentIds) {
+      const session = sessionById.get(sid);
+      if (!session) continue;
+      const att = attentionFor(session);
+      const proj = projectById(session.projectId);
+      const scope = proj ? proj.name : workspaceDisplayName(session.originWorkspace || session.workspace);
+      raw.push({
+        id: `session:${session.id}`,
+        label: `${session.title || "未命名线程"} · ${scope}`,
+        group: "最近线程",
+        keywords: ["recent", "最近", scope, attentionLabel(att.state), att.reason, session.model].filter(Boolean),
+        checked: session.id === activeId,
+      });
+    }
+
+    // 常用操作
+    raw.push(
+      {
+        id: "action:open-pending-board",
+        label: fleetCounts().total > 0 ? `打开统一待处理看板 (${fleetCounts().total})` : "打开统一待处理看板",
+        group: "常用操作",
+        keywords: ["triage", "inbox", "pending", "board", "kanban", "待处理", "看板"],
+        shortcut: "mod+shift+p",
+      },
+      {
+        id: "action:toggle-theme",
+        label: nextToggleScheme === "dark" ? "切换浅色/深色主题 · 转为深色" : "切换浅色/深色主题 · 转为浅色",
+        group: "常用操作",
+        keywords: ["theme", "dark", "light", "appearance", "toggle", "切换浅色", "切换深色", "主题", "浅色", "深色"],
+      },
+      {
+        id: "action:transcript-search",
+        label: "对话内搜索 (⌘⇧F)",
+        group: "常用操作",
+        keywords: ["find", "search", "transcript", "message", "对话内搜索", "搜索"],
+        shortcut: "mod+shift+f",
+      },
       {
         id: "action:open-bot",
         label: "打开调度中心（多项目统一入口）",
@@ -97,25 +171,12 @@ export function CommandPalette() {
         shortcut: "mod+p",
       },
       {
-        id: "action:shortcuts",
-        label: "查看快捷键列表",
-        group: "视图",
-        keywords: ["keys", "help", "hotkeys", "shortcuts", "快捷键"],
-        shortcut: "mod+/",
-      },
-      {
         id: "action:settle-all-done",
         label: `一键标记全部已完成 (${fleetCounts().done})`,
         group: "常用操作",
         keywords: ["inbox", "clear", "done", "settle", "已处理"],
         disabled: fleetCounts().done === 0,
       },
-      ...projectScriptsData().slice(0, 12).map((script) => ({
-        id: `script:${script.name}`,
-        label: `运行脚本：${script.name}`,
-        group: "项目脚本",
-        keywords: ["run", "npm", "pnpm", "make", "script", script.command, "脚本"],
-      })),
       {
         id: "action:next-blocked",
         label: `跳转到下一个待处理事项 (${fleetCounts().blocked})`,
@@ -124,33 +185,67 @@ export function CommandPalette() {
         shortcut: "mod+j",
         disabled: fleetCounts().blocked === 0,
       },
+    );
+
+    if (connectInfo()?.restrictWorkspace === false) {
+      raw.push({
+        id: "action:add-workspace",
+        label: "添加工作区目录…",
+        group: "常用操作",
+        keywords: ["project", "folder", "repo", "工作区"],
+      });
+    }
+
+    // 当前线程
+    if (activeId) {
+      const ptyOnly = isPtyThread(activeId);
+      raw.push(
+        {
+          id: "action:settle-active",
+          label: "标记当前线程已处理",
+          group: "当前线程",
+          keywords: ["done", "archive", "inbox", "已处理"],
+        },
+        {
+          id: "action:pin-active",
+          label: isSessionPinned(activeId) ? "取消置顶当前线程" : "置顶当前线程",
+          group: "当前线程",
+          keywords: ["pin", "star", "favorite", "置顶"],
+        },
+      );
+      if (!ptyOnly) {
+        raw.push(
+          {
+            id: "action:compact-active",
+            label: "压缩当前线程上下文",
+            group: "当前线程",
+            keywords: ["compact", "context", "tokens", "压缩"],
+          },
+          {
+            id: "action:fork-active",
+            label: "从当前线程创建分支",
+            group: "当前线程",
+            keywords: ["fork", "branch", "duplicate", "分支"],
+          },
+          {
+            id: "action:export-md",
+            label: "复制当前对话为 Markdown",
+            group: "当前线程",
+            keywords: ["export", "copy", "markdown", "导出"],
+          },
+        );
+      }
+    }
+
+    // 视图
+    raw.push(
       {
-        id: "action:toggle-terminal",
-        label: stageMode() === "chat" ? "展开底部终端" : "收起底部终端",
-        group: "终端",
-        keywords: ["pty", "shell", "herdr", "pane", "终端"],
-        shortcut: "mod+`",
+        id: "action:shortcuts",
+        label: "查看快捷键列表",
+        group: "视图",
+        keywords: ["keys", "help", "hotkeys", "shortcuts", "快捷键"],
+        shortcut: "mod+/",
       },
-      {
-        id: "action:split-terminal-h",
-        label: "向右分屏终端",
-        group: "终端",
-        keywords: ["pane", "split", "herdr", "分屏"],
-        shortcut: "mod+d",
-      },
-      {
-        id: "action:zoom-terminal",
-        label: "放大 / 还原当前终端窗格",
-        group: "终端",
-        keywords: ["pane", "zoom", "maximize", "放大"],
-        shortcut: "mod+shift+z",
-      },
-      ...ptyPresets().map((preset) => ({
-        id: `pty-preset:${preset.id}`,
-        label: `在终端中启动 ${preset.label}`,
-        group: "终端",
-        keywords: ["pty", "cli", "agent", preset.id, "终端"],
-      })),
       {
         id: "action:toggle-review",
         label: inspectorOpen() ? "关闭右侧审阅抽屉" : "打开右侧审阅抽屉",
@@ -188,59 +283,33 @@ export function CommandPalette() {
         group: "视图",
         keywords: ["provider", "model", "theme", "settings", "设置"],
       },
-    ];
+    );
 
-    if (connectInfo()?.restrictWorkspace === false) {
-      list.push({
-        id: "action:add-workspace",
-        label: "添加工作区目录…",
-        group: "常用操作",
-        keywords: ["project", "folder", "repo", "工作区"],
+    // 切换模型
+    for (const model of selectableModels().slice(0, 12)) {
+      raw.push({
+        id: `model:${model}`,
+        label: `切换模型：${model}`,
+        group: "切换模型",
+        keywords: ["model", "llm", "provider", model, "模型"],
+        checked: model === currentModel,
       });
     }
 
-    const activeId = activeSessionId();
-    if (activeId) {
-      const ptyOnly = isPtyThread(activeId);
-      list.push(
-        {
-          id: "action:settle-active",
-          label: "标记当前线程已处理",
-          group: "当前线程",
-          keywords: ["done", "archive", "inbox", "已处理"],
-        },
-        {
-          id: "action:pin-active",
-          label: isSessionPinned(activeId) ? "取消置顶当前线程" : "置顶当前线程",
-          group: "当前线程",
-          keywords: ["pin", "star", "favorite", "置顶"],
-        },
-      );
-      if (!ptyOnly) {
-        list.push(
-          {
-            id: "action:compact-active",
-            label: "压缩当前线程上下文",
-            group: "当前线程",
-            keywords: ["compact", "context", "tokens", "压缩"],
-          },
-          {
-            id: "action:fork-active",
-            label: "从当前线程创建分支",
-            group: "当前线程",
-            keywords: ["fork", "branch", "duplicate", "分支"],
-          },
-          {
-            id: "action:export-md",
-            label: "复制当前对话为 Markdown",
-            group: "当前线程",
-            keywords: ["export", "copy", "markdown", "导出"],
-          },
-        );
-      }
+    // 推理深度
+    for (const opt of REASONING_OPTIONS_ZH) {
+      raw.push({
+        id: `reasoning:${opt.value}`,
+        label: `推理深度：${opt.title}`,
+        group: "推理深度",
+        keywords: ["reasoning", "effort", "thinking", opt.value, opt.title, "推理"],
+        checked: currentReasoning === opt.value,
+        disabled: !settingsWritable(),
+      });
     }
 
-    list.push(
+    // 偏好设置
+    raw.push(
       {
         id: "mode:build",
         label: "运行模式：构建 (Build)",
@@ -297,6 +366,79 @@ export function CommandPalette() {
         keywords: ["appearance", "theme", "dark", "深色"],
         checked: coreSettings()?.theme === "dark",
       },
+    );
+
+    // 项目脚本
+    for (const script of projectScriptsData().slice(0, 12)) {
+      raw.push({
+        id: `script:${script.name}`,
+        label: `运行脚本：${script.name}`,
+        group: "项目脚本",
+        keywords: ["run", "npm", "pnpm", "make", "script", script.command, "脚本"],
+      });
+    }
+
+    // 终端
+    raw.push(
+      {
+        id: "action:toggle-terminal",
+        label: stageMode() === "chat" ? "展开底部终端" : "收起底部终端",
+        group: "终端",
+        keywords: ["pty", "shell", "herdr", "pane", "终端"],
+        shortcut: "mod+`",
+      },
+      {
+        id: "action:split-terminal-h",
+        label: "向右分屏终端",
+        group: "终端",
+        keywords: ["pane", "split", "herdr", "分屏"],
+        shortcut: "mod+d",
+      },
+      {
+        id: "action:zoom-terminal",
+        label: "放大 / 还原当前终端窗格",
+        group: "终端",
+        keywords: ["pane", "zoom", "maximize", "放大"],
+        shortcut: "mod+shift+z",
+      },
+      ...ptyPresets().map((preset) => ({
+        id: `pty-preset:${preset.id}`,
+        label: `在终端中启动 ${preset.label}`,
+        group: "终端",
+        keywords: ["pty", "cli", "agent", preset.id, "终端"],
+      })),
+    );
+
+    // 活跃终端
+    for (const pane of ptyPanes()) {
+      raw.push({
+        id: `pane:${pane.id}`,
+        label: `${pane.title} · ${ptyReasonLabelZh(pane.reason)}`,
+        group: "活跃终端",
+        keywords: [pane.command, pane.cwd, pane.state, pane.preset],
+      });
+    }
+
+    // 项目
+    for (const project of projects()) {
+      raw.push(
+        {
+          id: `project-new-thread:${project.id}`,
+          label: `在项目中新建线程：${project.name}`,
+          group: "项目",
+          keywords: [project.id, project.name, workspaceDisplayName(project.primaryWorkspace), "memory", "isolated", "项目"],
+        },
+        {
+          id: `project-edit:${project.id}`,
+          label: `编辑项目：${project.name}`,
+          group: "项目",
+          keywords: [project.id, project.name, "folders", "settings", "编辑"],
+        },
+      );
+    }
+
+    // 设置
+    raw.push(
       {
         id: "settings:superagent",
         label: "设置：超级代理与角色配置",
@@ -317,37 +459,13 @@ export function CommandPalette() {
       },
     );
 
-    for (const pane of ptyPanes()) {
-      list.push({
-        id: `pane:${pane.id}`,
-        label: `${pane.title} · ${ptyReasonLabelZh(pane.reason)}`,
-        group: "活跃终端",
-        keywords: [pane.command, pane.cwd, pane.state, pane.preset],
-      });
-    }
-
-    for (const project of projects()) {
-      list.push(
-        {
-          id: `project-new-thread:${project.id}`,
-          label: `在项目中新建线程：${project.name}`,
-          group: "项目",
-          keywords: [project.id, project.name, workspaceDisplayName(project.primaryWorkspace), "memory", "isolated", "项目"],
-        },
-        {
-          id: `project-edit:${project.id}`,
-          label: `编辑项目：${project.name}`,
-          group: "项目",
-          keywords: [project.id, project.name, "folders", "settings", "编辑"],
-        },
-      );
-    }
-
-    for (const session of visibleSessions()) {
+    // 全部线程（跳过已在「最近线程」中展示的条目以避免重复）
+    for (const session of sessionsList) {
+      if (recentIdSet.has(session.id)) continue;
       const att = attentionFor(session);
       const proj = projectById(session.projectId);
       const groupName = proj ? `项目 · ${proj.name}` : `线程 · ${workspaceDisplayName(session.originWorkspace || session.workspace)}`;
-      list.push({
+      raw.push({
         id: `session:${session.id}`,
         label: session.title || "未命名线程",
         group: groupName,
@@ -356,25 +474,41 @@ export function CommandPalette() {
       });
     }
 
-    return list;
+    return groupCommandPaletteItems(raw);
   };
 
   const handleSelect = (id: string) => {
     close();
-    if (id === "action:open-bot") void openBotSession();
-    else if (id === "action:new-thread-dialog") openNewThreadDialog();
-    else if (id === "action:new-project") openProjectDialog();
-    else if (id.startsWith("project-new-thread:")) {
+    if (id === "action:open-pending-board") openPendingBoard();
+    else if (id === "action:toggle-theme") {
+      const next = resolveThemeToggleTarget(colorScheme());
+      void applyThemePreference(next);
+      showToast(next === "dark" ? "已切换为深色主题" : "已切换为浅色主题");
+    } else if (id === "action:transcript-search") {
+      transcriptSearchOpen.set(true);
+    } else if (id === "action:open-bot") void openBotSession();
+    else if (id === "action:new-thread-dialog") {
+      closeAllModals("newThread");
+      openNewThreadDialog();
+    } else if (id === "action:new-project") {
+      closeAllModals("project");
+      openProjectDialog();
+    } else if (id.startsWith("project-new-thread:")) {
       const pid = id.slice("project-new-thread:".length);
       const proj = projectById(pid);
+      closeAllModals("newThread");
       openNewThreadDialog(proj?.primaryWorkspace, pid);
     } else if (id.startsWith("project-edit:")) {
+      closeAllModals("project");
       openProjectDialog(id.slice("project-edit:".length));
-    } else if (id === "action:quick-open-file") quickOpenDialogOpen.set(true);
-    else if (id === "action:shortcuts") shortcutsDialogOpen.set(true);
-    else if (id === "action:settle-all-done") {
-      const n = settleAllDone();
-      if (n > 0) showToast(`已标记 ${n} 个已完成线程为已处理`);
+    } else if (id === "action:quick-open-file") {
+      closeAllModals("quickOpen");
+      quickOpenDialogOpen.set(true);
+    } else if (id === "action:shortcuts") {
+      closeAllModals("shortcuts");
+      shortcutsDialogOpen.set(true);
+    } else if (id === "action:settle-all-done") {
+      settleAllDone();
     } else if (id.startsWith("script:")) {
       const name = id.slice("script:".length);
       const script = projectScriptsData().find((s) => s.name === name);
@@ -413,8 +547,10 @@ export function CommandPalette() {
     else if (id === "settings:superagent") openSettings("superagent");
     else if (id === "settings:integrations") openSettings("integrations");
     else if (id === "settings:security") openSettings("security");
-    else if (id === "action:add-workspace") workspaceBrowserOpen.set(true);
-    else if (id === "action:settle-active") {
+    else if (id === "action:add-workspace") {
+      closeAllModals("workspaceBrowser");
+      workspaceBrowserOpen.set(true);
+    } else if (id === "action:settle-active") {
       const activeId = activeSessionId();
       if (activeId) settleSession(activeId);
     } else if (id === "action:pin-active") {
@@ -429,15 +565,34 @@ export function CommandPalette() {
     } else if (id === "action:export-md") {
       const md = exportActiveSessionMarkdown();
       if (md) void Clipboard.writeText(md);
+    } else if (id.startsWith("model:")) {
+      const model = id.slice("model:".length);
+      composerModelOverride.set(model);
+      showToast(`已切换模型：${model}`);
+    } else if (id.startsWith("reasoning:")) {
+      const value = id.slice("reasoning:".length) as ReasoningEffort;
+      const opt = REASONING_OPTIONS_ZH.find((item) => item.value === value);
+      if (settingsWritable()) {
+        void saveSettings({ settings: { reasoningEffort: value } }).then(
+          () => showToast(`推理深度已设为：${opt?.title ?? value}`),
+          () => showToast("更新推理深度失败", { tone: "danger" }),
+        );
+      }
     } else if (id === "mode:build") composerRunMode.set("build");
     else if (id === "mode:plan") composerRunMode.set("plan");
     else if (id === "perm:unrestricted") void setPermissionMode("unrestricted");
     else if (id === "perm:workspace") void setPermissionMode("workspace");
     else if (id === "perm:readonly") void setPermissionMode("readonly");
-    else if (id === "theme:system") void applyThemePreference("system");
-    else if (id === "theme:light") void applyThemePreference("light");
-    else if (id === "theme:dark") void applyThemePreference("dark");
-    else if (id.startsWith("pane:")) {
+    else if (id === "theme:system") {
+      void applyThemePreference("system");
+      showToast("已切换为跟随系统主题");
+    } else if (id === "theme:light") {
+      void applyThemePreference("light");
+      showToast("已切换为浅色主题");
+    } else if (id === "theme:dark") {
+      void applyThemePreference("dark");
+      showToast("已切换为深色主题");
+    } else if (id.startsWith("pane:")) {
       const paneId = id.slice("pane:".length);
       const pane = ptyPanes().find((p) => p.id === paneId);
       if (pane?.threadId) void selectSession(pane.threadId);
@@ -453,14 +608,18 @@ export function CommandPalette() {
     <Dialog
       open={commandPaletteOpen()}
       animation="fade"
+      closeOnEscape
       accessibilityLabel={ARIA_LABELS.commandPalette}
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
+      onCancel={close}
       backdropClass="bg-black/35"
       class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-20 px-4" : "mt-6 px-2.5"}`}
     >
       <View
+        captureKeys={["escape"]}
+        onKeyDown={handleKeyDown}
         class="overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
         style={{ boxShadow: elevatedShadow() }}
       >

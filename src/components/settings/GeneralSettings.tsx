@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { setColorScheme, Text, View } from "nsh";
 import { Radio, RadioGroup } from "nsh/base";
 import {
   ARIA_LABELS,
@@ -9,6 +9,7 @@ import {
 } from "../../copy";
 import type { PermissionPreference, ReasoningEffort, ThemePreference } from "../../protocol";
 import {
+  adoptGeneralSettings,
   generalDirty,
   generalDraft,
   generalFieldErrors,
@@ -19,7 +20,7 @@ import {
   saveGeneralSettings,
   updateGeneralDraft,
 } from "../../settings";
-import { settingsWritable } from "../../store";
+import { applyThemePreference, coreSettings, settingsWritable } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
 import {
   Button,
@@ -89,6 +90,38 @@ function PermissionCards(props: { disabled?: boolean }) {
 
 export function GeneralSettings() {
   const disabled = () => !generalLoaded() || !settingsWritable() || generalStatus().state === "saving";
+
+  const hasNonThemeChanges = () => {
+    const current = coreSettings();
+    const draft = generalDraft();
+    if (!current) return false;
+    return (
+      draft.defaultPermission !== (current.defaultPermission ?? "workspace") ||
+      draft.reasoningEffort !== (current.reasoningEffort ?? "default") ||
+      draft.requestTimeoutMs !== String(current.requestTimeoutMs) ||
+      draft.contextBudgetTokens !== (current.contextBudgetTokens == null ? "" : String(current.contextBudgetTokens)) ||
+      draft.contextBudgetChars !== String(current.contextBudgetChars)
+    );
+  };
+
+  const handleThemeChange = (value: string) => {
+    const nextTheme = value as ThemePreference;
+    setColorScheme(nextTheme);
+    updateGeneralDraft({ theme: nextTheme });
+    if (!settingsWritable()) return;
+    void applyThemePreference(nextTheme).then(() => {
+      const latest = coreSettings();
+      if (latest && !hasNonThemeChanges() && generalDraft().theme === nextTheme) {
+        adoptGeneralSettings(latest, true);
+      }
+    });
+  };
+
+  const handleReset = () => {
+    resetGeneralDraft();
+    setColorScheme(coreSettings()?.theme ?? "system");
+  };
+
   return (
     <View class="gap-5">
       <ValidationList errors={generalValidation()} />
@@ -105,7 +138,7 @@ export function GeneralSettings() {
               value={generalDraft().theme}
               options={THEME_OPTIONS_ZH}
               disabled={disabled()}
-              onChange={(value) => updateGeneralDraft({ theme: value as ThemePreference })}
+              onChange={handleThemeChange}
             />
           </Field>
 
@@ -227,7 +260,7 @@ export function GeneralSettings() {
               size="sm"
               label="重置"
               disabled={!generalDirty() || disabled()}
-              onPress={resetGeneralDraft}
+              onPress={handleReset}
             />
             <SaveStatusLine status={generalStatus()} idleText={generalDirty() ? "有未保存更改" : ""} />
           </View>
