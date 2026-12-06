@@ -1,4 +1,4 @@
-import { batch, computed, effect, setColorScheme, signal, Storage } from "nsh";
+import { batch, computed, effect, setColorScheme, setTheme, signal, Storage } from "nsh";
 import { describeToolTitleZh, ptyReasonLabelZh } from "./copy";
 import {
   type AggregatedFileChange,
@@ -81,6 +81,12 @@ import {
   type WorkItem,
   type WorkspaceDirectoryPage,
 } from "./protocol";
+import {
+  normalizeThemePreset,
+  resolveRuntimeTheme,
+  THEME_PRESET_STORAGE_KEY,
+  type ThemePreset,
+} from "./theme-presets";
 
 export type { ThreadIsolation, ThreadMeta };
 import {
@@ -301,6 +307,36 @@ export function setViewportSize(width: number, height: number): void {
     setViewportHeight(height);
   });
 }
+
+function readLocalStorageItem(key: string): string | undefined {
+  try {
+    const win = readViewportWin() as { localStorage?: { getItem?: (k: string) => string | null } } | undefined;
+    const value = win?.localStorage?.getItem?.(key);
+    return typeof value === "string" ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeLocalStorageItem(key: string, value: string): void {
+  try {
+    const win = readViewportWin() as { localStorage?: { setItem?: (k: string, v: string) => void } } | undefined;
+    win?.localStorage?.setItem?.(key, value);
+  } catch {
+    // Ignore storage access errors in restricted contexts.
+  }
+}
+
+const initialThemePreset = normalizeThemePreset(readLocalStorageItem(THEME_PRESET_STORAGE_KEY));
+export const themePreset = signal<ThemePreset>(initialThemePreset);
+let themePresetTouched = false;
+if (initialThemePreset !== "default") {
+  try {
+    setTheme(resolveRuntimeTheme(initialThemePreset));
+  } catch {
+    // Keep built-in theme if runtime theme initialization fails before mount.
+  }
+}
 export const connectionState = signal<ConnectionState>("connecting");
 export const socketState = signal<SocketState>("connecting");
 export const connectInfo = signal<ConnectResponse | undefined>();
@@ -512,6 +548,17 @@ function persistFleetMeta(): void {
 
 async function hydrateFleetMeta(): Promise<void> {
   try {
+    if (!themePresetTouched) {
+      const storedPreset = await Storage.getItem(THEME_PRESET_STORAGE_KEY);
+      if (storedPreset !== null && storedPreset !== undefined && !themePresetTouched) {
+        const nextPreset = normalizeThemePreset(storedPreset);
+        if (nextPreset !== themePreset()) {
+          themePreset.set(nextPreset);
+          writeLocalStorageItem(THEME_PRESET_STORAGE_KEY, nextPreset);
+        }
+        if (nextPreset !== "default") setTheme(resolveRuntimeTheme(nextPreset));
+      }
+    }
     const raw = await Storage.getItem(STORAGE_FLEET_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw) as PersistedFleetMeta;
@@ -2683,6 +2730,17 @@ export async function applyThemePreference(theme: ThemePreference): Promise<void
   }
 }
 
+export function applyThemePreset(preset: ThemePreset): void {
+  const next = normalizeThemePreset(preset);
+  themePresetTouched = true;
+  themePreset.set(next);
+  setTheme(resolveRuntimeTheme(next));
+  writeLocalStorageItem(THEME_PRESET_STORAGE_KEY, next);
+  void Storage.setItem(THEME_PRESET_STORAGE_KEY, next).catch(() => {
+    // Storage quota or private browsing errors should not interrupt the workbench.
+  });
+}
+
 export async function setPermissionMode(mode: PermissionPreference): Promise<void> {
   if (isBusy("permission")) return;
   permissionMode.set(mode);
@@ -4217,6 +4275,13 @@ function bindFleetSync(): void {
 }
 
 export async function boot(): Promise<void> {
+  if (themePreset() !== "default") {
+    try {
+      setTheme(resolveRuntimeTheme(themePreset()));
+    } catch {
+      // Ignore if runtime theme hook is unavailable in test hosts.
+    }
+  }
   bindFleetSync();
   bindNetworkLifecycle();
   bindComposerPersistence();

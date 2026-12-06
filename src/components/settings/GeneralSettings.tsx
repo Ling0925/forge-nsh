@@ -1,5 +1,5 @@
-import { setColorScheme, Text, View } from "nsh";
-import { Radio, RadioGroup } from "nsh/base";
+import { colorScheme, setColorScheme, Text, View } from "nsh";
+import { Button as BaseButton, Radio, RadioGroup } from "nsh/base";
 import {
   ARIA_LABELS,
   ariaPermissionOption,
@@ -20,8 +20,9 @@ import {
   saveGeneralSettings,
   updateGeneralDraft,
 } from "../../settings";
-import { applyThemePreference, coreSettings, settingsWritable } from "../../store";
+import { applyThemePreference, applyThemePreset, coreSettings, settingsWritable, themePreset } from "../../store";
 import { focusRingClass, motionClasses, subtleShadow, textClasses } from "../../theme";
+import { THEME_PRESETS } from "../../theme-presets";
 import {
   Button,
   Icon,
@@ -132,6 +133,45 @@ export function GeneralSettings() {
             disabled={disabled()}
             onChange={handleThemeChange}
           />
+        </Field>
+
+        <Field label="配色方案">
+          <View class="flex-row flex-wrap gap-2.5" role="radiogroup" accessibilityLabel="配色方案">
+            {THEME_PRESETS.map((preset) => {
+              const active = () => themePreset() === preset.id;
+              const dots = () => (colorScheme() === "dark" ? preset.swatches.dark : preset.swatches.light);
+              return (
+                <BaseButton
+                  role="radio"
+                  selected={active()}
+                  accessibilityLabel={`配色方案：${preset.label}`}
+                  onPress={() => applyThemePreset(preset.id)}
+                  class={`min-h-10 min-w-[136px] flex-1 flex-row items-center justify-between gap-2.5 rounded-(--radius-lg) border px-3.5 py-2.5 ${motionClasses.color} ${focusRingClass} ${
+                    active()
+                      ? "border-border-strong bg-surface-soft"
+                      : "border-border bg-background hover:bg-surface-hover"
+                  }`}
+                >
+                  <View class="flex-row items-center gap-2.5">
+                    <View class="flex-row items-center gap-1">
+                      {dots().map((hex) => (
+                        <View
+                          class="size-3 rounded-full border border-border/70"
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                    </View>
+                    <Text class={`text-[13px] leading-4 ${active() ? "font-semibold text-foreground" : "font-medium text-foreground"}`}>
+                      {preset.label}
+                    </Text>
+                  </View>
+                  <If when={active()}>
+                    <Icon name="check" size="xs" tone="accent" />
+                  </If>
+                </BaseButton>
+              );
+            })}
+          </View>
         </Field>
 
         <Field label="默认执行权限">

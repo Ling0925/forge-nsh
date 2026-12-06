@@ -123,6 +123,7 @@ export const Storage = {
 };
 
 export function setColorScheme() {}
+export function setTheme() {}
 export const UrlScheme = { url: () => undefined };
 `,
       };
@@ -3756,6 +3757,82 @@ describe("Responsive 3-tier workbench layout and self-measuring header density",
       const src = await readFile(join(REPO_ROOT, rel), "utf8");
       assert.match(src, /computeModalLayout/, `${rel} should use computeModalLayout`);
       assert.match(src, /viewportHeight/, `${rel} should read viewportHeight`);
+    }
+  });
+});
+
+describe("Claude independent theme preset & WCAG AA contrast", () => {
+  it("keeps src/theme-presets.ts pure TypeScript with 100% nsh.json token key parity", async () => {
+    const presetSrc = await readFile(join(REPO_ROOT, "src/theme-presets.ts"), "utf8");
+    assert.doesNotMatch(presetSrc, /from\s+["']nsh/);
+
+    const mod = await import("../src/theme-presets.ts");
+    const nshConfig = JSON.parse(await readFile(join(REPO_ROOT, "nsh.json"), "utf8"));
+
+    assert.equal(mod.normalizeThemePreset("claude"), "claude");
+    assert.equal(mod.normalizeThemePreset("default"), "default");
+    assert.equal(mod.normalizeThemePreset("unknown"), "default");
+    assert.equal(mod.resolveRuntimeTheme("default"), null);
+    assert.equal(mod.resolveRuntimeTheme("claude"), mod.CLAUDE_THEME);
+    assert.deepEqual(
+      mod.THEME_PRESETS.map((p) => p.id),
+      ["default", "claude"],
+    );
+
+    for (const section of ["theme", "light", "dark"]) {
+      const expectedKeys = Object.keys(nshConfig.theme.cssVars[section]).sort();
+      const actualKeys = Object.keys(mod.CLAUDE_THEME.cssVars[section]).sort();
+      assert.deepEqual(actualKeys, expectedKeys, `Token key mismatch in CLAUDE_THEME.cssVars.${section}`);
+      for (const key of actualKeys) {
+        assert.equal(typeof mod.CLAUDE_THEME.cssVars[section][key], "string");
+      }
+    }
+  });
+
+  it("satisfies WCAG AA contrast across Claude Light and Claude Dark palettes", async () => {
+    const { CLAUDE_THEME } = await import("../src/theme-presets.ts");
+    for (const [mode, palette] of [
+      ["light", CLAUDE_THEME.cssVars.light],
+      ["dark", CLAUDE_THEME.cssVars.dark],
+    ]) {
+      assert.ok(contrastRatio(palette.foreground, palette.background) >= 7, `${mode} foreground/background < 7:1`);
+      assert.ok(contrastRatio(palette.foreground, palette.card) >= 7, `${mode} foreground/card < 7:1`);
+      assert.ok(contrastRatio(palette.foreground, palette.sidebar) >= 7, `${mode} foreground/sidebar < 7:1`);
+      assert.ok(contrastRatio(palette.foreground, palette["surface-composer"]) >= 7, `${mode} foreground/surface-composer < 7:1`);
+      assert.ok(contrastRatio(palette["muted-foreground"], palette.background) >= 4.5, `${mode} muted/background < 4.5:1`);
+      assert.ok(contrastRatio(palette["muted-foreground"], palette.card) >= 4.5, `${mode} muted/card < 4.5:1`);
+      assert.ok(contrastRatio(palette["dim-foreground"], palette.background) >= 4.5, `${mode} dim/background < 4.5:1`);
+      assert.ok(contrastRatio(palette["primary-foreground"], palette.primary) >= 4.5, `${mode} primary-fg/primary < 4.5:1`);
+      assert.ok(contrastRatio(palette["accent-text"], palette.background) >= 4.5, `${mode} accent-text/background < 4.5:1`);
+      assert.ok(contrastRatio(palette["accent-text"], palette["primary-soft"]) >= 4.5, `${mode} accent-text/primary-soft < 4.5:1`);
+      assert.ok(contrastRatio(palette["accent-text"], palette["surface-soft"]) >= 4.5, `${mode} accent-text/surface-soft < 4.5:1`);
+      assert.ok(contrastRatio(palette["danger-foreground"], palette.background) >= 4.5, `${mode} danger/background < 4.5:1`);
+      assert.ok(contrastRatio(palette["danger-foreground"], palette["danger-soft"]) >= 4.5, `${mode} danger/danger-soft < 4.5:1`);
+      assert.ok(contrastRatio(palette["terminal-fg"], palette["terminal-bg"]) >= 7, `${mode} terminal < 7:1`);
+    }
+  });
+
+  it("wires runtime setTheme preset switching and persistence cleanly without design guardrail violations", async () => {
+    const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+    const generalSrc = await readFile(join(REPO_ROOT, "src/components/settings/GeneralSettings.tsx"), "utf8");
+    const headerSrc = await readFile(join(REPO_ROOT, "src/components/CenterHeader.tsx"), "utf8");
+    const paletteSrc = await readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8");
+
+    assert.match(storeSrc, /setTheme\(resolveRuntimeTheme\(/);
+    assert.match(storeSrc, /THEME_PRESET_STORAGE_KEY/);
+    assert.match(generalSrc, /applyThemePreset/);
+    assert.match(generalSrc, /配色方案/);
+    assert.match(headerSrc, /id:\s*"theme-preset"/);
+    assert.match(headerSrc, /id:\s*"preset-claude"/);
+    assert.match(paletteSrc, /id:\s*"theme-preset:claude"/);
+
+    for (const [name, src] of [
+      ["GeneralSettings.tsx", generalSrc],
+      ["CenterHeader.tsx", headerSrc],
+      ["CommandPalette.tsx", paletteSrc],
+    ]) {
+      assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false, `${name} must not use bare text-primary`);
+      assert.doesNotMatch(src, /bg-gradient-/, `${name} must not use gradients`);
     }
   });
 });

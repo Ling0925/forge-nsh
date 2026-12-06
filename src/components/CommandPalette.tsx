@@ -11,6 +11,7 @@ import {
   activeSnapshot,
   activeThreadMeta,
   applyThemePreference,
+  applyThemePreset,
   attentionFor,
   closeAllModals,
   commandPaletteOpen,
@@ -48,6 +49,7 @@ import {
   settleSession,
   shortcutsDialogOpen,
   sidebarCollapsed,
+  themePreset,
   togglePinSession,
   transcriptSearchOpen,
   viewportHeight,
@@ -367,6 +369,20 @@ export function CommandPalette() {
         keywords: ["appearance", "theme", "dark", "深色"],
         checked: coreSettings()?.theme === "dark",
       },
+      {
+        id: "theme-preset:default",
+        label: "配色方案：默认",
+        group: "偏好设置",
+        keywords: ["appearance", "theme", "preset", "default", "palette", "配色", "默认", "主题"],
+        checked: themePreset() === "default",
+      },
+      {
+        id: "theme-preset:claude",
+        label: "配色方案：Claude",
+        group: "偏好设置",
+        keywords: ["appearance", "theme", "preset", "claude", "anthropic", "warm", "terracotta", "配色", "主题"],
+        checked: themePreset() === "claude",
+      },
     );
 
     // 项目脚本
@@ -603,6 +619,12 @@ export function CommandPalette() {
     } else if (id === "theme:dark") {
       void applyThemePreference("dark");
       showToast("已切换为深色主题");
+    } else if (id === "theme-preset:default") {
+      applyThemePreset("default");
+      showToast("已切换为默认配色");
+    } else if (id === "theme-preset:claude") {
+      applyThemePreset("claude");
+      showToast("已切换为 Claude 配色");
     } else if (id.startsWith("pane:")) {
       const paneId = id.slice("pane:".length);
       const pane = ptyPanes().find((p) => p.id === paneId);
