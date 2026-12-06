@@ -642,7 +642,9 @@ export function TerminalPane(props: {
               <BaseButton
                 onPress={() => sendRaw(key.seq)}
                 accessibilityLabel={key.title}
-                class={`rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                class={`items-center justify-center rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${
+                  isRegular() ? "min-w-7" : "min-w-9"
+                } ${motionClasses.color} ${focusRingClass}`}
                 style={{ minHeight: isRegular() ? 28 : 36 }}
               >
                 <Text class="font-mono text-[11px] font-medium leading-4 text-foreground">
@@ -653,7 +655,9 @@ export function TerminalPane(props: {
             <BaseButton
               onPress={fitScreenNow}
               accessibilityLabel={ARIA_LABELS.terminalFit}
-              class={`rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              class={`items-center justify-center rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${
+                isRegular() ? "" : "min-w-9"
+              } ${motionClasses.color} ${focusRingClass}`}
               style={{ minHeight: isRegular() ? 28 : 36 }}
             >
               <Text class="font-mono text-[11px] font-medium leading-4 text-muted-foreground">适配</Text>
@@ -661,7 +665,9 @@ export function TerminalPane(props: {
             <BaseButton
               onPress={() => void copyScreenTail()}
               accessibilityLabel={ARIA_LABELS.terminalCopyTail}
-              class={`rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              class={`items-center justify-center rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${
+                isRegular() ? "" : "min-w-9"
+              } ${motionClasses.color} ${focusRingClass}`}
               style={{ minHeight: isRegular() ? 28 : 36 }}
             >
               <Text class="font-mono text-[11px] font-medium leading-4 text-muted-foreground">
@@ -671,7 +677,9 @@ export function TerminalPane(props: {
             <BaseButton
               onPress={() => void handoffToChat(hasFailedExit())}
               accessibilityLabel={hasFailedExit() ? ARIA_LABELS.terminalAskFixError : ARIA_LABELS.terminalSendToChat}
-              class={`rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              class={`items-center justify-center rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${
+                isRegular() ? "" : "min-w-9"
+              } ${motionClasses.color} ${focusRingClass}`}
               style={{ minHeight: isRegular() ? 28 : 36 }}
             >
               <Text class="font-mono text-[11px] font-medium leading-4 text-foreground">

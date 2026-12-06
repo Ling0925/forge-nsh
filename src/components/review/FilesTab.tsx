@@ -63,6 +63,7 @@ export function FilesTab() {
   let editorRef: EditorRef | undefined;
   let queuedJumpZeroBased: number | undefined;
   let lastSyncedRoot = "";
+  let ancestorSyncSeq = 0;
   const requestedAncestorDirs = new Set<string>();
 
   const editing = signal(false);
@@ -87,7 +88,9 @@ export function FilesTab() {
   effect(() => {
     const id = activeSessionId();
     if (inspectorOpen() && reviewTab() === "files" && (id || selectedFilePath()) && !fileRootPath()) {
-      void loadWorkspaceDirectory();
+      queueMicrotask(() => {
+        if (!fileRootPath()) void loadWorkspaceDirectory();
+      });
     }
   });
 
@@ -123,7 +126,7 @@ export function FilesTab() {
     return root.startsWith("/");
   };
 
-  // Sync-expand ancestor directories when a file is opened via Ctrl+P or openWorkspaceFileAtLine.
+  // Sync-expand ancestor directories sequentially when a file is opened via Ctrl+P or openWorkspaceFileAtLine.
   effect(() => {
     const open = inspectorOpen();
     const tab = reviewTab();
@@ -133,10 +136,13 @@ export function FilesTab() {
     if (root !== lastSyncedRoot) {
       lastSyncedRoot = root;
       requestedAncestorDirs.clear();
+      ancestorSyncSeq += 1;
     }
     if (!open || tab !== "files" || !sel) return;
     if (!root) {
-      void loadWorkspaceDirectory();
+      queueMicrotask(() => {
+        if (!fileRootPath()) void loadWorkspaceDirectory();
+      });
       return;
     }
     const ancestors = ancestorDirectoriesForFile(sel, root, treeUsesAbsolutePaths());
@@ -147,12 +153,24 @@ export function FilesTab() {
     if (missingExpanded.length > 0) {
       fileExpandedDirs.set([...currentExpanded, ...missingExpanded]);
     }
-    for (const dir of ancestors) {
-      if (!entriesMap[dir] && !requestedAncestorDirs.has(dir)) {
-        requestedAncestorDirs.add(dir);
-        void loadWorkspaceDirectory(dir);
-      }
-    }
+    const missingDirs = ancestors.filter((dir) => !entriesMap[dir] && !requestedAncestorDirs.has(dir));
+    if (missingDirs.length === 0) return;
+
+    const syncSeq = ++ancestorSyncSeq;
+    queueMicrotask(() => {
+      void (async () => {
+        for (const dir of missingDirs) {
+          if (syncSeq !== ancestorSyncSeq) return;
+          if (fileEntriesByDir()[dir] || requestedAncestorDirs.has(dir)) continue;
+          requestedAncestorDirs.add(dir);
+          try {
+            await loadWorkspaceDirectory(dir);
+          } finally {
+            if (!fileEntriesByDir()[dir]) requestedAncestorDirs.delete(dir);
+          }
+        }
+      })();
+    });
   });
 
   const isDirty = () => editing() && editDraft() !== (filePreview()?.content ?? "");

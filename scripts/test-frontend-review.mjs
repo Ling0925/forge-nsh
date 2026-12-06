@@ -215,6 +215,7 @@ describe("Phase 2B Track C wiring & design guardrails", () => {
     assert.match(paneSrc, /compactActions/);
     assert.match(paneSrc, /overflowMenuItems/);
     assert.match(paneSrc, /CascadeMenu/);
+    assert.match(paneSrc, /MOBILE_QUICK_KEYS\.map[\s\S]{0,450}min-w-9/);
 
     const dockSrc = await readFile(join(REPO_ROOT, "src/components/terminal/TerminalDock.tsx"), "utf8");
     assert.match(dockSrc, /singleUnifiedPane/);
@@ -260,6 +261,8 @@ describe("Phase 2B Track C wiring & design guardrails", () => {
     assert.match(filesSrc, /目录树/);
     assert.match(filesSrc, /ancestorDirectoriesForFile/);
     assert.match(filesSrc, /resolveTreeFileId/);
+    assert.match(filesSrc, /for \(const dir of missingDirs\)[\s\S]{0,360}await loadWorkspaceDirectory\(dir\)/);
+    assert.doesNotMatch(filesSrc, /for \(const dir of ancestors\)[\s\S]{0,200}void loadWorkspaceDirectory\(dir\)/);
     assert.match(filesSrc, /pendingJumpLine/);
     assert.match(filesSrc, /goToLine\(/);
     assert.match(filesSrc, /onSelectionChange=/);
