@@ -1,21 +1,39 @@
 import { Clipboard, createMotion, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Collapsible, TextView } from "nsh/base";
+import {
+  Button as BaseButton,
+  Collapsible,
+  type MarkdownExtension,
+  TextView,
+  type TextViewCodeAction,
+  type TextViewCodeActionEvent,
+  type TextViewCustomNode,
+} from "nsh/base";
+import { ARIA_LABELS, ariaOpenFileAtLine } from "../../copy";
 import { formatTime, oneLine } from "../../format";
 import type { MessageCitation } from "../../protocol";
+import { ptySendInput } from "../../pty-client";
+import { activePaneId, focusPane, panesForThread, setStageMode, spawnThreadPane, stageMode } from "../../pty-store";
+import { openWorkspaceFileAtLine } from "../../review-store";
 import {
   activeRun,
   activeSessionId,
+  activeSnapshot,
   activeStatus,
+  activeThreadMeta,
   activeWorking,
+  composerText,
   connectionState,
+  focusComposer,
   forkSession,
+  insertTextIntoComposer,
   isBotSessionActive,
   isBusy,
   isPtyThread,
   sendDirectPrompt,
   showLiveWorking,
+  workspace,
 } from "../../store";
-import { focusRingClass, intentRevealClass, markdownClasses, motionClasses, textClasses } from "../../theme";
+import { focusRingClass, intentRevealClass, markdownClasses, motionClasses } from "../../theme";
 import { showToast } from "../../toast";
 import {
   type AssistantTranscriptItem,
@@ -25,10 +43,121 @@ import {
   type TurnDividerTranscriptItem,
   type UserTranscriptItem,
 } from "../../transcript";
+import {
+  classifyLinkTarget,
+  formatCodeLanguageLabel,
+  formatCodeQuote,
+  formatSelectionQuote,
+  hasRunnableShellBlock,
+  isRunnableShellLanguage,
+  normalizeRunnableCommand,
+} from "../../transcript-actions";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
 import { LiveToolRow } from "./ToolActivity";
+
+const FILE_MENTION_EXTENSIONS: MarkdownExtension[] = [
+  {
+    name: "fileMention",
+    pattern: "@(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+(?::L?\\d+(?:-L?\\d+)?|:\\d+(?::\\d+)?)?",
+  },
+];
+
+export async function runCommandInSplitTerminal(
+  rawCommand: string,
+  options?: { readonly cwd?: string },
+): Promise<void> {
+  const command = normalizeRunnableCommand(rawCommand);
+  if (!command) return;
+
+  const sid = activeSessionId();
+  const isRegular = horizontalSizeClass() === "regular";
+  const targetMode = isRegular ? "split" : "terminal";
+  const cwd =
+    options?.cwd?.trim() ||
+    activeSnapshot()?.workspace ||
+    activeThreadMeta()?.worktreePath ||
+    activeThreadMeta()?.workspace ||
+    workspace();
+
+  const reusablePanes = panesForThread(sid).filter((pane) => !pane.exited && pane.preset === "shell");
+  const currentActive = activePaneId();
+  const reusable = reusablePanes.find((pane) => pane.id === currentActive) ?? reusablePanes[0];
+
+  if (reusable) {
+    focusPane(reusable.id, targetMode);
+    if (stageMode() === "chat") {
+      setStageMode(targetMode);
+    }
+    try {
+      await ptySendInput(reusable.id, `${command}\r`);
+      showToast("已在终端执行命令");
+    } catch {
+      showToast("发送命令到终端失败", { tone: "danger" });
+    }
+    return;
+  }
+
+  const spawned = await spawnThreadPane({
+    threadId: sid,
+    workspace: activeThreadMeta()?.repoRoot || cwd,
+    cwd,
+    preset: "shell",
+    openMode: targetMode,
+  });
+  if (!spawned) return;
+
+  setTimeout(() => {
+    void ptySendInput(spawned.id, `${command}\r`).catch(() => {
+      showToast("发送命令到终端失败", { tone: "danger" });
+    });
+  }, 250);
+  showToast("已在分屏终端运行命令");
+}
+
+function handleMarkdownLinkPress(rawUrl: string): void {
+  const target = classifyLinkTarget(rawUrl);
+  if (target.kind === "external") {
+    const label = oneLine(target.url, 48);
+    void openUrl(target.url)
+      .then((res) => {
+        if (!res.opened) {
+          void Clipboard.writeText(target.url);
+          showToast(`已复制链接：${label}`);
+        }
+      })
+      .catch(() => {
+        void Clipboard.writeText(target.url);
+        showToast(`已复制链接：${label}`);
+      });
+    return;
+  }
+  if (target.kind === "file") {
+    void openWorkspaceFileAtLine(target.path, target.line);
+  }
+}
+
+function renderCustomMarkdownNode(node: TextViewCustomNode) {
+  if (node.name === "fileMention" && node.text) {
+    const target = classifyLinkTarget(node.text);
+    if (target.kind === "file") {
+      return (
+        <BaseButton
+          onPress={() => void openWorkspaceFileAtLine(target.path, target.line)}
+          accessibilityLabel={ariaOpenFileAtLine(target.path, target.line)}
+          tooltip={target.line ? `打开 ${target.path}:${target.line}` : `打开 ${target.path}`}
+          class={`inline-flex rounded-(--radius-sm) bg-code px-1 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+        >
+          <Text class="font-mono text-[12px] leading-4 text-accent-text underline">
+            {node.text}
+          </Text>
+        </BaseButton>
+      );
+    }
+  }
+  return <Text class="text-[14px] leading-6 text-foreground">{node.text ?? ""}</Text>;
+}
 
 /** Soft entrance for newly added/live transcript blocks; never replays on cached history. */
 function useSubtleEnterMotion(enabled: boolean) {
@@ -215,6 +344,20 @@ export function UserMessageRow(props: { item: UserTranscriptItem }) {
             {formatTime(props.item.timestamp)}
           </Text>
         </If>
+        <Button
+          variant="ghost"
+          size="icon"
+          class={isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"}
+          onPress={() => {
+            composerText.set(props.item.text);
+            focusComposer();
+            showToast("已载入提问到输入框");
+          }}
+          tooltip="编辑重发"
+          accessibilityLabel={ARIA_LABELS.editAndResend}
+        >
+          <Icon name="edit" size="xs" tone="muted" />
+        </Button>
         <CopyButton text={props.item.text} accessibilityLabel="复制提问" />
       </View>
     </View>
@@ -230,7 +373,51 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
     () => props.item.text,
     () => props.item.live === true,
   );
+  const selectedText = signal("");
   const actionBtnClass = () => (isRegular() ? "size-8 min-h-8" : "size-9 min-h-9");
+  const codeBlockActions = (): TextViewCodeAction[] => {
+    const actions: TextViewCodeAction[] = [
+      { id: "copy", label: "复制代码" },
+      { id: "quote", label: ARIA_LABELS.codeBlockQuote },
+    ];
+    if (hasRunnableShellBlock(displayedText())) {
+      actions.push({ id: "run", label: ARIA_LABELS.codeBlockRun });
+    }
+    return actions;
+  };
+  const handleCodeBlockAction = (event: TextViewCodeActionEvent) => {
+    if (event.id === "copy") {
+      showToast(`已复制 ${formatCodeLanguageLabel(event.code.language)} 代码`);
+      return;
+    }
+    if (event.id === "quote") {
+      const quoted = formatCodeQuote(event.code.code, event.code.language);
+      if (quoted) {
+        insertTextIntoComposer(quoted, { focus: true });
+        showToast(`已引用 ${formatCodeLanguageLabel(event.code.language)} 代码块到输入框`);
+      }
+      return;
+    }
+    if (event.id === "run") {
+      if (!isRunnableShellLanguage(event.code.language)) {
+        showToast("仅支持在终端运行 Shell 代码块");
+        return;
+      }
+      void runCommandInSplitTerminal(event.code.code);
+    }
+  };
+  const renderCodeBlockAction = (action: TextViewCodeAction) => {
+    const text = action.id === "quote"
+      ? "引用"
+      : action.id === "run"
+        ? "运行"
+        : (action.label ?? action.id);
+    return (
+      <Text class="px-1 text-[11px] font-medium leading-4 text-muted-foreground">
+        {text}
+      </Text>
+    );
+  };
 
   return (
     <View class="group gap-2" style={enterMotion?.style}>
@@ -238,10 +425,17 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
         <TextView
           markdown={displayedText()}
           options={{ streaming: isLive() }}
+          extensions={FILE_MENTION_EXTENSIONS}
           selectable
+          links="report"
           classes={markdownClasses}
           streamingCaret={isLive() ? <StreamingCaret /> : undefined}
-          codeBlockActions={[{ id: "copy" }]}
+          codeBlockActions={codeBlockActions()}
+          renderCodeBlockAction={renderCodeBlockAction}
+          renderCustom={renderCustomMarkdownNode}
+          onLinkPress={(event) => handleMarkdownLinkPress(event.url)}
+          onCodeBlockAction={handleCodeBlockAction}
+          onSelectionChange={(event) => selectedText.set(event.text.trim())}
         />
 
         <If when={(props.item.citations?.length ?? 0) > 0}>
@@ -279,11 +473,27 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
         </If>
       </View>
 
-      <View class="min-h-8 flex-row items-center gap-2">
+      <View class="min-h-8 flex-row flex-wrap items-center gap-2">
         <If when={props.item.timestamp !== undefined}>
           <Text class="font-mono text-[12px] leading-4 text-dim-foreground">
             {formatTime(props.item.timestamp)}
           </Text>
+        </If>
+        <If when={selectedText().length > 0}>
+          <Button
+            variant="secondary"
+            size="xs"
+            icon="edit"
+            label="引用选中"
+            accessibilityLabel={ARIA_LABELS.quoteSelection}
+            onPress={() => {
+              const quoted = formatSelectionQuote(selectedText());
+              if (!quoted) return;
+              insertTextIntoComposer(quoted, { focus: true });
+              selectedText.set("");
+              showToast("已引用选中内容到输入框");
+            }}
+          />
         </If>
         <If when={isLive()}>
           <View class="flex-row items-center gap-1.5">

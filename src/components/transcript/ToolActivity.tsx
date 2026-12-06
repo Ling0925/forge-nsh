@@ -5,11 +5,12 @@ import {
   ariaCopyToolInput,
   ariaCopyToolOutput,
   ariaOpenDiffFor,
+  ariaOpenFileAtLine,
   fileChangeKindLabelZh,
 } from "../../copy";
 import { compactPath } from "../../format";
 import type { DiffHunk } from "../../protocol";
-import { selectedDiffPath } from "../../review-store";
+import { openWorkspaceFileAtLine, selectedDiffPath } from "../../review-store";
 import { activeRun, openReview } from "../../store";
 import { focusRingClass, intentRevealClass, motionClasses } from "../../theme";
 import {
@@ -19,9 +20,15 @@ import {
   type ToolExecutionItem,
   type ToolGroupTranscriptItem,
 } from "../../transcript";
+import {
+  extractToolFileTarget,
+  isFailedCommandTool,
+  type ToolFileTarget,
+} from "../../transcript-actions";
 import { Badge } from "../../ui/badge";
+import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
-import { CopyButton } from "./MessageRows";
+import { CopyButton, runCommandInSplitTerminal } from "./MessageRows";
 
 function diffSummary(changes: readonly ToolChangeItem[] | undefined): { added: number; removed: number } | undefined {
   if (!changes?.length) return undefined;
@@ -128,7 +135,8 @@ function FileChangeEvidence(props: { change: ToolChangeItem }) {
           openReview("changes");
         }}
         accessibilityLabel={ariaOpenDiffFor(props.change.path)}
-        class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius-sm) px-1 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+        class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius-sm) px-1 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+        style={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
       >
         <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
           <Badge
@@ -237,8 +245,25 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
         </View>
       </If>
 
-      <If when={statusLine().length > 0}>
-        <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">{statusLine()}</Text>
+      <If when={statusLine().length > 0 || isFailedCommandTool(props.call)}>
+        <View class="flex-row flex-wrap items-center justify-between gap-2 pt-0.5">
+          <If when={statusLine().length > 0} else={<View />}>
+            <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">{statusLine()}</Text>
+          </If>
+          <If when={isFailedCommandTool(props.call)}>
+            <Button
+              variant="secondary"
+              size="xs"
+              icon="terminal"
+              label="在终端复现"
+              accessibilityLabel={ARIA_LABELS.reproCommandInTerminal}
+              onPress={() => {
+                const cmd = props.call.command;
+                if (cmd) void runCommandInSplitTerminal(cmd, { cwd: props.call.cwd });
+              }}
+            />
+          </If>
+        </View>
       </If>
     </View>
   );
@@ -264,6 +289,16 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
     props.call.argumentsPretty !== undefined && !hasCommandEvidence();
   const showGenericOutput = () =>
     props.call.output !== undefined && props.call.commandResult === undefined;
+  const fileTarget = () => extractToolFileTarget(props.call);
+  const rowMinHeight = () => (isRegular() ? 32 : 36);
+  const openFileTarget = (target: ToolFileTarget) => {
+    if (target.openTab === "changes") {
+      selectedDiffPath.set(target.path);
+      openReview("changes");
+      return;
+    }
+    void openWorkspaceFileAtLine(target.path, target.line);
+  };
 
   return (
     <View>
@@ -327,43 +362,119 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
           </If>
         )}
       >
-        <BaseButton
-          selected={expanded()}
-          disabled={!hasDetails()}
-          onPress={() => expanded.update((value) => !value)}
-          accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
-          class={`w-full flex-row items-center gap-2 px-3 py-1.5 ${motionClasses.color} ${focusRingClass} ${
-            isError() ? "enabled:hover:bg-danger-soft/60" : "enabled:hover:bg-surface-hover"
-          }`}
-          style={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
+        <If
+          when={fileTarget() !== undefined}
+          else={(
+            <BaseButton
+              selected={expanded()}
+              disabled={!hasDetails()}
+              onPress={() => expanded.update((value) => !value)}
+              accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
+              class={`w-full flex-row items-center gap-2 px-3 py-1.5 ${motionClasses.color} ${focusRingClass} ${
+                isError() ? "enabled:hover:bg-danger-soft/60" : "enabled:hover:bg-surface-hover"
+              }`}
+              style={{ minHeight: rowMinHeight() }}
+            >
+              <View class={`size-1.5 shrink-0 rounded-full ${statusDotClass(props.call.status)}`} />
+              <Icon name={props.call.icon} size="xs" tone={isError() ? "danger" : "muted"} />
+              <Text class={`text-[12px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-foreground"}`}>
+                {props.call.label}
+              </Text>
+              <Text
+                class="min-w-0 flex-1 font-mono text-[11.5px] leading-4 text-muted-foreground"
+                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+              >
+                {props.call.summary}
+              </Text>
+              <If when={totals() !== undefined}>
+                <View class="flex-row items-center gap-1.5">
+                  <Text class="font-mono text-[11.5px] leading-4 text-foreground">+{totals()?.added ?? 0}</Text>
+                  <Text class="font-mono text-[11.5px] leading-4 text-danger-foreground">-{totals()?.removed ?? 0}</Text>
+                </View>
+              </If>
+              <If when={exitCode() !== undefined && exitCode() !== null && exitCode() !== 0}>
+                <Badge tone="danger" label={`退出 ${exitCode()}`} />
+              </If>
+              <If when={duration() !== undefined}>
+                <Text class="font-mono text-[11.5px] leading-4 text-dim-foreground">{duration()}</Text>
+              </If>
+              <If when={hasDetails()}>
+                <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
+              </If>
+            </BaseButton>
+          )}
         >
-          <View class={`size-1.5 shrink-0 rounded-full ${statusDotClass(props.call.status)}`} />
-          <Icon name={props.call.icon} size="xs" tone={isError() ? "danger" : "muted"} />
-          <Text class={`text-[12px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-foreground"}`}>
-            {props.call.label}
-          </Text>
-          <Text
-            class="min-w-0 flex-1 font-mono text-[11.5px] leading-4 text-muted-foreground"
-            style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+          <View
+            class={`w-full flex-row items-center gap-1 px-2 ${motionClasses.color} ${
+              isError() ? "hover:bg-danger-soft/60" : "hover:bg-surface-hover"
+            }`}
+            style={{ minHeight: rowMinHeight() }}
           >
-            {props.call.summary}
-          </Text>
-          <If when={totals() !== undefined}>
-            <View class="flex-row items-center gap-1.5">
-              <Text class="font-mono text-[11.5px] leading-4 text-foreground">+{totals()?.added ?? 0}</Text>
-              <Text class="font-mono text-[11.5px] leading-4 text-danger-foreground">-{totals()?.removed ?? 0}</Text>
-            </View>
-          </If>
-          <If when={exitCode() !== undefined && exitCode() !== null && exitCode() !== 0}>
-            <Badge tone="danger" label={`退出 ${exitCode()}`} />
-          </If>
-          <If when={duration() !== undefined}>
-            <Text class="font-mono text-[11.5px] leading-4 text-dim-foreground">{duration()}</Text>
-          </If>
-          <If when={hasDetails()}>
-            <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
-          </If>
-        </BaseButton>
+            <BaseButton
+              selected={expanded()}
+              disabled={!hasDetails()}
+              onPress={() => expanded.update((value) => !value)}
+              accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
+              class={`shrink-0 flex-row items-center gap-2 rounded-(--radius-sm) px-1 py-1 ${focusRingClass}`}
+              style={{ minHeight: rowMinHeight() }}
+            >
+              <View class={`size-1.5 shrink-0 rounded-full ${statusDotClass(props.call.status)}`} />
+              <Icon name={props.call.icon} size="xs" tone={isError() ? "danger" : "muted"} />
+              <Text class={`text-[12px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-foreground"}`}>
+                {props.call.label}
+              </Text>
+            </BaseButton>
+            <BaseButton
+              onPress={() => {
+                const target = fileTarget();
+                if (target) openFileTarget(target);
+              }}
+              accessibilityLabel={
+                fileTarget()?.openTab === "changes"
+                  ? ariaOpenDiffFor(fileTarget()!.path)
+                  : ariaOpenFileAtLine(fileTarget()?.path ?? props.call.summary, fileTarget()?.line)
+              }
+              tooltip={
+                fileTarget()?.openTab === "changes"
+                  ? `查看差异：${fileTarget()!.path}`
+                  : `在文件预览中打开：${fileTarget()?.path ?? props.call.summary}`
+              }
+              class={`min-w-0 flex-1 flex-row items-center gap-1 rounded-(--radius-sm) px-1.5 py-1 hover:bg-surface-pressed/60 ${motionClasses.color} ${focusRingClass}`}
+              style={{ minHeight: rowMinHeight() }}
+            >
+              <Text
+                class="min-w-0 flex-1 font-mono text-[11.5px] leading-4 text-foreground underline decoration-border-strong"
+                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+              >
+                {props.call.summary || compactPath(fileTarget()?.path ?? "", 56)}
+              </Text>
+            </BaseButton>
+            <BaseButton
+              selected={expanded()}
+              disabled={!hasDetails()}
+              onPress={() => expanded.update((value) => !value)}
+              accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
+              class={`shrink-0 flex-row items-center gap-2 rounded-(--radius-sm) px-1 py-1 ${focusRingClass}`}
+              style={{ minHeight: rowMinHeight() }}
+            >
+              <If when={totals() !== undefined}>
+                <View class="flex-row items-center gap-1.5">
+                  <Text class="font-mono text-[11.5px] leading-4 text-foreground">+{totals()?.added ?? 0}</Text>
+                  <Text class="font-mono text-[11.5px] leading-4 text-danger-foreground">-{totals()?.removed ?? 0}</Text>
+                </View>
+              </If>
+              <If when={exitCode() !== undefined && exitCode() !== null && exitCode() !== 0}>
+                <Badge tone="danger" label={`退出 ${exitCode()}`} />
+              </If>
+              <If when={duration() !== undefined}>
+                <Text class="font-mono text-[11.5px] leading-4 text-dim-foreground">{duration()}</Text>
+              </If>
+              <If when={hasDetails()}>
+                <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
+              </If>
+            </BaseButton>
+          </View>
+        </If>
       </Collapsible>
     </View>
   );

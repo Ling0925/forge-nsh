@@ -1,6 +1,7 @@
 import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
-import type { ScrollEvent, ScrollRef, ViewRef } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import type { InputRef, KeyEvent, ScrollEvent, ScrollRef, ViewRef } from "nsh";
+import { Button as BaseButton, Input } from "nsh/base";
+import { ARIA_LABELS } from "../copy";
 import { ptyPresets } from "../pty-store";
 import {
   applyReserveSpacerLayout,
@@ -32,8 +33,9 @@ import {
   childSessionsForActive,
   composerText,
   connectionState,
-  createSession,
+  coreSettings,
   createThread,
+  focusComposer,
   hasTranscriptContent,
   isBotSessionActive,
   isBusy,
@@ -43,15 +45,17 @@ import {
   openBotSession,
   openNewThreadDialog,
   openReview,
+  openSettings,
   retryLastTurn,
   scrollToBottomTick,
   showLiveWorking,
   snapshots,
   transcriptItems,
+  transcriptSearchOpen,
   type TranscriptItem,
 } from "../store";
 import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
-import { BotHeroEmblem, ForgeHeroEmblem, ThreadHeroEmblem } from "../ui/animated-emblems";
+import { findTranscriptMatches, stepSearchIndex } from "../transcript-actions";
 import { Button } from "../ui/button";
 import { Icon, type IconName } from "../ui/icon";
 import { BotDispatchCard, BotManagedStrip, DispatcherNoticeCard } from "./transcript/BotCards";
@@ -123,12 +127,6 @@ const BOT_STARTER_PROMPTS: readonly StarterCard[] = [
     subtitle: "聚合所有已分发会话的结果与待审批项",
     prompt: "汇总所有已分发会话的最新进度",
   },
-];
-
-const BOT_CAPABILITIES: readonly { icon: IconName; label: string }[] = [
-  { icon: "layers", label: "按 Project 路由" },
-  { icon: "bot", label: "多会话并行分发" },
-  { icon: "shield", label: "审批与结果回流" },
 ];
 
 type TraceStep = Extract<TranscriptItem, { kind: "reasoning" | "tool_group" }>;
@@ -337,7 +335,10 @@ function StarterPromptGrid(props: { cards: readonly StarterCard[] }) {
             <Each of={pair()} key={(card) => card.title}>
               {(card) => (
                 <BaseButton
-                  onPress={() => composerText.set(card().prompt)}
+                  onPress={() => {
+                    composerText.set(card().prompt);
+                    focusComposer();
+                  }}
                   accessibilityLabel={`填入建议：${card().title}`}
                   class={`flex-1 flex-row items-center gap-3 rounded-(--radius-xl) bg-surface-soft px-4 py-3 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                 >
@@ -365,6 +366,7 @@ function EmptyTranscript() {
   const isBot = () => isBotSessionActive();
   const isRegular = () => horizontalSizeClass() === "regular";
   const prompts = () => (isBot() ? BOT_STARTER_PROMPTS : STARTER_PROMPTS);
+  const needsProviderConfig = () => coreSettings() !== undefined && !coreSettings()?.isConfigured;
 
   return (
     <View class="flex-1 items-center justify-center p-8">
@@ -380,6 +382,19 @@ function EmptyTranscript() {
           </Text>
         </View>
 
+        <If when={needsProviderConfig()}>
+          <View class="items-center">
+            <Button
+              variant="monochrome"
+              size="md"
+              icon="settings"
+              label="先配置模型来源"
+              accessibilityLabel={ARIA_LABELS.configureProviderNow}
+              onPress={() => openSettings("provider")}
+            />
+          </View>
+        </If>
+
         <If when={!hasSession()}>
           <View class="items-center gap-4">
             <View class="flex-row flex-wrap justify-center gap-3">
@@ -390,15 +405,6 @@ function EmptyTranscript() {
                 label="打开调度中心"
                 disabled={connectionState() !== "online"}
                 onPress={() => void openBotSession()}
-              />
-              <Button
-                variant="secondary"
-                size="md"
-                icon="plus"
-                label={isBusy("create") ? "创建中…" : "新建线程"}
-                busy={isBusy("create")}
-                disabled={isBusy("create") || connectionState() !== "online"}
-                onPress={() => void createSession()}
               />
               <Button
                 variant="outline"
@@ -778,8 +784,152 @@ export function Transcript() {
     return () => cancelAnimationFrame(frame);
   });
   const isRegular = () => horizontalSizeClass() === "regular";
+  let searchInputRef: InputRef | undefined;
+  const searchQuery = signal("");
+  const searchMatchIndex = signal(0);
+  const groupedEntries = () => groupTranscriptEntries(transcriptItems());
+  const searchMatches = () =>
+    transcriptSearchOpen() ? findTranscriptMatches(groupedEntries(), searchQuery()) : [];
+  const activeSearchEntryId = () => {
+    const matches = searchMatches();
+    if (matches.length === 0) return undefined;
+    const idx = Math.max(0, Math.min(searchMatchIndex(), matches.length - 1));
+    return matches[idx]?.entryId;
+  };
+  const scrollToSearchEntry = (entryId: string | undefined) => {
+    if (!entryId) return;
+    const paddingTop = isRegular() ? 24 : 16;
+    const bounds = rowBounds.get(entryId);
+    if (bounds) {
+      pinnedToBottom.set(false);
+      scrollRef?.scrollTo({ y: Math.max(0, paddingTop + bounds.y - 24), animated: true });
+      return;
+    }
+    void rowRefs.get(entryId)?.measure().then((measured) => {
+      if (!measured) return;
+      pinnedToBottom.set(false);
+      scrollRef?.scrollTo({ y: Math.max(0, paddingTop + measured.bounds.origin.y - 24), animated: true });
+    });
+  };
+  const stepSearch = (delta: 1 | -1) => {
+    const matches = searchMatches();
+    if (matches.length === 0) return;
+    const nextIdx = stepSearchIndex(searchMatchIndex(), matches.length, delta);
+    searchMatchIndex.set(nextIdx);
+    scrollToSearchEntry(matches[nextIdx]?.entryId);
+  };
+  const closeSearch = () => {
+    transcriptSearchOpen.set(false);
+  };
+  const handleSearchKeyDown = (event: KeyEvent) => {
+    if (event.key === "Escape" || event.key === "escape") {
+      closeSearch();
+      return;
+    }
+    if (event.key === "Enter" && event.modifiers.shift) {
+      stepSearch(-1);
+    }
+  };
+  const scrollDockLabel = () => (activeWorking() ? "查看最新输出" : "回到底部");
+  const scrollDockClass = () =>
+    `pointer-events-auto flex-row items-center justify-center gap-1.5 border border-border bg-surface-overlay hover:bg-surface-hover active:bg-surface-pressed ${
+      activeWorking() ? "min-h-9 px-3.5 py-1.5" : "size-9 min-h-9"
+    } ${motionClasses.color} ${focusRingClass}`;
+
+  effect(() => {
+    activeSessionId();
+    searchQuery.set("");
+    searchMatchIndex.set(0);
+  });
+  effect(() => {
+    if (!transcriptSearchOpen()) return;
+    const frame = requestAnimationFrame(() => searchInputRef?.focus());
+    return () => cancelAnimationFrame(frame);
+  });
+  let lastAutoScrolledQuery = "";
+  effect(() => {
+    if (!transcriptSearchOpen()) {
+      lastAutoScrolledQuery = "";
+      return;
+    }
+    const q = searchQuery().trim();
+    const matches = searchMatches();
+    if (!q || matches.length === 0) {
+      searchMatchIndex.set(0);
+      lastAutoScrolledQuery = q;
+      return;
+    }
+    const clamped = Math.max(0, Math.min(searchMatchIndex(), matches.length - 1));
+    if (clamped !== searchMatchIndex()) {
+      searchMatchIndex.set(clamped);
+    }
+    if (q !== lastAutoScrolledQuery) {
+      lastAutoScrolledQuery = q;
+      scrollToSearchEntry(matches[clamped]?.entryId);
+    }
+  });
+
   return (
     <View class="relative min-h-0 flex-1 bg-background">
+      <If when={transcriptSearchOpen()}>
+        <View
+          captureKeys={["escape", "shift+enter"]}
+          onKeyDown={handleSearchKeyDown}
+          class="border-b border-border-subtle bg-background px-4 py-2"
+        >
+          <View class="mx-auto w-full max-w-[780px] flex-row items-center gap-2 rounded-(--radius-lg) border border-border bg-surface-soft px-3 py-1">
+            <Icon name="search" size="xs" tone="muted" />
+            <Input
+              ref={(ref) => { searchInputRef = ref; }}
+              autoFocus
+              value={searchQuery()}
+              onChange={(e) => {
+                searchMatchIndex.set(0);
+                searchQuery.set(e.value);
+              }}
+              onSubmit={() => stepSearch(1)}
+              placeholder="搜索当前对话…"
+              accessibilityLabel={ARIA_LABELS.transcriptSearch}
+              class="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-muted-foreground"
+              style={{ minHeight: isRegular() ? 32 : 36 }}
+            />
+            <Text class="shrink-0 font-mono text-[12px] leading-4 text-muted-foreground">
+              {searchQuery().trim().length > 0 && searchMatches().length > 0
+                ? `${Math.min(searchMatchIndex() + 1, searchMatches().length)}/${searchMatches().length}`
+                : "0/0"}
+            </Text>
+            <Button
+              variant="ghost"
+              size="icon"
+              disabled={searchMatches().length === 0}
+              onPress={() => stepSearch(-1)}
+              accessibilityLabel={ARIA_LABELS.transcriptSearchPrev}
+              tooltip="上一个 (Shift+Enter)"
+            >
+              <Icon name="arrow-up" size="md" tone="muted" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              disabled={searchMatches().length === 0}
+              onPress={() => stepSearch(1)}
+              accessibilityLabel={ARIA_LABELS.transcriptSearchNext}
+              tooltip="下一个 (Enter)"
+            >
+              <Icon name="arrow-down" size="sm" tone="muted" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onPress={closeSearch}
+              accessibilityLabel={ARIA_LABELS.transcriptSearchClose}
+              tooltip="关闭搜索 (Esc)"
+            >
+              <Icon name="close" size="xs" tone="muted" />
+            </Button>
+          </View>
+        </View>
+      </If>
       <BotManagedStrip />
       <PlanStrip />
       <SubAgentsStrip />
@@ -881,14 +1031,19 @@ export function Transcript() {
                   />
                 </View>
               </If>
-              <Each of={groupTranscriptEntries(transcriptItems())} key={(entry) => entry.id}>
+              <Each of={groupedEntries()} key={(entry) => entry.id}>
                 {(entry) => {
                   const entryId = entry().id;
+                  const isSearchActive = () =>
+                    transcriptSearchOpen() &&
+                    searchQuery().trim().length > 0 &&
+                    activeSearchEntryId() === entryId;
                   return (
                     <View
                       ref={(ref) => {
                         rowRefs.set(entryId, ref);
                       }}
+                      class={isSearchActive() ? "rounded-(--radius-lg) outline-2 outline-ring outline-offset-4" : ""}
                       onLayout={(event) => {
                         rowBounds.set(entryId, {
                           y: event.bounds.origin.y,
@@ -956,16 +1111,21 @@ export function Transcript() {
         </Each>
       </Scroll>
       <If when={!pinnedToBottom() && hasTranscriptContent()}>
-        <View class="pointer-events-none absolute inset-x-0 bottom-3 items-center">
-          <BaseButton
-            onPress={() => scrollToBottom(true)}
-            accessibilityLabel={activeWorking() ? "查看最新输出" : "回到底部"}
-            tooltip={activeWorking() ? "查看最新输出" : "回到底部"}
-            class={`pointer-events-auto size-9 min-h-9 items-center justify-center rounded-full border border-border bg-surface-overlay hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
-            style={{ boxShadow: elevatedShadow() }}
-          >
-            <Icon name="arrow-down" size="sm" tone="default" />
-          </BaseButton>
+        <View class="relative h-12 shrink-0 bg-background">
+          <View class="pointer-events-none absolute inset-x-0 bottom-3 items-center">
+            <BaseButton
+              onPress={() => scrollToBottom(true)}
+              accessibilityLabel={scrollDockLabel()}
+              tooltip={scrollDockLabel()}
+              class={`rounded-full ${scrollDockClass()}`}
+              style={{ boxShadow: elevatedShadow() }}
+            >
+              <If when={activeWorking()}>
+                <Text class="text-[12px] font-medium leading-4 text-foreground">新输出</Text>
+              </If>
+              <Icon name="arrow-down" size="sm" tone="default" />
+            </BaseButton>
+          </View>
         </View>
       </If>
     </View>
