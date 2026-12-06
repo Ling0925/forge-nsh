@@ -2,6 +2,7 @@ import { Clipboard, colorScheme, effect, horizontalSizeClass, type KeyEvent, key
 import { Button as BaseButton, Dialog, Input } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh, REASONING_OPTIONS_ZH } from "../copy";
 import { attentionLabel, workspaceDisplayName } from "../fleet";
+import { computeModalLayout } from "../header-model";
 import type { ReasoningEffort } from "../protocol";
 import { focusPane, ptyPanes, ptyPresets, setStageMode, spawnThreadPane, stageMode, togglePaneZoom } from "../pty-store";
 import { projectScriptsData } from "../review-store";
@@ -49,6 +50,8 @@ import {
   sidebarCollapsed,
   togglePinSession,
   transcriptSearchOpen,
+  viewportHeight,
+  viewportWidth,
   visibleSessions,
   workspace,
   workspaceBrowserOpen,
@@ -642,6 +645,13 @@ export function CommandPalette() {
   };
 
   const isRegular = () => horizontalSizeClass() === "regular";
+  const tight = () => !isRegular() || viewportHeight() < 760;
+  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
+    preferredMaxWidth: 540,
+    preferredTopMargin: 64,
+    preferredScrollMaxHeight: tight() ? 264 : 344,
+    chromeHeight: 140,
+  });
 
   return (
     <Dialog
@@ -654,13 +664,19 @@ export function CommandPalette() {
       }}
       onCancel={close}
       backdropClass={modalScrimClass}
-      class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-20 px-4" : "mt-6 px-2.5"}`}
+      class="mx-auto"
+      style={{
+        width: modal().dialogWidth,
+        maxWidth: modal().dialogWidth,
+        marginTop: modal().marginTop,
+        marginBottom: modal().marginBottom,
+      }}
     >
       <View
         captureKeys={["up", "down", "home", "end", "escape"]}
         onKeyDown={handleKeyDown}
-        class="overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
-        style={{ boxShadow: elevatedShadow() }}
+        class="w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
       >
         <View class="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
           <Icon name="search" size="sm" tone="muted" />
@@ -694,7 +710,8 @@ export function CommandPalette() {
           <Scroll
             role="listbox"
             accessibilityLabel={ARIA_LABELS.commandPalette}
-            style={{ maxHeight: isRegular() ? 344 : 264 }}
+            class="w-full min-w-0"
+            style={{ maxHeight: modal().scrollMaxHeight }}
             contentClass="gap-2"
           >
             <If

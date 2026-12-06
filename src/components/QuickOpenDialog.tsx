@@ -1,5 +1,6 @@
 import { effect, horizontalSizeClass, type KeyEvent, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Dialog, Input } from "nsh/base";
+import { computeModalLayout } from "../header-model";
 import { isAbortError } from "../http-client";
 import {
   citeFileSelectionIntoComposer,
@@ -13,6 +14,8 @@ import {
   connectInfo,
   openReview,
   quickOpenDialogOpen,
+  viewportHeight,
+  viewportWidth,
   workspace,
 } from "../store";
 import { elevatedShadow, focusRingClass, intentRevealClass, modalScrimClass, motionClasses, textClasses } from "../theme";
@@ -153,6 +156,14 @@ export function QuickOpenDialog() {
     }
   };
 
+  const tight = () => !isRegular() || viewportHeight() < 760;
+  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
+    preferredMaxWidth: 540,
+    preferredTopMargin: 64,
+    preferredScrollMaxHeight: tight() ? 244 : 316,
+    chromeHeight: 140,
+  });
+
   return (
     <Dialog
       open={quickOpenDialogOpen()}
@@ -164,13 +175,19 @@ export function QuickOpenDialog() {
         if (!event.open) close();
       }}
       backdropClass={modalScrimClass}
-      class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-20 px-4" : "mt-6 px-2.5"}`}
+      class="mx-auto"
+      style={{
+        width: modal().dialogWidth,
+        maxWidth: modal().dialogWidth,
+        marginTop: modal().marginTop,
+        marginBottom: modal().marginBottom,
+      }}
     >
       <View
         captureKeys={["up", "down", "shift+enter", "escape"]}
         onKeyDown={handleKeyDown}
-        class="overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
-        style={{ boxShadow: elevatedShadow() }}
+        class="w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
       >
         <View class="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
           <Icon name="search" size="sm" tone="muted" />
@@ -199,7 +216,7 @@ export function QuickOpenDialog() {
         </View>
 
         <View class="p-2">
-          <Scroll style={{ maxHeight: isRegular() ? 316 : 244 }} contentClass="gap-1">
+          <Scroll class="w-full min-w-0" style={{ maxHeight: modal().scrollMaxHeight }} contentClass="gap-1">
             <If
               when={results().length > 0}
               else={(

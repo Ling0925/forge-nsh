@@ -1,6 +1,7 @@
 import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Dialog, Input } from "nsh/base";
 import { compactPath, errorText } from "../format";
+import { computeModalLayout } from "../header-model";
 import type { WorkspaceDirectoryPage } from "../protocol";
 import {
   browseDirectories,
@@ -9,6 +10,8 @@ import {
   renameSession,
   renameTargetSessionId,
   sessions,
+  viewportHeight,
+  viewportWidth,
   workspaceBrowserOpen,
 } from "../store";
 import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, textClasses } from "../theme";
@@ -51,6 +54,13 @@ export function WorkspaceBrowserDialog() {
   };
 
   const isRegular = () => horizontalSizeClass() === "regular";
+  const tight = () => !isRegular() || viewportHeight() < 760;
+  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
+    preferredMaxWidth: 540,
+    preferredTopMargin: 48,
+    preferredScrollMaxHeight: 280,
+    chromeHeight: tight() ? 204 : 236,
+  });
 
   return (
     <Dialog
@@ -61,11 +71,17 @@ export function WorkspaceBrowserDialog() {
         if (!event.open) close();
       }}
       backdropClass={modalScrimClass}
-      class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-16 px-4" : "mt-6 px-3"}`}
+      class="mx-auto"
+      style={{
+        width: modal().dialogWidth,
+        maxWidth: modal().dialogWidth,
+        marginTop: modal().marginTop,
+        marginBottom: modal().marginBottom,
+      }}
     >
       <View
-        class={`gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
-        style={{ boxShadow: elevatedShadow() }}
+        class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${tight() ? "gap-3.5 p-4" : "gap-5 p-6"}`}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-3">
           <Text class={textClasses.heading}>添加工作区</Text>
@@ -99,7 +115,7 @@ export function WorkspaceBrowserDialog() {
           </Text>
         </If>
 
-        <Scroll style={{ maxHeight: 280 }} contentClass="gap-1 pb-2">
+        <Scroll class="w-full min-w-0" style={{ maxHeight: modal().scrollMaxHeight }} contentClass="gap-1 pb-2">
           <If
             when={(page()?.directories.length ?? 0) > 0}
             else={(
@@ -175,6 +191,13 @@ export function RenameThreadDialog() {
     await renameSession(id, title);
   };
 
+  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
+    preferredMaxWidth: 440,
+    preferredTopMargin: 72,
+    preferredScrollMaxHeight: 160,
+    chromeHeight: 180,
+  });
+
   return (
     <Dialog
       open={renameTargetSessionId() !== undefined}
@@ -184,11 +207,17 @@ export function RenameThreadDialog() {
         if (!event.open) close();
       }}
       backdropClass={modalScrimClass}
-      class="mx-auto mt-24 w-full max-w-[440px] px-4"
+      class="mx-auto"
+      style={{
+        width: modal().dialogWidth,
+        maxWidth: modal().dialogWidth,
+        marginTop: modal().marginTop,
+        marginBottom: modal().marginBottom,
+      }}
     >
       <View
-        class={`gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
-        style={{ boxShadow: elevatedShadow() }}
+        class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${modal().compact ? "gap-4 p-4" : "gap-5 p-6"}`}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
       >
         <Text class={textClasses.heading}>重命名线程</Text>
         <Input

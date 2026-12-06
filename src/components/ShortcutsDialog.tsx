@@ -1,6 +1,7 @@
 import { horizontalSizeClass, Scroll, Text, View } from "nsh";
 import { Dialog } from "nsh/base";
-import { shortcutsDialogOpen } from "../store";
+import { computeModalLayout } from "../header-model";
+import { shortcutsDialogOpen, viewportHeight, viewportWidth } from "../store";
 import { elevatedShadow, modalScrimClass, textClasses } from "../theme";
 import { Button, Icon, Kbd } from "../ui";
 
@@ -56,6 +57,13 @@ const SHORTCUT_GROUPS: readonly {
 export function ShortcutsDialog() {
   const isRegular = () => horizontalSizeClass() === "regular";
   const close = () => shortcutsDialogOpen.set(false);
+  const tight = () => !isRegular() || viewportHeight() < 760;
+  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
+    preferredMaxWidth: 520,
+    preferredTopMargin: 48,
+    preferredScrollMaxHeight: tight() ? 380 : 460,
+    chromeHeight: tight() ? 116 : 140,
+  });
 
   return (
     <Dialog
@@ -66,11 +74,17 @@ export function ShortcutsDialog() {
         if (!event.open) close();
       }}
       backdropClass={modalScrimClass}
-      class={`mx-auto w-full max-w-[520px] ${isRegular() ? "mt-16 px-4" : "mt-6 px-3"}`}
+      class="mx-auto"
+      style={{
+        width: modal().dialogWidth,
+        maxWidth: modal().dialogWidth,
+        marginTop: modal().marginTop,
+        marginBottom: modal().marginBottom,
+      }}
     >
       <View
-        class={`gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
-        style={{ boxShadow: elevatedShadow() }}
+        class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${tight() ? "gap-3.5 p-4" : "gap-5 p-6"}`}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-3">
           <Text class={textClasses.heading}>快捷键</Text>
@@ -79,7 +93,7 @@ export function ShortcutsDialog() {
           </Button>
         </View>
 
-        <Scroll style={{ maxHeight: isRegular() ? 460 : 380 }} contentClass="gap-5 pb-2">
+        <Scroll class="w-full min-w-0" style={{ maxHeight: modal().scrollMaxHeight }} contentClass="gap-5 pb-2">
           {SHORTCUT_GROUPS.map((group) => (
             <View class="gap-2">
               <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">

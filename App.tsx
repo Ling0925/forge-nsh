@@ -63,6 +63,7 @@ import {
   reviewWidth,
   setReviewWidth,
   setSidebarWidth,
+  setViewportSize,
   setViewportWidth,
   settingsOpen,
   settleSession,
@@ -522,7 +523,10 @@ function App() {
   };
 
   return (
-    <View class="h-full w-full overflow-hidden bg-background">
+    <View
+      class="h-full w-full overflow-hidden bg-background"
+      onLayout={(event) => setViewportSize(event.bounds.size.width, event.bounds.size.height)}
+    >
       <Head title={pageTitle()} />
       <If
         when={needsPairing()}

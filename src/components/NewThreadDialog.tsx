@@ -4,6 +4,7 @@ import { ARIA_LABELS, ariaToggleModel } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { errorText } from "../format";
 import { gitRepoInfo, type GitRepoInfo, type ThreadIsolation } from "../git-client";
+import { computeModalLayout } from "../header-model";
 import { herdrAvailable, herdrMachines, refreshHerdr } from "../integrations";
 import { ptyPresets } from "../pty-store";
 import {
@@ -19,6 +20,8 @@ import {
   openProjectDialog,
   projectById,
   projects,
+  viewportHeight,
+  viewportWidth,
   workspace,
 } from "../store";
 import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, subtleShadow, textClasses } from "../theme";
@@ -158,6 +161,13 @@ export function NewThreadDialog() {
   const isRegular = () => horizontalSizeClass() === "regular";
   const isDark = () => colorScheme() === "dark";
   const pillHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
+  const tight = () => !isRegular() || viewportHeight() < 760;
+  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
+    preferredMaxWidth: 540,
+    preferredTopMargin: isRegular() ? 32 : 16,
+    preferredScrollMaxHeight: tight() ? 480 : 600,
+    chromeHeight: tight() ? 160 : 188,
+  });
 
   return (
     <Dialog
@@ -168,11 +178,17 @@ export function NewThreadDialog() {
         if (!event.open) close();
       }}
       backdropClass={modalScrimClass}
-      class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-8 px-4" : "mt-4 px-2.5"}`}
+      class="mx-auto"
+      style={{
+        width: modal().dialogWidth,
+        maxWidth: modal().dialogWidth,
+        marginTop: modal().marginTop,
+        marginBottom: modal().marginBottom,
+      }}
     >
       <View
-        class={`gap-4 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
-        style={{ boxShadow: elevatedShadow() }}
+        class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${tight() ? "gap-3 p-4" : "gap-4 p-6"}`}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-2">
           <Text class={textClasses.heading}>新建线程</Text>
@@ -181,7 +197,7 @@ export function NewThreadDialog() {
           </Button>
         </View>
 
-        <Scroll style={{ maxHeight: isRegular() ? 640 : 480 }} contentClass="gap-3.5 px-0.5 pb-3 pt-0.5">
+        <Scroll class="w-full min-w-0" style={{ maxHeight: modal().scrollMaxHeight }} contentClass="gap-3.5 px-0.5 pb-3 pt-0.5">
         <View class="gap-2">
           <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">线程标题（可选）</Text>
           <Input
@@ -205,7 +221,7 @@ export function NewThreadDialog() {
             onChange={(next) => engine.set(next)}
           />
           <If when={engine() === "pty"}>
-            <Scroll horizontal contentClass="flex-row gap-1.5">
+            <Scroll horizontal class="w-full min-w-0" contentClass="flex-row gap-1.5">
               <Each of={ptyPresets()} key={(p) => p.id}>
                 {(preset) => {
                   const active = () => targetMachine() === "local" && ptyPreset() === preset().id;
@@ -233,7 +249,7 @@ export function NewThreadDialog() {
             <If when={herdrAvailable() && herdrMachines().length > 0}>
               <View class="gap-1.5 pt-1">
                 <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">目标主机（本机 / 远程 SSH）</Text>
-                <Scroll horizontal contentClass="flex-row gap-1.5">
+                <Scroll horizontal class="w-full min-w-0" contentClass="flex-row gap-1.5">
                   <BaseButton
                     selected={targetMachine() === "local"}
                     onPress={() => targetMachine.set("local")}
@@ -289,7 +305,7 @@ export function NewThreadDialog() {
               }}
             />
           </View>
-          <Scroll horizontal contentClass="flex-row gap-1.5">
+          <Scroll horizontal class="w-full min-w-0" contentClass="flex-row gap-1.5">
             <BaseButton
               selected={selectedProjectId() === undefined}
               onPress={() => {
@@ -372,7 +388,7 @@ export function NewThreadDialog() {
                     disabled={disabled()}
                     onPress={() => isolation.set(opt.value)}
                     accessibilityLabel={`隔离方式：${opt.label}`}
-                    class={`flex-1 items-center justify-center rounded-(--radius-sm) border px-3 py-1.5 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
+                    class={`flex-1 items-center justify-center rounded-(--radius-sm) border ${isRegular() ? "px-3" : "px-2"} py-1.5 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
                       active()
                         ? isDark()
                           ? "border-border-subtle bg-surface-raised"
@@ -394,7 +410,7 @@ export function NewThreadDialog() {
         <If when={isolation() !== "scratch" && selectedProject() === undefined}>
           <View class="gap-1.5">
             <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">工作区目录</Text>
-            <Scroll horizontal contentClass="flex-row gap-1.5">
+            <Scroll horizontal class="w-full min-w-0" contentClass="flex-row gap-1.5">
               <Each of={allWorkspaces()} key={(ws) => ws}>
                 {(ws) => {
                   const active = () => selectedWorkspace() === ws();
@@ -517,7 +533,7 @@ export function NewThreadDialog() {
         </If>
         </Scroll>
 
-        <View class="flex-row items-center justify-end gap-2 border-t border-border-subtle pt-4">
+        <View class={`flex-row items-center justify-end gap-2 border-t border-border-subtle ${tight() ? "pt-3" : "pt-4"}`}>
           <Button variant="ghost" size="sm" label="取消" onPress={close} />
           <Button
             variant="primary"

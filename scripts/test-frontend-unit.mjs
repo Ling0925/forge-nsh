@@ -3706,4 +3706,56 @@ describe("Responsive 3-tier workbench layout and self-measuring header density",
       showBranchText: true,
     });
   });
+
+  it("computeModalLayout keeps dialog width and total height within viewport bounds across viewports", async () => {
+    const mod = await import("../src/header-model.ts");
+
+    const cases = [
+      { vw: 360, vh: 600, chromeHeight: 160, preferredTopMargin: 16, preferredScrollMaxHeight: 480 },
+      { vw: 390, vh: 660, chromeHeight: 160, preferredTopMargin: 16, preferredScrollMaxHeight: 480 },
+      { vw: 390, vh: 844, chromeHeight: 160, preferredTopMargin: 16, preferredScrollMaxHeight: 480 },
+      { vw: 640, vh: 420, chromeHeight: 160, preferredTopMargin: 32, preferredScrollMaxHeight: 480 },
+      { vw: 740, vh: 680, chromeHeight: 160, preferredTopMargin: 32, preferredScrollMaxHeight: 480 },
+      { vw: 980, vh: 640, chromeHeight: 160, preferredTopMargin: 32, preferredScrollMaxHeight: 480 },
+      { vw: 1440, vh: 900, chromeHeight: 188, preferredTopMargin: 32, preferredScrollMaxHeight: 600 },
+      { vw: 1920, vh: 1080, chromeHeight: 188, preferredTopMargin: 32, preferredScrollMaxHeight: 600 },
+    ];
+
+    for (const c of cases) {
+      const layout = mod.computeModalLayout(c.vw, c.vh, {
+        preferredMaxWidth: 540,
+        preferredTopMargin: c.preferredTopMargin,
+        preferredScrollMaxHeight: c.preferredScrollMaxHeight,
+        chromeHeight: c.chromeHeight,
+      });
+      const expectedHorizontalMargin = c.vw < 640 ? 10 : 16;
+      assert.ok(
+        layout.dialogWidth + expectedHorizontalMargin * 2 <= c.vw,
+        `dialogWidth ${layout.dialogWidth} exceeds viewport width ${c.vw}`,
+      );
+      assert.ok(
+        layout.marginTop + c.chromeHeight + layout.scrollMaxHeight + layout.marginBottom <= c.vh,
+        `modal height (${layout.marginTop} + ${c.chromeHeight} + ${layout.scrollMaxHeight} + ${layout.marginBottom}) exceeds vh=${c.vh}`,
+      );
+      assert.ok(layout.cardMaxHeight <= c.vh - layout.marginTop - layout.marginBottom);
+      assert.ok(layout.scrollMaxHeight >= 120);
+    }
+  });
+
+  it("wires computeModalLayout and viewportHeight into all dialog components", async () => {
+    const dialogFiles = [
+      "src/components/NewThreadDialog.tsx",
+      "src/components/ProjectDialog.tsx",
+      "src/components/PendingBoardDialog.tsx",
+      "src/components/ShortcutsDialog.tsx",
+      "src/components/Dialogs.tsx",
+      "src/components/CommandPalette.tsx",
+      "src/components/QuickOpenDialog.tsx",
+    ];
+    for (const rel of dialogFiles) {
+      const src = await readFile(join(REPO_ROOT, rel), "utf8");
+      assert.match(src, /computeModalLayout/, `${rel} should use computeModalLayout`);
+      assert.match(src, /viewportHeight/, `${rel} should read viewportHeight`);
+    }
+  });
 });

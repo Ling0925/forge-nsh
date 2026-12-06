@@ -240,20 +240,66 @@ interface PersistedFleetMeta {
 }
 
 export const client = new ForgeApiClient();
-function readInitialViewportWidth(): number {
-  const win = typeof globalThis !== "undefined"
-    ? (globalThis as unknown as { window?: { innerWidth?: number } }).window
+interface ViewportGlobal {
+  window?: {
+    innerWidth?: number;
+    innerHeight?: number;
+    visualViewport?: {
+      width?: number;
+      height?: number;
+      addEventListener?: (type: string, listener: () => void) => void;
+    };
+    addEventListener?: (type: string, listener: () => void) => void;
+  };
+  document?: {
+    visibilityState?: string;
+    addEventListener?: (type: string, listener: () => void) => void;
+  };
+}
+
+function readViewportWin(): ViewportGlobal["window"] | undefined {
+  return typeof globalThis !== "undefined"
+    ? (globalThis as unknown as ViewportGlobal).window
     : undefined;
+}
+
+function readInitialViewportWidth(): number {
+  const win = readViewportWin();
   return typeof win?.innerWidth === "number" && Number.isFinite(win.innerWidth) && win.innerWidth > 0
     ? Math.round(win.innerWidth)
     : 1440;
 }
+
+function readInitialViewportHeight(): number {
+  const win = readViewportWin();
+  const candidates = [win?.innerHeight, win?.visualViewport?.height].filter(
+    (v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0,
+  );
+  return candidates.length > 0 ? Math.round(Math.min(...candidates)) : 900;
+}
+
 export const viewportWidth = signal<number>(readInitialViewportWidth());
+export const viewportHeight = signal<number>(readInitialViewportHeight());
+
 export function setViewportWidth(width: number): void {
   if (Number.isFinite(width) && width > 0) {
     const rounded = Math.round(width);
     if (viewportWidth() !== rounded) viewportWidth.set(rounded);
   }
+}
+
+export function setViewportHeight(height: number): void {
+  if (Number.isFinite(height) && height > 0) {
+    const rounded = Math.round(height);
+    if (viewportHeight() !== rounded) viewportHeight.set(rounded);
+  }
+}
+
+export function setViewportSize(width: number, height: number): void {
+  batch(() => {
+    setViewportWidth(width);
+    setViewportHeight(height);
+  });
 }
 export const connectionState = signal<ConnectionState>("connecting");
 export const socketState = signal<SocketState>("connecting");
@@ -4105,24 +4151,26 @@ function bindNetworkLifecycle(): void {
   networkLifecycleBound = true;
   client.onLeaseExpired = () => reconnect({ forceFull: true });
   const win = typeof globalThis !== "undefined"
-    ? (globalThis as unknown as {
-        window?: { addEventListener?: (type: string, listener: () => void) => void };
-        document?: {
-          visibilityState?: string;
-          addEventListener?: (type: string, listener: () => void) => void;
-        };
-      })
+    ? (globalThis as unknown as ViewportGlobal)
     : undefined;
+  const syncViewportFromWindow = () => {
+    const w = win?.window?.innerWidth;
+    const hCandidates = [win?.window?.innerHeight, win?.window?.visualViewport?.height].filter(
+      (v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0,
+    );
+    batch(() => {
+      if (typeof w === "number") setViewportWidth(w);
+      if (hCandidates.length > 0) setViewportHeight(Math.min(...hCandidates));
+    });
+  };
   win?.window?.addEventListener?.("offline", () => {
     socketState.set("offline");
   });
   win?.window?.addEventListener?.("online", () => {
     void reconnectNow();
   });
-  win?.window?.addEventListener?.("resize", () => {
-    const w = (win.window as { innerWidth?: number } | undefined)?.innerWidth;
-    if (typeof w === "number") setViewportWidth(w);
-  });
+  win?.window?.addEventListener?.("resize", syncViewportFromWindow);
+  win?.window?.visualViewport?.addEventListener?.("resize", syncViewportFromWindow);
   win?.document?.addEventListener?.("visibilitychange", () => {
     if (win.document?.visibilityState !== "visible") return;
     if (connectionState() !== "online" || socketState() !== "live") {

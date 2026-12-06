@@ -3,6 +3,7 @@ import { Button as BaseButton, Dialog, Input } from "nsh/base";
 import { ARIA_LABELS, ariaRemoveFolder } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { compactPath, errorText } from "../format";
+import { computeModalLayout } from "../header-model";
 import type { WorkspaceDirectoryPage } from "../protocol";
 import {
   allWorkspaces,
@@ -15,6 +16,8 @@ import {
   projectsBusy,
   removeProject,
   saveProject,
+  viewportHeight,
+  viewportWidth,
   workspace,
 } from "../store";
 import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, textClasses } from "../theme";
@@ -233,6 +236,13 @@ export function ProjectDialog() {
 
   const isRegular = () => horizontalSizeClass() === "regular";
   const controlHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
+  const tight = () => !isRegular() || viewportHeight() < 760;
+  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
+    preferredMaxWidth: 560,
+    preferredTopMargin: 40,
+    preferredScrollMaxHeight: tight() ? 420 : 520,
+    chromeHeight: tight() ? 172 : 200,
+  });
 
   return (
     <Dialog
@@ -243,11 +253,17 @@ export function ProjectDialog() {
         if (!event.open) close();
       }}
       backdropClass={modalScrimClass}
-      class={`mx-auto w-full max-w-[560px] ${isRegular() ? "mt-12 px-4" : "mt-4 px-2.5"}`}
+      class="mx-auto"
+      style={{
+        width: modal().dialogWidth,
+        maxWidth: modal().dialogWidth,
+        marginTop: modal().marginTop,
+        marginBottom: modal().marginBottom,
+      }}
     >
       <View
-        class={`gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
-        style={{ boxShadow: elevatedShadow() }}
+        class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${tight() ? "gap-3.5 p-4" : "gap-5 p-6"}`}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-2">
@@ -259,7 +275,7 @@ export function ProjectDialog() {
           </Button>
         </View>
 
-        <Scroll style={{ maxHeight: isRegular() ? 520 : 420 }} contentClass="gap-5 px-0.5 pb-2 pt-0.5">
+        <Scroll class="w-full min-w-0" style={{ maxHeight: modal().scrollMaxHeight }} contentClass="gap-5 px-0.5 pb-2 pt-0.5">
           <If when={browseTarget() !== undefined}>
             <View class="gap-3 rounded-(--radius-xl) border border-border bg-background p-4">
               <View class="flex-row items-center justify-between gap-2">
@@ -559,7 +575,7 @@ export function ProjectDialog() {
           </If>
         </Scroll>
 
-        <View class="flex-row items-center justify-end gap-2 border-t border-border-subtle pt-4">
+        <View class={`flex-row items-center justify-end gap-2 border-t border-border-subtle ${tight() ? "pt-3" : "pt-4"}`}>
           <Button variant="ghost" size="sm" label="取消" onPress={close} />
           <Button
             variant="primary"

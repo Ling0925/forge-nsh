@@ -199,3 +199,55 @@ export function resolveHeaderDensity(headerWidth: number, isRegular: boolean): H
     showBranchText: width >= 560,
   };
 }
+
+export interface ModalLayoutOptions {
+  preferredMaxWidth: number;
+  preferredTopMargin: number;
+  preferredScrollMaxHeight: number;
+  chromeHeight: number;
+  horizontalMargin?: number;
+  minVerticalMargin?: number;
+  minScrollHeight?: number;
+}
+
+export interface ModalLayout {
+  readonly dialogWidth: number;
+  readonly marginTop: number;
+  readonly marginBottom: number;
+  readonly cardMaxHeight: number;
+  readonly scrollMaxHeight: number;
+  readonly compact: boolean;
+}
+
+/**
+ * Computes viewport-clamped width, vertical margins, card max-height, and inner
+ * scroll max-height so modal headers and footers always stay visible on screen.
+ */
+export function computeModalLayout(
+  viewportWidth: number,
+  viewportHeight: number,
+  options: ModalLayoutOptions,
+): ModalLayout {
+  const vw = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1440;
+  const vh = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 900;
+  const compact = vw < 640 || vh < 760;
+  const horizontalMargin = options.horizontalMargin ?? (vw < 640 ? 10 : 16);
+  const dialogWidth = Math.max(260, Math.min(options.preferredMaxWidth, Math.floor(vw - horizontalMargin * 2)));
+  const minVerticalMargin = options.minVerticalMargin ?? 12;
+  const marginTop = vh < 720
+    ? minVerticalMargin
+    : Math.min(options.preferredTopMargin, Math.max(minVerticalMargin, Math.round((vh - 600) * 0.25)));
+  const marginBottom = minVerticalMargin;
+  const cardMaxHeight = Math.max(200, Math.floor(vh - marginTop - marginBottom));
+  const availableScroll = cardMaxHeight - options.chromeHeight;
+  const minScroll = Math.min(options.minScrollHeight ?? 120, Math.max(80, availableScroll));
+  const scrollMaxHeight = Math.max(minScroll, Math.min(options.preferredScrollMaxHeight, availableScroll));
+  return {
+    dialogWidth,
+    marginTop,
+    marginBottom,
+    cardMaxHeight,
+    scrollMaxHeight,
+    compact,
+  };
+}

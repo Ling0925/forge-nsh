@@ -3,6 +3,7 @@ import { Button as BaseButton, Dialog } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh } from "../copy";
 import { attentionDotClass, workspaceDisplayName } from "../fleet";
 import { oneLine } from "../format";
+import { computeModalLayout } from "../header-model";
 import { allAttentionPanes, blockedPaneForThread, focusPane, settlePaneById } from "../pty-store";
 import { formatSidebarTime } from "../sidebar-model";
 import {
@@ -20,6 +21,8 @@ import {
   settleAllDone,
   settleSession,
   superAgentBusy,
+  viewportHeight,
+  viewportWidth,
 } from "../store";
 import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, textClasses } from "../theme";
 import { buildTriageGroups, type TriageItem } from "../triage-model";
@@ -42,6 +45,13 @@ export function PendingBoardDialog() {
   const isRegular = () => horizontalSizeClass() === "regular";
   const close = () => pendingBoardOpen.set(false);
   const btnHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
+  const tight = () => !isRegular() || viewportHeight() < 760;
+  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
+    preferredMaxWidth: 560,
+    preferredTopMargin: 48,
+    preferredScrollMaxHeight: tight() ? 380 : 460,
+    chromeHeight: tight() ? 124 : 148,
+  });
 
   const triage = () =>
     buildTriageGroups({
@@ -120,11 +130,17 @@ export function PendingBoardDialog() {
       }}
       onCancel={close}
       backdropClass={modalScrimClass}
-      class={`mx-auto w-full max-w-[560px] ${isRegular() ? "mt-16 px-4" : "mt-6 px-3"}`}
+      class="mx-auto"
+      style={{
+        width: modal().dialogWidth,
+        maxWidth: modal().dialogWidth,
+        marginTop: modal().marginTop,
+        marginBottom: modal().marginBottom,
+      }}
     >
       <View
-        class={`gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
-        style={{ boxShadow: elevatedShadow() }}
+        class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${tight() ? "gap-3.5 p-4" : "gap-5 p-6"}`}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-3">
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
@@ -170,7 +186,7 @@ export function PendingBoardDialog() {
           </View>
         </View>
 
-        <Scroll style={{ maxHeight: isRegular() ? 460 : 380 }} contentClass="gap-6 pb-2">
+        <Scroll class="w-full min-w-0" style={{ maxHeight: modal().scrollMaxHeight }} contentClass="gap-6 pb-2">
           {/* 等待确认 (blocked) */}
           <If when={triage().blocked.length > 0}>
             <View class="gap-1.5">
