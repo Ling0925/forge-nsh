@@ -376,6 +376,12 @@ describe("Track B UI wiring & Design Guardrails (MessageRows, ToolActivity, Tran
     assert.match(src, /accessibilityLabel=\{ARIA_LABELS\.transcriptSearchPrev\}/);
     assert.match(src, /accessibilityLabel=\{ARIA_LABELS\.transcriptSearchNext\}/);
     assert.match(src, /accessibilityLabel=\{ARIA_LABELS\.transcriptSearchClose\}/);
+    // Single-Escape inside the focused search input immediately closes the search bar and cleans up on close.
+    assert.match(
+      src,
+      /keymap\.bind\(\s*"escape",\s*closeSearch,\s*\{\s*when:\s*"always",\s*overFocused:\s*true\s*\}\s*\)/,
+    );
+    assert.match(src, /unbindEscape\(\)/);
     assert.match(src, /新输出/);
     assert.match(src, /!coreSettings\(\)\?\.isConfigured/);
     assert.match(src, /label="先配置模型来源"/);

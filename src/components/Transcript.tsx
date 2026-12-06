@@ -1,4 +1,4 @@
-import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, keymap, Scroll, signal, Text, View } from "nsh";
 import type { InputRef, KeyEvent, ScrollEvent, ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS } from "../copy";
@@ -843,8 +843,12 @@ export function Transcript() {
   });
   effect(() => {
     if (!transcriptSearchOpen()) return;
+    const unbindEscape = keymap.bind("escape", closeSearch, { when: "always", overFocused: true });
     const frame = requestAnimationFrame(() => searchInputRef?.focus());
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      unbindEscape();
+      cancelAnimationFrame(frame);
+    };
   });
   let lastAutoScrolledQuery = "";
   effect(() => {
