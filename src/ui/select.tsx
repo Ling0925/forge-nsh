@@ -1,7 +1,7 @@
 import { horizontalSizeClass, Text, View } from "nsh";
 import { Select as BaseSelect } from "nsh/base";
 import { ARIA_LABELS, ariaSearchSelect } from "../copy";
-import { elevatedShadow, focusRingClass, motionClasses } from "../theme";
+import { elevatedShadow, focusRingClass, motionClasses, popoverScrimClass } from "../theme";
 import { Icon } from "./icon";
 
 export interface SelectOption {
@@ -37,15 +37,15 @@ export function OptionSelect(props: OptionSelectProps) {
       accessibilityLabel={props.accessibilityLabel}
       offset={6}
       onChange={(event) => props.onChange(event.value)}
-      popupClass="max-h-72 rounded-(--radius-lg) border border-border bg-popover p-1 text-popover-foreground"
+      popupClass="max-h-72 rounded-(--radius-xl) border border-border bg-popover p-1.5 text-popover-foreground"
       popupStyle={{ boxShadow: elevatedShadow() }}
-      backdropClass="bg-black/20"
+      backdropClass={popoverScrimClass}
       popupStartingClass="opacity-0 -translate-y-1"
       popupEndingClass="opacity-0"
       listClass="gap-0.5"
-      itemClass="rounded-(--radius) px-2 py-1 text-[12px] leading-4 text-popover-foreground focus:bg-surface-hover focus:text-foreground selected:bg-surface-hover selected:font-semibold selected:text-foreground disabled:text-control-disabled-foreground"
-      groupClass="px-2 pb-1 pt-1.5 text-[11px] font-semibold leading-4 text-muted-foreground"
-      searchClass="mx-1 mb-1 rounded-(--radius) border border-border bg-surface-inset px-2 py-1 text-[12px] text-foreground placeholder:text-dim-foreground"
+      itemClass="rounded-(--radius) px-2.5 py-1.5 text-[12px] leading-4 text-popover-foreground focus:bg-surface-hover focus:text-foreground selected:bg-surface-hover selected:font-semibold selected:text-foreground disabled:text-control-disabled-foreground"
+      groupClass="px-2.5 pb-1 pt-1.5 text-[12px] font-semibold leading-4 text-muted-foreground"
+      searchClass="mx-1 mb-1 rounded-(--radius) border border-input bg-surface-inset px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-dim-foreground"
       empty={(
         <View class="px-2 py-3">
           <Text class="text-[12px] leading-4 text-dim-foreground">{ARIA_LABELS.selectEmpty}</Text>
@@ -53,7 +53,7 @@ export function OptionSelect(props: OptionSelectProps) {
       )}
       trigger={(
         <View
-          class={`${horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"} w-full flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5 py-1 hover:bg-surface-hover disabled:bg-control-disabled ${motionClasses.color} ${focusRingClass}`}
+          class={`${horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"} w-full flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5 py-1 hover:border-border-strong hover:bg-surface-hover disabled:bg-control-disabled ${motionClasses.color} ${focusRingClass}`}
         >
           <Text
             class={`text-[12px] leading-4 ${title() ? "text-foreground" : "text-dim-foreground"}`}

@@ -258,7 +258,7 @@ function MenuPanel(props: {
             onMouseEnter={(event) => handleRowEnter(index(), item(), event.pagePosition)}
             onMouseLeave={(event) => handleRowLeave(index(), event.pagePosition)}
             onPress={() => handleRowPress(index(), item())}
-            class={`flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1.5 ${motionClasses.color} ${focusRingClass} ${
+            class={`flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} ${focusRingClass} ${
               isHighlighted() ? "bg-surface-hover" : "bg-transparent"
             } disabled:opacity-50`}
           >
@@ -303,7 +303,7 @@ function MenuPanel(props: {
       captureKeys={["up", "down", "left", "right", "enter", "space", "home", "end", "escape"]}
       onKeyDown={handleKeyDown}
       accessibilityLabel={props.accessibilityLabel}
-      class="min-w-[168px] max-w-[280px] gap-0.5 rounded-(--radius-lg) border border-border bg-popover p-1"
+      class="min-w-[168px] max-w-[280px] gap-0.5 rounded-(--radius-xl) border border-border bg-popover p-1.5"
       style={{ boxShadow: elevatedShadow() }}
       onMouseEnter={() => {
         clearTimers();

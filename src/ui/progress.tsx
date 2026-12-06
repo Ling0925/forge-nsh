@@ -26,7 +26,7 @@ export function ProgressBar(props: ProgressBarProps) {
       value={Math.max(0, Math.min(100, props.value))}
       accessibilityLabel={props.accessibilityLabel}
       class={props.class ?? "w-full"}
-      trackClass={`${heightClass()} w-full overflow-hidden rounded-full bg-surface-hover`}
+      trackClass={`${heightClass()} w-full overflow-hidden rounded-full border border-border-subtle/70 bg-surface-inset`}
       indicatorClass={`h-full rounded-full transition-all duration-200 motion-reduce:transition-none ${indicatorToneClass[tone()]}`}
     />
   );

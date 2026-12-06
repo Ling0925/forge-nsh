@@ -3552,3 +3552,69 @@ describe("Reactive isolation, per-directory file loading, and Git refresh coales
     }
   });
 });
+
+describe("Design foundation tokens, theme elevation, and UI primitive contracts", () => {
+  it("defines overlay-scrim, surface-composer, and two-layer shadow tokens with WCAG AA contrast", async () => {
+    const raw = await readFile(join(REPO_ROOT, "nsh.json"), "utf8");
+    const config = JSON.parse(raw);
+    const { light, dark } = config.theme.cssVars;
+
+    for (const [mode, palette] of [["light", light], ["dark", dark]]) {
+      for (const key of [
+        "overlay-scrim",
+        "overlay-scrim-soft",
+        "surface-composer",
+        "shadow-color",
+        "shadow-ambient",
+        "shadow-ring",
+      ]) {
+        assert.equal(typeof palette[key], "string", `${mode}.${key} must be defined`);
+        assert.match(palette[key], /^#[0-9a-fA-F]{6,8}$/, `${mode}.${key} must be hex color`);
+      }
+
+      for (const fgToken of ["foreground", "muted-foreground", "dim-foreground", "accent-text"]) {
+        const ratio = contrastRatio(palette[fgToken], palette["surface-composer"]);
+        assert.ok(
+          ratio >= 4.5,
+          `${mode}.${fgToken} on ${mode}.surface-composer contrast ${ratio.toFixed(2)}:1 < 4.5:1`,
+        );
+      }
+
+      const inlineCodeRatio = contrastRatio(palette["code-foreground"], palette["surface-raised"]);
+      assert.ok(
+        inlineCodeRatio >= 4.5,
+        `${mode}.code-foreground on ${mode}.surface-raised contrast ${inlineCodeRatio.toFixed(2)}:1 < 4.5:1`,
+      );
+    }
+
+    assert.equal(light["surface-composer"], "#ffffff");
+    assert.equal(dark["surface-composer"], "#1b1b1f");
+    assert.equal(light["overlay-scrim"], "#18181b38");
+    assert.equal(dark["overlay-scrim"], "#09090b99");
+  });
+
+  it("exports modalScrimClass, composerShadow, stat textClass, and pt-10 codeBlockScroll in src/theme.ts", async () => {
+    const themeSrc = await readFile(join(REPO_ROOT, "src/theme.ts"), "utf8");
+    assert.match(themeSrc, /export const modalScrimClass = "bg-overlay-scrim"/);
+    assert.match(themeSrc, /export const popoverScrimClass = "bg-overlay-scrim-soft"/);
+    assert.match(themeSrc, /export function composerShadow\(\): string/);
+    assert.match(themeSrc, /stat:\s*"font-mono text-\[12px\] font-medium leading-4 tabular-nums"/);
+    assert.match(themeSrc, /codeBlockScroll:\s*"[^"]*\bpt-10\b/);
+    assert.match(themeSrc, /code:\s*"[^"]*\bbg-surface-raised\b/);
+    assert.doesNotMatch(themeSrc, /bg-gradient-/);
+
+    const selectSrc = await readFile(join(REPO_ROOT, "src/ui/select.tsx"), "utf8");
+    assert.match(selectSrc, /backdropClass=\{popoverScrimClass\}/);
+    assert.doesNotMatch(selectSrc, /bg-black\/20/);
+
+    const kbdSrc = await readFile(join(REPO_ROOT, "src/ui/kbd.tsx"), "utf8");
+    assert.match(kbdSrc, /text-\[12px\][^"]*tabular-nums/);
+
+    const emptySrc = await readFile(join(REPO_ROOT, "src/ui/empty-state.tsx"), "utf8");
+    assert.match(emptySrc, /size-12[^"]*rounded-\(--radius-xl\)/);
+    assert.match(emptySrc, /text-\[14px\] font-semibold/);
+
+    const switchSrc = await readFile(join(REPO_ROOT, "src/ui/switch.tsx"), "utf8");
+    assert.match(switchSrc, /border-border-strong/);
+  });
+});

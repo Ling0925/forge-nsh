@@ -26,7 +26,7 @@ export function OtpCodeInput(props: OtpCodeInputProps) {
       accessibilityLabel={props.accessibilityLabel ?? ARIA_LABELS.otpCodeInput}
       class="w-full flex-row items-center justify-center gap-3"
       groupClass="flex-row items-center gap-1.5"
-      cellClass={`h-11 w-10 items-center justify-center rounded-(--radius-lg) border border-input bg-surface-inset font-mono text-[18px] font-semibold leading-6 text-foreground ${motionClasses.color} data-filled:border-primary data-filled:bg-primary-soft/50 focus:border-primary focus:outline-2 focus:outline-ring/40 disabled:opacity-50`}
+      cellClass={`h-11 w-10 items-center justify-center rounded-(--radius-lg) border border-input bg-surface-inset font-mono text-[18px] font-semibold leading-6 text-foreground tabular-nums ${motionClasses.color} hover:border-border-strong data-filled:border-primary data-filled:bg-primary-soft/50 focus:border-primary focus:outline-2 focus:outline-ring/40 disabled:opacity-50`}
       caretClass="h-5 w-0.5 rounded-full bg-primary"
       onChange={(event) => props.onChange(event.value)}
       onComplete={(event) => props.onComplete?.(event.value)}

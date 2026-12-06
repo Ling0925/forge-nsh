@@ -44,7 +44,7 @@ export function Badge(props: BadgeProps) {
   return (
     <View class={`w-fit flex-row items-center gap-1.5 rounded-(--radius) border px-2 py-0.5 ${motionClasses.color} ${surfaceToneClasses[tone()]} ${own.class ?? ""}`}>
       {own.dot ? <View class={`size-1.5 rounded-full ${dotToneClasses[tone()]}`} /> : null}
-      <Text class={`text-[12px] font-medium leading-4 ${textToneClasses[tone()]}`}>{own.label}</Text>
+      <Text class={`text-[12px] font-medium leading-4 tabular-nums ${textToneClasses[tone()]}`}>{own.label}</Text>
     </View>
   );
 }

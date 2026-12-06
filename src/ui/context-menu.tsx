@@ -23,7 +23,7 @@ export function RowContextMenu(props: RowContextMenuProps) {
     <ContextMenu
       disabled={props.disabled}
       trigger={props.trigger}
-      popupClass="min-w-[172px] gap-0.5 rounded-(--radius-xl) border border-border bg-popover p-1 text-popover-foreground transition-opacity duration-120 motion-reduce:transition-none"
+      popupClass="min-w-[172px] gap-0.5 rounded-(--radius-xl) border border-border bg-popover p-1.5 text-popover-foreground transition-opacity duration-120 motion-reduce:transition-none"
       popupStyle={{ boxShadow: elevatedShadow() }}
       popupStartingClass="opacity-0"
       popupEndingClass="opacity-0"
@@ -34,7 +34,7 @@ export function RowContextMenu(props: RowContextMenuProps) {
             <MenuItem
               disabled={item().disabled}
               onSelect={() => item().onSelect?.()}
-              class={`flex-row items-center gap-2 rounded-(--radius) px-2 py-1.5 ${motionClasses.color} hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-45`}
+              class={`flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-45`}
             >
               <If when={item().icon !== undefined} else={<View class="size-3.5 shrink-0" />}>
                 <Icon name={item().icon!} size="xs" tone="muted" />
@@ -53,7 +53,7 @@ export function RowContextMenu(props: RowContextMenuProps) {
             <MenuItem
               disabled={item().disabled}
               onSelect={() => item().onSelect?.()}
-              class={`flex-row items-center gap-2 rounded-(--radius) px-2 py-1.5 ${motionClasses.color} hover:bg-danger-soft focus:bg-danger-soft disabled:opacity-45`}
+              class={`flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} hover:bg-danger-soft focus:bg-danger-soft disabled:opacity-45`}
             >
               <If when={item().icon !== undefined} else={<View class="size-3.5 shrink-0" />}>
                 <Icon name={item().icon!} size="xs" tone="danger" />

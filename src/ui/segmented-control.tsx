@@ -1,4 +1,4 @@
-import { horizontalSizeClass, Text, View } from "nsh";
+import { colorScheme, horizontalSizeClass, Text, View } from "nsh";
 import { Toggle, ToggleGroup } from "nsh/base";
 import { focusRingClass, motionClasses, subtleShadow } from "../theme";
 import { Icon, type IconName } from "./icon";
@@ -28,10 +28,11 @@ export interface SegmentedControlProps<T extends string = string> {
 export function SegmentedControl<T extends string = string>(props: SegmentedControlProps<T>) {
   const isXs = () => (props.size ?? "sm") === "xs";
   const isRegular = () => horizontalSizeClass() === "regular";
+  const isDark = () => colorScheme() === "dark";
   return (
     <ToggleGroup
       disabled={props.disabled}
-      class={`w-fit flex-row items-center gap-1 rounded-(--radius) bg-surface-inset p-1 ${props.class ?? ""}`}
+      class={`w-fit flex-row items-center gap-1 rounded-(--radius) border border-border-subtle/70 bg-surface-inset p-1 ${props.class ?? ""}`}
     >
       {props.options.map((option) => {
         const active = () => props.value === option.value;
@@ -53,7 +54,9 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
               active()
                 ? (useAccent()
                   ? "border-primary-border bg-primary-soft"
-                  : "border-border-subtle bg-surface-raised")
+                  : isDark()
+                    ? "border-border-subtle bg-surface-raised"
+                    : "border-border-subtle bg-background")
                 : "border-transparent bg-transparent hover:bg-surface-hover"
             } disabled:opacity-50`}
             style={{
@@ -72,7 +75,7 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
               />
             </If>
             <Text
-              class={`${isXs() ? "text-[12px]" : "text-[13px]"} leading-4 ${
+              class={`${isXs() ? "text-[12px]" : "text-[13px]"} leading-4 tabular-nums ${
                 active()
                   ? (useAccent() ? "font-semibold text-accent-text" : "font-semibold text-foreground")
                   : "font-medium text-muted-foreground"

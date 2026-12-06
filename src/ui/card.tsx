@@ -14,7 +14,11 @@ export function Card(props: CardProps) {
     <View
       {...rest}
       class={`rounded-(--radius-xl) ${
-        own.soft ? "bg-surface-soft" : "border border-border-subtle bg-card"
+        own.soft
+          ? "bg-surface-soft"
+          : own.elevated
+            ? "border border-border bg-card"
+            : "border border-border-subtle bg-card"
       } ${own.class ?? ""}`}
       style={own.elevated ? { boxShadow: cardShadow(), ...(typeof own.style === "object" && own.style ? own.style : {}) } : own.style}
     >
@@ -26,7 +30,7 @@ export function Card(props: CardProps) {
 export function CardHeader(props: ViewProps) {
   const [own, rest] = split(props, ["class", "children"]);
   return (
-    <View {...rest} class={`gap-1 px-6 pt-6 pb-2 ${own.class ?? ""}`}>
+    <View {...rest} class={`gap-1.5 px-6 pt-6 pb-2 ${own.class ?? ""}`}>
       {own.children}
     </View>
   );

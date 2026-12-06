@@ -15,12 +15,12 @@ export interface EmptyStateProps {
 /** Standardized centered empty state with icon frame, title, description, and optional CTA. */
 export function EmptyState(props: EmptyStateProps) {
   return (
-    <View class={`flex-1 items-center justify-center gap-2.5 px-4 py-8 ${props.class ?? ""}`}>
-      <View class="size-10 items-center justify-center rounded-(--radius-xl) border border-border-subtle bg-background">
+    <View class={`flex-1 items-center justify-center gap-3 px-6 py-10 ${props.class ?? ""}`}>
+      <View class="size-12 items-center justify-center rounded-(--radius-xl) border border-border-subtle bg-surface-soft">
         <Icon name={props.icon} size="md" tone={props.iconTone ?? "muted"} />
       </View>
-      <View class="max-w-[260px] items-center gap-0.5">
-        <Text class="text-[12.5px] font-semibold leading-4 text-foreground" style={{ textAlign: "center" }}>
+      <View class="max-w-[280px] items-center gap-1">
+        <Text class="text-[14px] font-semibold leading-5 text-foreground" style={{ textAlign: "center" }}>
           {props.title}
         </Text>
         <If when={props.description !== undefined}>
