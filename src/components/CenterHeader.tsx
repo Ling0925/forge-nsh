@@ -1,8 +1,14 @@
-import { Clipboard, effect, horizontalSizeClass, Text, View } from "nsh";
+import { Clipboard, effect, horizontalSizeClass, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS } from "../copy";
 import { type AttentionState, workspaceDisplayName } from "../fleet";
-import { hasUncommittedWorktreeChanges, headerStageActionLabel, nextHeaderStageMode } from "../header-model";
+import {
+  hasUncommittedWorktreeChanges,
+  headerStageActionLabel,
+  nextHeaderStageMode,
+  resolveHeaderDensity,
+  resolveWorkbenchLayout,
+} from "../header-model";
 import { paneAttentionForThread, panesForThread, setStageMode, spawnThreadPane, stageMode } from "../pty-store";
 import { checkoutGitBranch, gitDiffData, gitRepoData, gitStatusData, refreshGitForActive } from "../review-store";
 import {
@@ -41,6 +47,7 @@ import {
   sidebarOpen,
   snoozeSession,
   togglePinSession,
+  viewportWidth,
   workspace,
 } from "../store";
 import { focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
@@ -68,7 +75,11 @@ export function CenterHeader() {
     });
   });
 
+  const headerWidth = signal(viewportWidth());
   const isRegular = () => horizontalSizeClass() === "regular";
+  const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
+  const dockSidebar = () => layout().dockSidebar;
+  const density = () => resolveHeaderDensity(headerWidth(), isRegular());
   const currentTheme = () => coreSettings()?.theme ?? "system";
   const currentMode = () => effectivePermission();
   const attention = () => activeAttention();
@@ -139,7 +150,7 @@ export function CenterHeader() {
   };
 
   const toggleSidebar = () => {
-    if (isRegular()) {
+    if (dockSidebar()) {
       sidebarCollapsed.update((v) => !v);
     } else {
       sidebarOpen.set(true);
@@ -372,7 +383,7 @@ export function CenterHeader() {
     isRegular() && activeSessionId() !== undefined && activeSnapshot() !== undefined && !isBotSessionActive();
 
   const toggleInspector = () => {
-    if (!isRegular() && !inspectorOpen() && hasDirtyChanges()) {
+    if ((!isRegular() || !density().showSeparateFilesButtons) && !inspectorOpen() && hasDirtyChanges()) {
       openReview("changes");
       return;
     }
@@ -381,20 +392,24 @@ export function CenterHeader() {
 
   return (
     <View
-      class={`h-11 shrink-0 flex-row items-center justify-between border-b border-border-subtle bg-background ${
-        isRegular() ? "gap-3 px-4" : "gap-1 px-2"
+      onLayout={(event) => {
+        const w = Math.round(event.bounds.size.width);
+        if (w > 0 && w !== headerWidth()) headerWidth.set(w);
+      }}
+      class={`h-11 shrink-0 flex-row items-center justify-between overflow-hidden border-b border-border-subtle bg-background ${
+        isRegular() ? "gap-2 px-3" : "gap-1 px-2"
       }`}
       style={{ minHeight: 44 }}
     >
-      <View class="min-w-0 flex-1 flex-row items-center gap-2">
-        <If when={!isRegular() || sidebarCollapsed()}>
+      <View class="min-w-0 flex-1 flex-row items-center gap-2 overflow-hidden">
+        <If when={!dockSidebar() || sidebarCollapsed()}>
           <Button
             variant="ghost"
             size="icon"
             class={iconBtnClass()}
             onPress={toggleSidebar}
-            accessibilityLabel={isRegular() ? "展开侧边栏" : "打开侧边栏"}
-            tooltip={isRegular() ? "展开侧边栏 (⌘B)" : "打开侧边栏"}
+            accessibilityLabel={dockSidebar() ? "展开侧边栏" : "打开侧边栏"}
+            tooltip={dockSidebar() ? "展开侧边栏 (⌘B)" : "打开侧边栏"}
           >
             <Icon name="panel-left" size="md" tone="inherit" />
           </Button>
@@ -415,8 +430,8 @@ export function CenterHeader() {
             </Text>
           )}
         >
-          <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-            <If when={isRegular()}>
+          <View class="min-w-0 flex-1 flex-row items-center gap-1.5 overflow-hidden">
+            <If when={density().showWorkspacePrefix}>
               <If
                 when={isBotSessionActive()}
                 else={(
@@ -450,10 +465,13 @@ export function CenterHeader() {
                   </View>
                 )}
               >
-                <View class="shrink-0 flex-row items-center gap-1.5">
-                  <View class="shrink-0 flex-row items-center gap-1 rounded-(--radius) bg-primary-soft px-2 py-0.5">
+                <View class="min-w-0 shrink flex-row items-center gap-1.5 overflow-hidden">
+                  <View class="min-w-0 shrink flex-row items-center gap-1 overflow-hidden rounded-(--radius) bg-primary-soft px-2 py-0.5">
                     <Icon name="bot" size="xs" tone="accent" />
-                    <Text class="text-[12px] font-semibold leading-4 text-accent-text">
+                    <Text
+                      class="min-w-0 truncate text-[12px] font-semibold leading-4 text-accent-text"
+                      style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                    >
                       {botCounts().total > 0 ? `调度中心 · ${botCounts().total}` : "调度中心"}
                     </Text>
                   </View>
@@ -463,17 +481,19 @@ export function CenterHeader() {
                 </View>
               </If>
             </If>
-            <If when={!isBotSessionActive() || !isRegular() || (activeSnapshot()?.title !== undefined && activeSnapshot()!.title !== "Bot")}>
-              <View class={isRegular() ? "group min-w-[140px] flex-1 flex-row items-center gap-1" : "min-w-0 flex-1 flex-row items-center gap-1"}>
+            <If when={!isBotSessionActive() || !density().showWorkspacePrefix || (activeSnapshot()?.title !== undefined && activeSnapshot()!.title !== "Bot")}>
+              <View class={density().showTitleMinWidth ? "group min-w-[140px] flex-1 flex-row items-center gap-1 overflow-hidden" : "group min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden"}>
                 <Text
                   class={
-                    isRegular()
+                    density().showTitleMinWidth
                       ? "min-w-[120px] flex-1 truncate text-[14px] font-semibold leading-5 tracking-[-0.01em] text-foreground"
                       : "min-w-0 flex-1 truncate text-[14px] font-semibold leading-5 tracking-[-0.01em] text-foreground"
                   }
                   style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                 >
-                  {activeSnapshot()?.title ?? "未命名线程"}
+                  {isBotSessionActive() && !density().showWorkspacePrefix && activeSnapshot()?.title === "Bot"
+                    ? (botCounts().total > 0 ? `调度中心 · ${botCounts().total}` : "调度中心")
+                    : (activeSnapshot()?.title ?? "未命名线程")}
                 </Text>
                 <If when={canRenameActive()}>
                   <View class={`shrink-0 ${intentRevealClass}`}>
@@ -498,8 +518,8 @@ export function CenterHeader() {
         </If>
       </View>
 
-      <View class={isRegular() ? "shrink-0 flex-row items-center gap-1.5" : "max-w-[212px] shrink-0 flex-row items-center gap-0.5"}>
-        <If when={isRegular() || hasBranchMenu()}>
+      <View class={density().showSeparateFilesButtons ? "shrink-0 flex-row items-center gap-1.5" : "max-w-[212px] shrink-0 flex-row items-center gap-0.5"}>
+        <If when={density().showSeparateFilesButtons || hasBranchMenu()}>
           <If
             when={hasBranchMenu()}
             else={(
@@ -522,12 +542,12 @@ export function CenterHeader() {
               }}
               accessibilityLabel={branchLabel() ? `切换 Git 分支（当前：${branchLabel()}）` : "切换 Git 分支"}
               triggerClass={
-                isRegular() && branchLabel()
+                density().showBranchText && branchLabel()
                   ? `min-h-8 max-w-[156px] shrink overflow-hidden flex-row items-center gap-1.5 rounded-(--radius) border border-transparent bg-transparent px-2 py-1 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`
                   : cascadeTriggerClass(false)
               }
               trigger={
-                isRegular() && branchLabel()
+                density().showBranchText && branchLabel()
                   ? (
                     <View class="min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden">
                       <Icon name="git-branch" size="xs" tone="muted" />
@@ -545,13 +565,13 @@ export function CenterHeader() {
           </If>
         </If>
 
-        {/* Desktop shows compact Changes chip (+A -R, hiding +0/-0); Mobile folds Changes into the single Review Drawer trigger */}
-        <If when={isRegular()}>
+        {/* Wide desktop shows compact Changes chip (+A -R, hiding +0/-0); narrow/mobile folds Changes into the single Review Drawer trigger */}
+        <If when={density().showSeparateFilesButtons}>
           <Button
             variant="ghost"
-            size={compactDiff() ? "xs" : "icon"}
+            size={density().showDiffText && compactDiff() ? "xs" : "icon"}
             class={
-              compactDiff()
+              density().showDiffText && compactDiff()
                 ? `relative min-h-8 flex-row items-center gap-1.5 rounded-(--radius) border border-transparent px-2 ${
                     inspectorOpen() && reviewTab() === "changes" ? "bg-surface-raised text-foreground" : ""
                   }`
@@ -570,7 +590,7 @@ export function CenterHeader() {
             }
           >
             <Icon name="diff" size="md" tone={hasDirtyChanges() || (inspectorOpen() && reviewTab() === "changes") ? "default" : "inherit"} />
-            <If when={compactDiff() !== undefined}>
+            <If when={density().showDiffText && compactDiff() !== undefined}>
               <View class="shrink-0 flex-row items-center gap-1">
                 <If when={compactDiff()?.addedLabel !== undefined}>
                   <Text class={`${textClasses.stat} text-muted-foreground`}>
@@ -584,7 +604,7 @@ export function CenterHeader() {
                 </If>
               </View>
             </If>
-            <If when={hasDirtyChanges() && compactDiff() === undefined}>
+            <If when={hasDirtyChanges() && (!density().showDiffText || compactDiff() === undefined)}>
               <View class="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />
             </If>
           </Button>
@@ -619,7 +639,7 @@ export function CenterHeader() {
           </If>
         </Button>
 
-        <If when={isRegular()}>
+        <If when={density().showSeparateFilesButtons}>
           <Button
             variant="ghost"
             size="icon"
@@ -646,7 +666,7 @@ export function CenterHeader() {
           accessibilityLabel={
             inspectorOpen()
               ? "收起审阅抽屉"
-              : !isRegular() && hasDirtyChanges()
+              : (!isRegular() || !density().showSeparateFilesButtons) && hasDirtyChanges()
                 ? `展开审阅抽屉（有 ${diffTotals().files} 处代码变更）`
                 : "展开审阅抽屉"
           }
@@ -654,6 +674,9 @@ export function CenterHeader() {
         >
           <Icon name="panel-right" size="sm" tone={inspectorOpen() ? "default" : "muted"} />
           <If when={!isRegular() && hasDirtyChanges()}>
+            <View class="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />
+          </If>
+          <If when={isRegular() && !density().showSeparateFilesButtons && hasDirtyChanges()}>
             <View class="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />
           </If>
         </Button>

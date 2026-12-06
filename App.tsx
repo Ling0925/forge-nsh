@@ -18,6 +18,7 @@ import { Sidebar } from "./src/components/Sidebar";
 import { TerminalDock } from "./src/components/terminal/TerminalDock";
 import { ToastHost } from "./src/components/ToastHost";
 import { Transcript } from "./src/components/Transcript";
+import { resolveWorkbenchLayout } from "./src/header-model";
 import {
   authChecked,
   authState,
@@ -62,6 +63,7 @@ import {
   reviewWidth,
   setReviewWidth,
   setSidebarWidth,
+  setViewportWidth,
   settingsOpen,
   settleSession,
   shortcutsDialogOpen,
@@ -71,6 +73,7 @@ import {
   stepAdjacentThread,
   threadMetaFor,
   transcriptSearchOpen,
+  viewportWidth,
   visibleSessions,
   workspace,
 } from "./src/store";
@@ -78,11 +81,13 @@ import { focusRingClass, modalScrimClass, motionClasses } from "./src/theme";
 import { Button } from "./src/ui/button";
 
 function CenterStage() {
-  const isCompact = () => horizontalSizeClass() !== "regular";
+  const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
+  const isCompact = () => !layout().dockSidebar;
+  const dockInspector = () => layout().dockInspector;
   const effectiveStage = () => {
     if (isPtyThread(activeSessionId())) return "terminal";
     const mode = stageMode();
-    if (isCompact() && mode === "split") return "terminal";
+    if (horizontalSizeClass() !== "regular" && mode === "split") return "terminal";
     return mode;
   };
   const activeDismissableBlocked = () =>
@@ -162,7 +167,7 @@ function CenterStage() {
           </ResizablePanel>
         </ResizablePanelGroup>
       </If>
-      <If when={!isCompact() && !inspectorOpen()}>
+      <If when={dockInspector() && !inspectorOpen()}>
         <View class="pointer-events-none absolute bottom-0 right-0 top-11 z-10 justify-center">
           <BaseButton
             onPress={() => inspectorOpen.set(true)}
@@ -180,6 +185,13 @@ function CenterStage() {
 
 function Workbench() {
   const isRegular = () => horizontalSizeClass() === "regular";
+  const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
+  const dockSidebar = () => layout().dockSidebar;
+  const dockInspector = () => layout().dockInspector;
+
+  effect(() => {
+    if (dockSidebar()) sidebarOpen.set(false);
+  });
 
   const currentCwd = () =>
     activeSnapshot()?.workspace ||
@@ -334,7 +346,7 @@ function Workbench() {
       openNewThreadDialog();
     },
     "mod+b": () => {
-      if (isRegular()) sidebarCollapsed.update((v) => !v);
+      if (dockSidebar()) sidebarCollapsed.update((v) => !v);
       else sidebarOpen.update((v) => !v);
     },
     "mod+shift+r": () => inspectorOpen.update((v) => !v),
@@ -373,47 +385,79 @@ function Workbench() {
   });
 
   return (
-    <View class="relative h-full w-full overflow-hidden bg-background">
-      <If when={isRegular()} else={<CenterStage />}>
-        <ResizablePanelGroup
-          axis="horizontal"
-          class="h-full w-full"
-          handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
-          handleThumbClass="h-6 w-[3px] rounded-full bg-muted-foreground opacity-0 group-hover:opacity-40 transition-opacity"
+    <View
+      class="relative h-full w-full overflow-hidden bg-background"
+      onLayout={(event) => setViewportWidth(Math.round(event.bounds.size.width))}
+    >
+      <If when={dockSidebar()} else={<CenterStage />}>
+        <If
+          when={dockInspector()}
+          else={(
+            <ResizablePanelGroup
+              axis="horizontal"
+              class="h-full w-full"
+              handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
+              handleThumbClass="h-6 w-[3px] rounded-full bg-muted-foreground opacity-0 group-hover:opacity-40 transition-opacity"
+            >
+              <ResizablePanel
+                fixed
+                visible={!sidebarCollapsed()}
+                size={sidebarWidth()}
+                minSize={220}
+                maxSize={340}
+                onResize={(event) => setSidebarWidth(event.size)}
+              >
+                <If when={!sidebarCollapsed()}>
+                  <Sidebar />
+                </If>
+              </ResizablePanel>
+
+              <ResizablePanel minSize={360}>
+                <CenterStage />
+              </ResizablePanel>
+            </ResizablePanelGroup>
+          )}
         >
-          <ResizablePanel
-            fixed
-            visible={!sidebarCollapsed()}
-            size={sidebarWidth()}
-            minSize={220}
-            maxSize={340}
-            onResize={(event) => setSidebarWidth(event.size)}
+          <ResizablePanelGroup
+            axis="horizontal"
+            class="h-full w-full"
+            handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
+            handleThumbClass="h-6 w-[3px] rounded-full bg-muted-foreground opacity-0 group-hover:opacity-40 transition-opacity"
           >
-            <If when={!sidebarCollapsed()}>
-              <Sidebar />
-            </If>
-          </ResizablePanel>
+            <ResizablePanel
+              fixed
+              visible={!sidebarCollapsed()}
+              size={sidebarWidth()}
+              minSize={220}
+              maxSize={340}
+              onResize={(event) => setSidebarWidth(event.size)}
+            >
+              <If when={!sidebarCollapsed()}>
+                <Sidebar />
+              </If>
+            </ResizablePanel>
 
-          <ResizablePanel minSize={360}>
-            <CenterStage />
-          </ResizablePanel>
+            <ResizablePanel minSize={360}>
+              <CenterStage />
+            </ResizablePanel>
 
-          <ResizablePanel
-            fixed
-            visible={inspectorOpen()}
-            size={reviewWidth()}
-            minSize={360}
-            maxSize={640}
-            onResize={(event) => setReviewWidth(event.size)}
-          >
-            <If when={inspectorOpen()}>
-              <Inspector />
-            </If>
-          </ResizablePanel>
-        </ResizablePanelGroup>
+            <ResizablePanel
+              fixed
+              visible={inspectorOpen()}
+              size={reviewWidth()}
+              minSize={360}
+              maxSize={640}
+              onResize={(event) => setReviewWidth(event.size)}
+            >
+              <If when={inspectorOpen()}>
+                <Inspector />
+              </If>
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </If>
       </If>
 
-      <If when={!isRegular() && sidebarOpen()}>
+      <If when={!dockSidebar() && sidebarOpen()}>
         <View class="absolute inset-0 z-20 flex-row">
           <Sidebar compact />
           <BaseButton
@@ -424,7 +468,7 @@ function Workbench() {
         </View>
       </If>
 
-      <If when={!isRegular() && inspectorOpen()}>
+      <If when={!dockInspector() && inspectorOpen()}>
         <View class="absolute inset-0 z-20 flex-row">
           <BaseButton
             class={`flex-1 ${modalScrimClass}`}

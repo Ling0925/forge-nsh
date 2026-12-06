@@ -3618,3 +3618,92 @@ describe("Design foundation tokens, theme elevation, and UI primitive contracts"
     assert.match(switchSrc, /border-border-strong/);
   });
 });
+
+describe("Responsive 3-tier workbench layout and self-measuring header density", () => {
+  it("resolveWorkbenchLayout switches smoothly between compact, medium, and wide tiers", async () => {
+    const mod = await import("../src/header-model.ts");
+
+    for (const width of [390, 740, 820, 899]) {
+      assert.deepEqual(mod.resolveWorkbenchLayout(width, "regular"), {
+        tier: "compact",
+        dockSidebar: false,
+        dockInspector: false,
+      });
+    }
+    assert.deepEqual(mod.resolveWorkbenchLayout(1440, "compact"), {
+      tier: "compact",
+      dockSidebar: false,
+      dockInspector: false,
+    });
+
+    for (const width of [900, 980, 1199]) {
+      assert.deepEqual(mod.resolveWorkbenchLayout(width, "regular"), {
+        tier: "medium",
+        dockSidebar: true,
+        dockInspector: false,
+      });
+    }
+
+    for (const width of [1200, 1440]) {
+      assert.deepEqual(mod.resolveWorkbenchLayout(width, "regular"), {
+        tier: "wide",
+        dockSidebar: true,
+        dockInspector: true,
+      });
+    }
+  });
+
+  it("resolveHeaderDensity adapts header chrome to measured width without collisions", async () => {
+    const mod = await import("../src/header-model.ts");
+
+    assert.deepEqual(mod.resolveHeaderDensity(320, false), {
+      showWorkspacePrefix: false,
+      showTitleMinWidth: false,
+      showSeparateFilesButtons: false,
+      showDiffText: false,
+      showBranchText: false,
+    });
+    assert.deepEqual(mod.resolveHeaderDensity(420, true), {
+      showWorkspacePrefix: false,
+      showTitleMinWidth: false,
+      showSeparateFilesButtons: false,
+      showDiffText: false,
+      showBranchText: false,
+    });
+    assert.deepEqual(mod.resolveHeaderDensity(460, true), {
+      showWorkspacePrefix: false,
+      showTitleMinWidth: false,
+      showSeparateFilesButtons: true,
+      showDiffText: false,
+      showBranchText: false,
+    });
+    assert.deepEqual(mod.resolveHeaderDensity(500, true), {
+      showWorkspacePrefix: true,
+      showTitleMinWidth: true,
+      showSeparateFilesButtons: true,
+      showDiffText: false,
+      showBranchText: false,
+    });
+    assert.deepEqual(mod.resolveHeaderDensity(540, true), {
+      showWorkspacePrefix: true,
+      showTitleMinWidth: true,
+      showSeparateFilesButtons: true,
+      showDiffText: true,
+      showBranchText: false,
+    });
+    assert.deepEqual(mod.resolveHeaderDensity(600, true), {
+      showWorkspacePrefix: true,
+      showTitleMinWidth: true,
+      showSeparateFilesButtons: true,
+      showDiffText: true,
+      showBranchText: true,
+    });
+    assert.deepEqual(mod.resolveHeaderDensity(900, true), {
+      showWorkspacePrefix: true,
+      showTitleMinWidth: true,
+      showSeparateFilesButtons: true,
+      showDiffText: true,
+      showBranchText: true,
+    });
+  });
+});

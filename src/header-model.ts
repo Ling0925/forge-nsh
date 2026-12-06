@@ -143,3 +143,59 @@ export function resolveAdoptedStageMode(input: {
   if (input.requestedOpenMode) return input.requestedOpenMode;
   return input.currentStageMode === "chat" ? "split" : undefined;
 }
+
+export type WorkbenchLayoutTier = "compact" | "medium" | "wide";
+
+export interface WorkbenchLayout {
+  readonly tier: WorkbenchLayoutTier;
+  readonly dockSidebar: boolean;
+  readonly dockInspector: boolean;
+}
+
+/**
+ * Resolves whether Sidebar and Inspector dock inline or slide over as overlays.
+ * Prevents NSH `regular` sizeClass on ~700-1199px screens (foldables, tablets,
+ * Chrome Desktop Mode) from squeezing CenterStage and clipping Inspector off-screen.
+ */
+export function resolveWorkbenchLayout(
+  viewportWidth: number,
+  sizeClass: "compact" | "regular",
+): WorkbenchLayout {
+  const width = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1440;
+  if (sizeClass !== "regular" || width < 900) {
+    return { tier: "compact", dockSidebar: false, dockInspector: false };
+  }
+  if (width < 1200) {
+    return { tier: "medium", dockSidebar: true, dockInspector: false };
+  }
+  return { tier: "wide", dockSidebar: true, dockInspector: true };
+}
+
+export interface HeaderDensity {
+  readonly showWorkspacePrefix: boolean;
+  readonly showTitleMinWidth: boolean;
+  readonly showSeparateFilesButtons: boolean;
+  readonly showDiffText: boolean;
+  readonly showBranchText: boolean;
+}
+
+/** Adapts CenterHeader chrome to the measured header container width so left/right groups never collide. */
+export function resolveHeaderDensity(headerWidth: number, isRegular: boolean): HeaderDensity {
+  const width = Number.isFinite(headerWidth) && headerWidth > 0 ? headerWidth : (isRegular ? 900 : 390);
+  if (!isRegular) {
+    return {
+      showWorkspacePrefix: false,
+      showTitleMinWidth: false,
+      showSeparateFilesButtons: false,
+      showDiffText: false,
+      showBranchText: false,
+    };
+  }
+  return {
+    showWorkspacePrefix: width >= 480,
+    showTitleMinWidth: width >= 480,
+    showSeparateFilesButtons: width >= 440,
+    showDiffText: width >= 520,
+    showBranchText: width >= 560,
+  };
+}

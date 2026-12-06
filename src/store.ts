@@ -240,6 +240,21 @@ interface PersistedFleetMeta {
 }
 
 export const client = new ForgeApiClient();
+function readInitialViewportWidth(): number {
+  const win = typeof globalThis !== "undefined"
+    ? (globalThis as unknown as { window?: { innerWidth?: number } }).window
+    : undefined;
+  return typeof win?.innerWidth === "number" && Number.isFinite(win.innerWidth) && win.innerWidth > 0
+    ? Math.round(win.innerWidth)
+    : 1440;
+}
+export const viewportWidth = signal<number>(readInitialViewportWidth());
+export function setViewportWidth(width: number): void {
+  if (Number.isFinite(width) && width > 0) {
+    const rounded = Math.round(width);
+    if (viewportWidth() !== rounded) viewportWidth.set(rounded);
+  }
+}
 export const connectionState = signal<ConnectionState>("connecting");
 export const socketState = signal<SocketState>("connecting");
 export const connectInfo = signal<ConnectResponse | undefined>();
@@ -3466,7 +3481,7 @@ function usageLabel(event: AgentEvent): string | undefined {
   const usage = event.usage;
   if (!usage) return undefined;
   if ("totalTokens" in usage && typeof usage.totalTokens === "number") {
-    return `${formatNumber(usage.totalTokens)} tokens`;
+    return `${formatNumber(usage.totalTokens)} Token`;
   }
   return undefined;
 }
@@ -4103,6 +4118,10 @@ function bindNetworkLifecycle(): void {
   });
   win?.window?.addEventListener?.("online", () => {
     void reconnectNow();
+  });
+  win?.window?.addEventListener?.("resize", () => {
+    const w = (win.window as { innerWidth?: number } | undefined)?.innerWidth;
+    if (typeof w === "number") setViewportWidth(w);
   });
   win?.document?.addEventListener?.("visibilitychange", () => {
     if (win.document?.visibilityState !== "visible") return;

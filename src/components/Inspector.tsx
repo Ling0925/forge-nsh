@@ -400,7 +400,7 @@ export function Inspector(props: { compact?: boolean }) {
   return (
     <If when={inspectorOpen()}>
       <View class={props.compact ? "h-full w-[92%] max-w-[400px] border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
-        <View class="h-11 shrink-0 flex-row items-center justify-between gap-2 border-b border-border-subtle px-3" style={{ minHeight: 44 }}>
+        <View class={`h-11 shrink-0 flex-row items-center justify-between gap-1 border-b border-border-subtle ${props.compact ? "px-2" : "px-3"}`} style={{ minHeight: 44 }}>
           <View class="min-w-0 flex-1 flex-row items-center">
             <Tabs
               orientation="horizontal"
@@ -415,7 +415,9 @@ export function Inspector(props: { compact?: boolean }) {
                     selected={active()}
                     accessibilityLabel={tabCountLabel(tab.id)}
                     onPress={() => reviewTab.set(tab.id)}
-                    class={`group shrink-0 flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${
+                    class={`group shrink-0 flex-row items-center rounded-(--radius) py-1 ${
+                      props.compact ? "gap-1 px-2" : "gap-1.5 px-2.5"
+                    } ${
                       isRegular() ? "min-h-8" : "min-h-9"
                     } ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
                   >
