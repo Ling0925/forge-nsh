@@ -12,7 +12,7 @@ export function SettingsInput(props: InputProps & { invalid?: boolean }) {
     <Input
       {...rest}
       readonly={own.readonly}
-      class={`${horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"} w-full rounded-(--radius) border px-2.5 py-1 text-[12px] leading-4 caret-primary placeholder:text-dim-foreground selection:bg-selection ${
+      class={`${horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"} w-full rounded-(--radius) border px-3 py-1.5 text-[13px] leading-5 caret-foreground placeholder:text-dim-foreground selection:bg-selection ${
         own.readonly
           ? "border-border-subtle bg-control-disabled text-control-disabled-foreground"
           : `${own.invalid ? "border-danger" : "border-input"} bg-background text-foreground`
@@ -28,10 +28,10 @@ export function Field(props: {
 }) {
   return (
     <View class="min-w-0 gap-1.5" role="group">
-      <Text class="text-[12px] font-medium leading-4 text-foreground">{props.label}</Text>
+      <Text class="text-[13px] font-medium leading-5 text-foreground">{props.label}</Text>
       {props.children}
       <If when={props.error !== undefined}>
-        <Text class="text-[11.5px] leading-4 text-danger-foreground" role="alert">
+        <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">
           {props.error}
         </Text>
       </If>
@@ -46,20 +46,20 @@ export function SettingsGroup(props: {
   children?: JSX.Element;
 }) {
   return (
-    <View class="gap-3">
+    <View class="gap-4">
       <View class="flex-row flex-wrap items-center justify-between gap-3">
-        <Text class={textClasses.title}>{props.title}</Text>
+        <Text class={textClasses.subheading}>{props.title}</Text>
         {props.actions}
       </View>
-      <View class="gap-3">{props.children}</View>
+      <View class="gap-4">{props.children}</View>
     </View>
   );
 }
 
 const statusDot: Record<SaveStatus["state"], string> = {
   idle: "bg-muted-foreground",
-  saving: "bg-primary animate-pulse motion-reduce:animate-none",
-  saved: "bg-success",
+  saving: "bg-foreground animate-pulse motion-reduce:animate-none",
+  saved: "bg-foreground",
   error: "bg-danger",
 };
 
@@ -84,7 +84,7 @@ export function SaveStatusLine(props: { status: SaveStatus; idleText?: string })
     <If when={text().length > 0}>
       <View class="min-h-5 flex-row items-center gap-1.5">
         <View class={`size-1.5 rounded-full ${statusDot[props.status.state]}`} />
-        <Text class={`text-[11.5px] leading-4 ${statusText[props.status.state]}`}>{text()}</Text>
+        <Text class={`text-[12px] leading-4 ${statusText[props.status.state]}`}>{text()}</Text>
       </View>
     </If>
   );
@@ -101,7 +101,7 @@ export function ValidationList(props: { errors: readonly string[] }) {
           </Text>
         </View>
         <Each of={props.errors} key={(error) => error}>
-          {(error) => <Text class="text-[11.5px] leading-4 text-danger-foreground">• {error()}</Text>}
+          {(error) => <Text class="text-[12px] leading-4 text-danger-foreground">• {error()}</Text>}
         </Each>
       </Surface>
     </If>

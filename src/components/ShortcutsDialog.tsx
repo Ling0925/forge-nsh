@@ -1,7 +1,7 @@
 import { horizontalSizeClass, Scroll, Text, View } from "nsh";
 import { Dialog } from "nsh/base";
 import { shortcutsDialogOpen } from "../store";
-import { elevatedShadow, textClasses } from "../theme";
+import { elevatedShadow, modalScrimClass, textClasses } from "../theme";
 import { Button, Icon, Kbd } from "../ui";
 
 const SHORTCUT_GROUPS: readonly {
@@ -65,11 +65,11 @@ export function ShortcutsDialog() {
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
-      backdropClass="bg-black/35"
+      backdropClass={modalScrimClass}
       class={`mx-auto w-full max-w-[520px] ${isRegular() ? "mt-16 px-4" : "mt-6 px-3"}`}
     >
       <View
-        class="gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay p-6"
+        class={`gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
         style={{ boxShadow: elevatedShadow() }}
       >
         <View class="flex-row items-center justify-between gap-3">
@@ -79,15 +79,15 @@ export function ShortcutsDialog() {
           </Button>
         </View>
 
-        <Scroll style={{ maxHeight: 460 }} contentClass="gap-5">
+        <Scroll style={{ maxHeight: isRegular() ? 460 : 380 }} contentClass="gap-5 pb-2">
           {SHORTCUT_GROUPS.map((group) => (
             <View class="gap-2">
-              <Text class="text-[13px] font-semibold leading-5 text-muted-foreground">
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">
                 {group.title}
               </Text>
-              <View class="gap-1">
+              <View class="gap-0.5">
                 {group.items.map((item) => (
-                  <View class="flex-row items-center justify-between gap-4 rounded-(--radius) px-2 py-2">
+                  <View class="flex-row items-center justify-between gap-4 rounded-(--radius) px-2.5 py-2">
                     <Text class={`min-w-0 flex-1 ${textClasses.bodySm}`}>{item.label}</Text>
                     <Kbd>{item.keys}</Kbd>
                   </View>

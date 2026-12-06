@@ -403,7 +403,8 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
     assert.match(src, /selectRecentThreadIds/);
     assert.match(src, /navHistory\(\)/);
     assert.match(src, /切换浅色\/深色主题/);
-    assert.match(src, /对话内搜索 \(⌘⇧F\)/);
+    assert.match(src, /label:\s*"对话内搜索"/);
+    assert.doesNotMatch(src, /对话内搜索 \(⌘⇧F\)/);
     assert.match(src, /transcriptSearchOpen\.set\(true\)/);
     assert.match(src, /selectableModels\(\)/);
     assert.match(src, /REASONING_OPTIONS_ZH/);

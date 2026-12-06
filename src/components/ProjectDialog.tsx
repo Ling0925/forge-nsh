@@ -17,7 +17,7 @@ import {
   saveProject,
   workspace,
 } from "../store";
-import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -232,6 +232,7 @@ export function ProjectDialog() {
   };
 
   const isRegular = () => horizontalSizeClass() === "regular";
+  const controlHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
 
   return (
     <Dialog
@@ -241,7 +242,7 @@ export function ProjectDialog() {
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
-      backdropClass="bg-black/35"
+      backdropClass={modalScrimClass}
       class={`mx-auto w-full max-w-[560px] ${isRegular() ? "mt-12 px-4" : "mt-4 px-2.5"}`}
     >
       <View
@@ -251,16 +252,16 @@ export function ProjectDialog() {
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-2">
             <Text class={textClasses.heading}>{isEditing() ? "编辑项目" : "新建项目"}</Text>
-            <Badge tone="primary" label="独立记忆" />
+            <Badge tone="outline" label="独立记忆" />
           </View>
           <Button variant="ghost" size="icon" onPress={close} accessibilityLabel="关闭窗口">
             <Icon name="close" size="sm" tone="muted" />
           </Button>
         </View>
 
-        <Scroll style={{ maxHeight: isRegular() ? 520 : 420 }} contentClass="gap-5">
+        <Scroll style={{ maxHeight: isRegular() ? 520 : 420 }} contentClass="gap-5 px-0.5 pb-2 pt-0.5">
           <If when={browseTarget() !== undefined}>
-            <View class="gap-3 rounded-(--radius-lg) bg-surface-soft p-4">
+            <View class="gap-3 rounded-(--radius-xl) border border-border bg-background p-4">
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="text-[13px] font-semibold leading-5 text-foreground">
                   {browseTarget() === "primary" ? "选择主工作区目录" : "选择附加目录"}
@@ -272,9 +273,9 @@ export function ProjectDialog() {
                   onPress={() => browseTarget.set(undefined)}
                 />
               </View>
-              <View class="flex-row items-center justify-between gap-2 rounded-(--radius) bg-surface-soft px-2.5 py-1.5">
+              <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle pb-2">
                 <Text
-                  class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-foreground"
+                  class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
                   style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                 >
                   {browsePage()?.path ? compactPath(browsePage()!.path, 48) : "正在读取目录…"}
@@ -291,7 +292,7 @@ export function ProjectDialog() {
                 </If>
               </View>
               <If when={browseError() !== undefined}>
-                <Text class="text-[11.5px] leading-4 text-danger-foreground">{browseError()}</Text>
+                <Text class="text-[12px] leading-4 text-danger-foreground">{browseError()}</Text>
               </If>
               <Scroll style={{ maxHeight: 160 }} contentClass="gap-0.5">
                 <If
@@ -308,9 +309,9 @@ export function ProjectDialog() {
                     {(dir) => (
                       <BaseButton
                         onPress={() => void loadBrowsePath(dir().path)}
-                        class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                        class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 ${controlHeightClass()} hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                       >
-                        <Text class="min-w-0 flex-1 font-mono text-[11.5px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                        <Text class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                           {dir().name}
                         </Text>
                         <Icon name="chevron-right" size="xs" tone="muted" />
@@ -334,7 +335,7 @@ export function ProjectDialog() {
 
           <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
             <View class="min-w-0 flex-1 gap-1.5">
-              <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">项目名称</Text>
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">项目名称</Text>
               <Input
                 value={name()}
                 onChange={(event) => {
@@ -345,11 +346,11 @@ export function ProjectDialog() {
                 }}
                 placeholder="例如：支付平台"
                 accessibilityLabel={ARIA_LABELS.projectName}
-                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                class={`${controlHeightClass()} rounded-(--radius) border border-input bg-background px-3 py-1.5 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
               />
             </View>
             <View class="min-w-0 flex-1 gap-1.5">
-              <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">
                 项目标识 {isEditing() ? "（不可修改）" : ""}
               </Text>
               <Input
@@ -359,27 +360,27 @@ export function ProjectDialog() {
                   idTouched.set(true);
                   projectId.set(event.value.toLowerCase());
                 }}
-                placeholder="payments-platform"
+                placeholder="例如 payments-platform"
                 accessibilityLabel={ARIA_LABELS.projectId}
-                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-ring"
+                class={`${controlHeightClass()} rounded-(--radius) border border-input bg-background px-3 py-1.5 font-mono text-[13px] leading-5 text-foreground placeholder:text-dim-foreground disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-ring`}
               />
             </View>
           </View>
 
           <View class="gap-1.5">
-            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">项目简介（可选）</Text>
+            <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">项目简介（可选）</Text>
             <Input
               value={description()}
               onChange={(event) => description.set(event.value)}
               placeholder="简要描述该项目的职责范围…"
               accessibilityLabel={ARIA_LABELS.projectDescription}
-              class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              class={`${controlHeightClass()} rounded-(--radius) border border-input bg-background px-3 py-1.5 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
             />
           </View>
 
           <View class="gap-1.5">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">
                 主工作区（核心仓库根目录）
               </Text>
               <If when={canBrowse()}>
@@ -394,12 +395,12 @@ export function ProjectDialog() {
             <Input
               value={primaryWorkspace()}
               onChange={(event) => primaryWorkspace.set(event.value)}
-              placeholder="/path/to/primary-repo"
+              placeholder="/workspace/primary-repo"
               accessibilityLabel={ARIA_LABELS.primaryWorkspace}
-              class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[11.5px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              class={`${controlHeightClass()} rounded-(--radius) border border-input bg-background px-3 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
             />
             <If when={allWorkspaces().length > 0 && canBrowse()}>
-              <Scroll horizontal contentClass="flex-row gap-1">
+              <Scroll horizontal contentClass="flex-row gap-1.5">
                 <Each of={allWorkspaces()} key={(ws) => `prim:${ws}`}>
                   {(ws) => {
                     const active = () => primaryWorkspace().trim() === ws();
@@ -412,11 +413,11 @@ export function ProjectDialog() {
                             additionalFolders.set(additionalFolders().filter((item) => item !== ws()));
                           }
                         }}
-                        class={`rounded-(--radius) px-2 py-0.5 ${motionClasses.color} ${focusRingClass} ${
+                        class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${controlHeightClass()} ${motionClasses.color} ${focusRingClass} ${
                           active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                         }`}
                       >
-                        <Text class={`text-[11px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-muted-foreground"}`}>
+                        <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-muted-foreground"}`}>
                           {workspaceDisplayName(ws())}
                         </Text>
                       </BaseButton>
@@ -429,7 +430,7 @@ export function ProjectDialog() {
 
           <View class="gap-2">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
                 附加目录 ({additionalFolders().length})
               </Text>
               <If when={canBrowse()}>
@@ -444,15 +445,15 @@ export function ProjectDialog() {
             </View>
 
             <If when={additionalFolders().length > 0}>
-              <View class="gap-1">
+              <View>
                 <Each of={additionalFolders()} key={(folder) => folder}>
-                  {(folder) => (
-                    <View class="flex-row items-center justify-between gap-2 rounded-(--radius) bg-surface-soft px-2.5 py-1.5">
+                  {(folder, index) => (
+                    <View class={`flex-row items-center justify-between gap-2 px-1 py-2 ${index() > 0 ? "border-t border-border-subtle" : ""}`}>
                       <View class="min-w-0 flex-1 gap-0.5">
-                        <Text class="text-[11.5px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                        <Text class="text-[12px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                           {workspaceDisplayName(folder())}
                         </Text>
-                        <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                        <Text class="font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                           {compactPath(folder(), 48)}
                         </Text>
                       </View>
@@ -472,14 +473,14 @@ export function ProjectDialog() {
               </View>
             </If>
 
-            <View class="flex-row items-center gap-1.5">
+            <View class="flex-row items-center gap-2">
               <Input
                 value={extraInput()}
                 onChange={(event) => extraInput.set(event.value)}
                 onSubmit={() => addAdditionalFolder(extraInput())}
-                placeholder="/path/to/shared-lib（按 Enter 添加）"
+                placeholder="输入绝对路径（按 Enter 添加）"
                 accessibilityLabel={ARIA_LABELS.addFolder}
-                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[11.5px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                class={`${controlHeightClass()} min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-3 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
               />
               <Button
                 variant="secondary"
@@ -492,15 +493,15 @@ export function ProjectDialog() {
             </View>
 
             <If when={quickAdditionalCandidates().length > 0}>
-              <Scroll horizontal contentClass="flex-row gap-1">
+              <Scroll horizontal contentClass="flex-row gap-1.5">
                 <Each of={quickAdditionalCandidates()} key={(ws) => `extra:${ws}`}>
                   {(ws) => (
                     <BaseButton
                       onPress={() => addAdditionalFolder(ws())}
-                      class={`flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-2 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      class={`flex-row items-center gap-1 rounded-(--radius) bg-surface-soft px-2.5 py-1 ${controlHeightClass()} hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
                       <Icon name="plus" size="xs" tone="muted" />
-                      <Text class="text-[11px] leading-4 text-muted-foreground">
+                      <Text class="text-[12px] leading-4 text-muted-foreground">
                         {workspaceDisplayName(ws())}
                       </Text>
                     </BaseButton>
@@ -511,7 +512,7 @@ export function ProjectDialog() {
           </View>
 
           <If when={isEditing()}>
-            <View class="gap-3 rounded-(--radius-lg) bg-surface-soft p-4">
+            <View class={`gap-3 rounded-(--radius-xl) border p-4 ${confirmDelete() ? "border-danger-border bg-danger-soft/50" : "border-border-subtle bg-background"}`}>
               <If
                 when={confirmDelete()}
                 else={(
@@ -558,7 +559,7 @@ export function ProjectDialog() {
           </If>
         </Scroll>
 
-        <View class="flex-row items-center justify-end gap-2 pt-2">
+        <View class="flex-row items-center justify-end gap-2 border-t border-border-subtle pt-4">
           <Button variant="ghost" size="sm" label="取消" onPress={close} />
           <Button
             variant="primary"

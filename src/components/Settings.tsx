@@ -38,7 +38,7 @@ function NavItem(props: { item: (typeof sections)[number] }) {
   return (
     <View class="relative flex-row items-center">
       <If when={active()}>
-        <View class="pointer-events-none absolute left-0.5 z-10 h-4 w-[2px] rounded-full bg-primary" />
+        <View class="pointer-events-none absolute left-0.5 z-10 h-4 w-[2px] rounded-full bg-foreground" />
       </If>
       <Button
         variant="nav"
@@ -47,9 +47,9 @@ function NavItem(props: { item: (typeof sections)[number] }) {
         onPress={() => settingsSection.set(props.item.id)}
         accessibilityLabel={ariaOpenSettingsSection(props.item.title)}
       >
-        <View class="flex-row items-center gap-2">
-          <Icon name={props.item.icon} size="xs" tone={active() ? "accent" : "muted"} />
-          <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-foreground" : "font-normal text-muted-foreground"}`}>
+        <View class="flex-row items-center gap-2.5">
+          <Icon name={props.item.icon} size="xs" tone={active() ? "default" : "muted"} />
+          <Text class={`text-[13px] leading-5 ${active() ? "font-semibold text-foreground" : "font-normal text-muted-foreground"}`}>
             {props.item.title}
           </Text>
         </View>
@@ -107,7 +107,7 @@ function SettingsRail() {
   return (
     <View
       class="h-full border-r border-border-subtle bg-sidebar py-4"
-      style={{ width: 220, flexShrink: 0 }}
+      style={{ width: 224, flexShrink: 0 }}
       role="navigation"
       accessibilityLabel={ARIA_LABELS.settingsNav}
     >
@@ -145,7 +145,7 @@ function SettingsContentHeader() {
       style={{ minHeight: 52 }}
     >
       <View class="min-w-0 flex-row items-center gap-2">
-        <Icon name={current().icon} size="sm" tone="accent" />
+        <Icon name={current().icon} size="sm" tone="muted" />
         <Text class={textClasses.title}>{current().title}</Text>
         <If when={badge() !== undefined}>
           <Badge dot tone={badge()!.tone} label={badge()!.label} />
@@ -257,8 +257,8 @@ export function SettingsScreen() {
         </If>
 
         <If when={coreSettings() !== undefined} else={<SettingsUnavailable />}>
-          <Scroll class="min-h-0 flex-1" contentClass={isRegular() ? "px-5 py-4" : "px-3 py-3"}>
-            <View class="mx-auto w-full max-w-[740px] gap-6">
+          <Scroll class="min-h-0 flex-1" contentClass={isRegular() ? "p-6" : "p-4"}>
+            <View class="mx-auto w-full max-w-[740px] gap-8">
               <If when={settingsLoadState() === "error" && settingsLoadError() !== undefined}>
                 <Surface variant="danger" class="flex-row items-center gap-2 p-3" role="alert">
                   <Icon name="alert" size="sm" tone="danger" />

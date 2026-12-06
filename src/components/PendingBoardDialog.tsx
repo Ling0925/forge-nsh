@@ -21,7 +21,7 @@ import {
   settleSession,
   superAgentBusy,
 } from "../store";
-import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, textClasses } from "../theme";
 import { buildTriageGroups, type TriageItem } from "../triage-model";
 import { Button, Icon } from "../ui";
 
@@ -119,11 +119,11 @@ export function PendingBoardDialog() {
         if (!event.open) close();
       }}
       onCancel={close}
-      backdropClass="bg-black/35"
+      backdropClass={modalScrimClass}
       class={`mx-auto w-full max-w-[560px] ${isRegular() ? "mt-16 px-4" : "mt-6 px-3"}`}
     >
       <View
-        class="gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay p-6"
+        class={`gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
         style={{ boxShadow: elevatedShadow() }}
       >
         <View class="flex-row items-center justify-between gap-3">
@@ -131,7 +131,7 @@ export function PendingBoardDialog() {
             <Icon name="kanban" size="md" tone="muted" />
             <Text class={textClasses.heading}>待处理 / 看板</Text>
             <If when={triage().totalCount > 0}>
-              <Text class="rounded-(--radius-sm) bg-surface-soft px-1.5 py-0.5 font-mono text-[11px] font-medium leading-4 text-muted-foreground">
+              <Text class="rounded-(--radius-sm) border border-border-subtle bg-surface-soft px-2 py-0.5 font-mono text-[12px] font-medium leading-4 text-muted-foreground tabular-nums">
                 {triage().totalCount}
               </Text>
             </If>
@@ -170,17 +170,21 @@ export function PendingBoardDialog() {
           </View>
         </View>
 
-        <Scroll style={{ maxHeight: isRegular() ? 460 : 380 }} contentClass="gap-5">
+        <Scroll style={{ maxHeight: isRegular() ? 460 : 380 }} contentClass="gap-6 pb-2">
           {/* 等待确认 (blocked) */}
           <If when={triage().blocked.length > 0}>
-            <View class="gap-2.5">
-              <Text class="text-[13px] font-semibold leading-5 text-muted-foreground">
+            <View class="gap-1.5">
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
                 等待确认 ({triage().blocked.length})
               </Text>
-              <View class="gap-2">
+              <View>
                 <Each of={triage().blocked} key={(item) => item.key}>
-                  {(item) => (
-                    <View class="flex-row items-center justify-between gap-3 rounded-(--radius-lg) bg-surface-soft px-3.5 py-3">
+                  {(item, index) => (
+                    <View
+                      class={`flex-row items-center justify-between gap-3 px-2 py-3 ${
+                        index() > 0 ? "border-t border-border-subtle" : ""
+                      } hover:bg-surface-hover/50 ${motionClasses.color}`}
+                    >
                       <BaseButton
                         onPress={() => jumpToItem(item())}
                         accessibilityLabel={`跳转处理 ${item().title}`}
@@ -189,14 +193,14 @@ export function PendingBoardDialog() {
                         <View class="flex-row items-center gap-2">
                           <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass("blocked")}`} />
                           <Text
-                            class="min-w-0 flex-1 text-[13.5px] font-semibold leading-5 text-foreground"
+                            class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground"
                             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                           >
                             {item().title}
                           </Text>
                         </View>
                         <Text
-                          class="pl-3.5 text-[12px] leading-4 text-muted-foreground"
+                          class="pl-3.5 text-[12px] leading-4 text-muted-foreground tabular-nums"
                           style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                         >
                           {`${item().reason}${item().subtitle ? ` · ${item().subtitle}` : ""} · ${formatSidebarTime(item().updatedAt)}`}
@@ -214,7 +218,7 @@ export function PendingBoardDialog() {
                           />
                         </If>
                         <Button
-                          variant="primary"
+                          variant="monochrome"
                           size="xs"
                           label="跳转处理"
                           class={btnHeightClass()}
@@ -231,14 +235,18 @@ export function PendingBoardDialog() {
 
           {/* 待查看 (done) */}
           <If when={triage().done.length > 0}>
-            <View class="gap-2.5">
-              <Text class="text-[13px] font-semibold leading-5 text-muted-foreground">
+            <View class="gap-1.5">
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
                 待查看 ({triage().done.length})
               </Text>
-              <View class="gap-2">
+              <View>
                 <Each of={triage().done} key={(item) => item.key}>
-                  {(item) => (
-                    <View class="flex-row items-center justify-between gap-3 rounded-(--radius-lg) bg-surface-soft px-3.5 py-3">
+                  {(item, index) => (
+                    <View
+                      class={`flex-row items-center justify-between gap-3 px-2 py-3 ${
+                        index() > 0 ? "border-t border-border-subtle" : ""
+                      } hover:bg-surface-hover/50 ${motionClasses.color}`}
+                    >
                       <BaseButton
                         onPress={() => jumpToItem(item())}
                         accessibilityLabel={`查看 ${item().title}`}
@@ -247,14 +255,14 @@ export function PendingBoardDialog() {
                         <View class="flex-row items-center gap-2">
                           <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass("done")}`} />
                           <Text
-                            class="min-w-0 flex-1 text-[13.5px] font-medium leading-5 text-foreground"
+                            class="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground"
                             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                           >
                             {item().title}
                           </Text>
                         </View>
                         <Text
-                          class="pl-3.5 text-[12px] leading-4 text-muted-foreground"
+                          class="pl-3.5 text-[12px] leading-4 text-muted-foreground tabular-nums"
                           style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                         >
                           {`${item().subtitle ? `${item().subtitle} · ` : ""}${formatSidebarTime(item().updatedAt)}`}
@@ -280,14 +288,18 @@ export function PendingBoardDialog() {
 
           {/* 运行中 (working) */}
           <If when={triage().working.length > 0}>
-            <View class="gap-2.5">
-              <Text class="text-[13px] font-semibold leading-5 text-muted-foreground">
+            <View class="gap-1.5">
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
                 运行中 ({triage().working.length})
               </Text>
-              <View class="gap-2">
+              <View>
                 <Each of={triage().working} key={(item) => item.key}>
-                  {(item) => (
-                    <View class="flex-row items-center justify-between gap-3 rounded-(--radius-lg) bg-surface-soft px-3.5 py-3">
+                  {(item, index) => (
+                    <View
+                      class={`flex-row items-center justify-between gap-3 px-2 py-3 ${
+                        index() > 0 ? "border-t border-border-subtle" : ""
+                      } hover:bg-surface-hover/50 ${motionClasses.color}`}
+                    >
                       <BaseButton
                         onPress={() => jumpToItem(item())}
                         accessibilityLabel={`查看运行中的 ${item().title}`}
@@ -296,7 +308,7 @@ export function PendingBoardDialog() {
                         <View class="flex-row items-center gap-2">
                           <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass("working")}`} />
                           <Text
-                            class="min-w-0 flex-1 text-[13.5px] font-medium leading-5 text-foreground"
+                            class="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground"
                             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                           >
                             {item().title}
@@ -326,88 +338,92 @@ export function PendingBoardDialog() {
 
           {/* 建议与外发审批 */}
           <If when={pendingSuggestions().length > 0}>
-            <View class="gap-2.5">
-              <Text class="text-[13px] font-semibold leading-5 text-muted-foreground">
+            <View class="gap-1.5">
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
                 超级代理建议 ({pendingSuggestions().length})
               </Text>
-              <Each of={pendingSuggestions()} key={(item) => item.id}>
-                {(item) => (
-                  <View class="gap-3 rounded-(--radius-lg) bg-surface-soft p-4">
-                    <Text class="text-[14px] leading-5 text-foreground">
-                      {item().brief}
-                    </Text>
-                    <View class="flex-row flex-wrap items-center justify-between gap-2">
-                      <Text class="font-mono text-[12px] leading-4 text-dim-foreground">
-                        {`关联线程 ${item().threadIds.length} · 触发事件 ${item().triggerIds.length}`}
+              <View>
+                <Each of={pendingSuggestions()} key={(item) => item.id}>
+                  {(item, index) => (
+                    <View class={`gap-3 px-2 py-3 ${index() > 0 ? "border-t border-border-subtle" : ""}`}>
+                      <Text class="text-[14px] leading-5 text-foreground">
+                        {item().brief}
                       </Text>
-                      <View class="flex-row items-center gap-2">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          label="忽略"
-                          class={btnHeightClass()}
-                          disabled={superAgentBusy() || connectionState() !== "online"}
-                          onPress={() => void decideSuggestion(item().id, false)}
-                          accessibilityLabel={`忽略建议：${oneLine(item().brief, 24)}`}
-                        />
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          icon="check"
-                          label="采纳"
-                          class={btnHeightClass()}
-                          disabled={superAgentBusy() || connectionState() !== "online"}
-                          onPress={() => void decideSuggestion(item().id, true)}
-                          accessibilityLabel={`采纳建议：${oneLine(item().brief, 24)}`}
-                        />
+                      <View class="flex-row flex-wrap items-center justify-between gap-2">
+                        <Text class="font-mono text-[12px] leading-4 text-dim-foreground tabular-nums">
+                          {`关联线程 ${item().threadIds.length} · 触发事件 ${item().triggerIds.length}`}
+                        </Text>
+                        <View class="flex-row items-center gap-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            label="忽略"
+                            class={btnHeightClass()}
+                            disabled={superAgentBusy() || connectionState() !== "online"}
+                            onPress={() => void decideSuggestion(item().id, false)}
+                            accessibilityLabel={`忽略建议：${oneLine(item().brief, 24)}`}
+                          />
+                          <Button
+                            variant="monochrome"
+                            size="sm"
+                            icon="check"
+                            label="采纳"
+                            class={btnHeightClass()}
+                            disabled={superAgentBusy() || connectionState() !== "online"}
+                            onPress={() => void decideSuggestion(item().id, true)}
+                            accessibilityLabel={`采纳建议：${oneLine(item().brief, 24)}`}
+                          />
+                        </View>
                       </View>
                     </View>
-                  </View>
-                )}
-              </Each>
+                  )}
+                </Each>
+              </View>
             </View>
           </If>
 
           <If when={pendingOutbox().length > 0}>
-            <View class="gap-2.5">
-              <Text class="text-[13px] font-semibold leading-5 text-muted-foreground">
+            <View class="gap-1.5">
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
                 待审批外发操作 ({pendingOutbox().length})
               </Text>
-              <Each of={pendingOutbox()} key={(item) => item.id}>
-                {(item) => (
-                  <View class="gap-3 rounded-(--radius-lg) bg-surface-soft p-4">
-                    <View class="gap-1">
-                      <Text class="text-[13px] font-semibold leading-5 text-foreground">
-                        {outboxLabel(item().kind)}
-                      </Text>
-                      <Text class="text-[13px] leading-5 text-muted-foreground">
-                        {oneLine(String(item().body.title ?? item().body.text ?? item().body.branch ?? item().id), 120)}
-                      </Text>
+              <View>
+                <Each of={pendingOutbox()} key={(item) => item.id}>
+                  {(item, index) => (
+                    <View class={`gap-3 px-2 py-3 ${index() > 0 ? "border-t border-border-subtle" : ""}`}>
+                      <View class="gap-1">
+                        <Text class="text-[13px] font-semibold leading-5 text-foreground">
+                          {outboxLabel(item().kind)}
+                        </Text>
+                        <Text class="text-[13px] leading-5 text-muted-foreground">
+                          {oneLine(String(item().body.title ?? item().body.text ?? item().body.branch ?? item().id), 120)}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center justify-end gap-2">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          label="拒绝"
+                          class={btnHeightClass()}
+                          disabled={superAgentBusy() || connectionState() !== "online"}
+                          onPress={() => void decideOutbox(item().id, false)}
+                          accessibilityLabel={`拒绝外发操作 ${outboxLabel(item().kind)}`}
+                        />
+                        <Button
+                          variant="monochrome"
+                          size="sm"
+                          icon="check"
+                          label="批准"
+                          class={btnHeightClass()}
+                          disabled={superAgentBusy() || connectionState() !== "online"}
+                          onPress={() => void decideOutbox(item().id, true)}
+                          accessibilityLabel={`批准外发操作 ${outboxLabel(item().kind)}`}
+                        />
+                      </View>
                     </View>
-                    <View class="flex-row items-center justify-end gap-2">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        label="拒绝"
-                        class={btnHeightClass()}
-                        disabled={superAgentBusy() || connectionState() !== "online"}
-                        onPress={() => void decideOutbox(item().id, false)}
-                        accessibilityLabel={`拒绝外发操作 ${outboxLabel(item().kind)}`}
-                      />
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        icon="check"
-                        label="批准"
-                        class={btnHeightClass()}
-                        disabled={superAgentBusy() || connectionState() !== "online"}
-                        onPress={() => void decideOutbox(item().id, true)}
-                        accessibilityLabel={`批准外发操作 ${outboxLabel(item().kind)}`}
-                      />
-                    </View>
-                  </View>
-                )}
-              </Each>
+                  )}
+                </Each>
+              </View>
             </View>
           </If>
 

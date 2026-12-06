@@ -17,10 +17,9 @@ import {
 import { textClasses } from "../../theme";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "../../ui/card";
 import { Icon } from "../../ui/icon";
 import { Switch } from "../../ui/switch";
-import { Field } from "./SettingsControls";
+import { Field, SettingsGroup, SettingsInput } from "./SettingsControls";
 
 export function SuperAgentSettings() {
   const busy = signal(false);
@@ -71,6 +70,7 @@ export function SuperAgentSettings() {
   });
 
   const isRegular = () => horizontalSizeClass() === "regular";
+  const controlHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
   const profiles = (): readonly AgentProfile[] => coreSettings()?.agentProfiles ?? [];
 
   const saveProfile = async (input: {
@@ -234,7 +234,7 @@ export function SuperAgentSettings() {
   };
 
   return (
-    <View class="gap-5">
+    <View class="gap-8">
       <If when={error() !== undefined}>
         <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">
           {error()}
@@ -246,28 +246,23 @@ export function SuperAgentSettings() {
         </Text>
       </If>
 
-      <Card soft>
-        <CardHeader class="flex-row flex-wrap items-center justify-between gap-2 pb-6">
-          <View class="flex-row items-center gap-2">
-            <CardTitle>超级代理运行状态</CardTitle>
-            <Badge
-              dot
-              tone={superAgentState()?.enabled ? "primary" : "neutral"}
-              label={superAgentState()?.enabled ? "运行中" : "未启用"}
-            />
-          </View>
-          <Text class={textClasses.secondary}>
-            {workItems().length} 个工作项 · {suggestions().length} 条建议 · {outboxItems().length} 项待审批外发
-          </Text>
-        </CardHeader>
-      </Card>
+      <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius-xl) border border-border-subtle bg-background px-4 py-3">
+        <View class="flex-row items-center gap-2">
+          <Text class={textClasses.title}>超级代理运行状态</Text>
+          <Badge
+            dot
+            tone={superAgentState()?.enabled ? "outline" : "neutral"}
+            label={superAgentState()?.enabled ? "运行中" : "未启用"}
+          />
+        </View>
+        <Text class={`${textClasses.stat} text-muted-foreground`}>
+          {workItems().length} 个工作项 · {suggestions().length} 条建议 · {outboxItems().length} 项待审批外发
+        </Text>
+      </View>
 
-      <Card soft>
-        <CardHeader class="flex-row flex-wrap items-center justify-between gap-2">
-          <View class="gap-1">
-            <CardTitle>代理角色配置</CardTitle>
-            <CardDescription>定义用于分诊路由（Router）和独立执行（Worker）的专用角色。</CardDescription>
-          </View>
+      <SettingsGroup
+        title="代理角色配置"
+        actions={(
           <View class="flex-row items-center gap-1.5">
             <If when={!profiles().some((p) => p.id === "sa-router")}>
               <Button
@@ -287,227 +282,221 @@ export function SuperAgentSettings() {
               onPress={() => addingProfile.update((v) => !v)}
             />
           </View>
-        </CardHeader>
-
-        <CardContent>
-          <If when={addingProfile()}>
-            <View class="gap-2.5 rounded-(--radius-lg) border border-border-subtle bg-background p-3">
-              <View class={isRegular() ? "flex-row gap-2" : "flex-col gap-2"}>
-                <Input
-                  value={profileId()}
-                  onChange={(e) => profileId.set(e.value)}
-                  placeholder="角色 ID（如 reviewer）"
-                  accessibilityLabel="角色 ID"
-                  class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground placeholder:text-dim-foreground"
-                />
-                <Input
-                  value={profileName()}
-                  onChange={(e) => profileName.set(e.value)}
-                  placeholder="显示名称"
-                  accessibilityLabel="角色显示名称"
-                  class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-dim-foreground"
-                />
-              </View>
-              <Input
-                value={profileDesc()}
-                onChange={(e) => profileDesc.set(e.value)}
-                placeholder="角色职责简介"
-                accessibilityLabel="角色职责简介"
-                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-dim-foreground"
+        )}
+      >
+        <If when={addingProfile()}>
+          <View class="gap-3 rounded-(--radius-xl) border border-border bg-background p-4">
+            <View class={isRegular() ? "flex-row gap-2" : "flex-col gap-2"}>
+              <SettingsInput
+                value={profileId()}
+                onChange={(e) => profileId.set(e.value)}
+                placeholder="角色 ID（如 reviewer）"
+                accessibilityLabel="角色 ID"
+                class="min-w-0 flex-1 font-mono"
               />
-              <Input
-                multiline
-                value={profileInstructions()}
-                onChange={(e) => profileInstructions.set(e.value)}
-                placeholder="系统指令（Prompt）…"
-                accessibilityLabel="系统指令"
-                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-dim-foreground"
-                style={{ minHeight: 56 }}
+              <SettingsInput
+                value={profileName()}
+                onChange={(e) => profileName.set(e.value)}
+                placeholder="显示名称"
+                accessibilityLabel="角色显示名称"
+                class="min-w-0 flex-1"
               />
-              <View class="flex-row flex-wrap items-center justify-between gap-2">
-                <View class="flex-row flex-wrap items-center gap-2">
-                  <View class="flex-row gap-1">
-                    <Button
-                      variant={profileIsolation() === "worktree" ? "secondary" : "ghost"}
-                      size="xs"
-                      label="独立工作树"
-                      onPress={() => profileIsolation.set("worktree")}
-                    />
-                    <Button
-                      variant={profileIsolation() === "shared" ? "secondary" : "ghost"}
-                      size="xs"
-                      label="共享工作区"
-                      onPress={() => profileIsolation.set("shared")}
-                    />
-                  </View>
-                  <View class="flex-row gap-1">
-                    <Button
-                      variant={profilePermission() === "readonly" ? "secondary" : "ghost"}
-                      size="xs"
-                      label="只读"
-                      onPress={() => profilePermission.set("readonly")}
-                    />
-                    <Button
-                      variant={profilePermission() === "workspace" ? "secondary" : "ghost"}
-                      size="xs"
-                      label="询问"
-                      onPress={() => profilePermission.set("workspace")}
-                    />
-                    <Button
-                      variant={profilePermission() === "unrestricted" ? "secondary" : "ghost"}
-                      size="xs"
-                      label="自动"
-                      onPress={() => profilePermission.set("unrestricted")}
-                    />
-                  </View>
-                </View>
-                <Button
-                  variant="primary"
-                  size="xs"
-                  label="保存角色"
-                  disabled={!profileId().trim() || !profileName().trim() || !profileInstructions().trim() || busy()}
-                  onPress={() => void saveProfile({
-                    id: profileId().trim(),
-                    name: profileName().trim(),
-                    description: profileDesc().trim() || profileName().trim(),
-                    whenToUse: profileDesc().trim() || profileName().trim(),
-                    instructions: profileInstructions().trim(),
-                    isolation: profileIsolation(),
-                    permission: profilePermission(),
-                  })}
-                />
-              </View>
             </View>
-          </If>
+            <SettingsInput
+              value={profileDesc()}
+              onChange={(e) => profileDesc.set(e.value)}
+              placeholder="角色职责简介"
+              accessibilityLabel="角色职责简介"
+            />
+            <Input
+              multiline
+              value={profileInstructions()}
+              onChange={(e) => profileInstructions.set(e.value)}
+              placeholder="系统指令（Prompt）…"
+              accessibilityLabel="系统指令"
+              class="min-h-[64px] rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              style={{ minHeight: 64 }}
+            />
+            <View class="flex-row flex-wrap items-center justify-between gap-2">
+              <View class="flex-row flex-wrap items-center gap-2">
+                <View class="flex-row gap-1">
+                  <Button
+                    variant={profileIsolation() === "worktree" ? "secondary" : "ghost"}
+                    size="xs"
+                    label="独立工作树"
+                    onPress={() => profileIsolation.set("worktree")}
+                  />
+                  <Button
+                    variant={profileIsolation() === "shared" ? "secondary" : "ghost"}
+                    size="xs"
+                    label="共享工作区"
+                    onPress={() => profileIsolation.set("shared")}
+                  />
+                </View>
+                <View class="flex-row gap-1">
+                  <Button
+                    variant={profilePermission() === "readonly" ? "secondary" : "ghost"}
+                    size="xs"
+                    label="只读"
+                    onPress={() => profilePermission.set("readonly")}
+                  />
+                  <Button
+                    variant={profilePermission() === "workspace" ? "secondary" : "ghost"}
+                    size="xs"
+                    label="询问"
+                    onPress={() => profilePermission.set("workspace")}
+                  />
+                  <Button
+                    variant={profilePermission() === "unrestricted" ? "secondary" : "ghost"}
+                    size="xs"
+                    label="自动"
+                    onPress={() => profilePermission.set("unrestricted")}
+                  />
+                </View>
+              </View>
+              <Button
+                variant="primary"
+                size="xs"
+                label="保存角色"
+                disabled={!profileId().trim() || !profileName().trim() || !profileInstructions().trim() || busy()}
+                onPress={() => void saveProfile({
+                  id: profileId().trim(),
+                  name: profileName().trim(),
+                  description: profileDesc().trim() || profileName().trim(),
+                  whenToUse: profileDesc().trim() || profileName().trim(),
+                  instructions: profileInstructions().trim(),
+                  isolation: profileIsolation(),
+                  permission: profilePermission(),
+                })}
+              />
+            </View>
+          </View>
+        </If>
 
-          <If
-            when={profiles().length > 0}
-            else={<Text class={textClasses.secondary}>尚未配置代理角色</Text>}
-          >
-            <View class="gap-1.5">
-              <Each of={profiles()} key={(p) => p.id}>
-                {(profile) => (
-                  <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius-lg) bg-background px-3 py-2">
-                    <View class="min-w-[160px] flex-1 gap-0.5">
-                      <View class="flex-row flex-wrap items-center gap-1.5">
-                        <Text class="text-[12px] font-semibold text-foreground">{profile().name}</Text>
-                        <Badge label={profile().isolation === "worktree" ? "独立工作树" : "共享工作区"} />
-                        <Badge label={permissionLabelZh(profile().permission)} />
-                      </View>
-                      <Text class="font-mono text-[11px] text-muted-foreground">{profile().id}</Text>
+        <If
+          when={profiles().length > 0}
+          else={<Text class={textClasses.secondary}>尚未配置代理角色</Text>}
+        >
+          <View>
+            <Each of={profiles()} key={(p) => p.id}>
+              {(profile, index) => (
+                <View class={`flex-row flex-wrap items-center justify-between gap-2 px-1 py-2.5 ${index() > 0 ? "border-t border-border-subtle" : ""}`}>
+                  <View class="min-w-[160px] flex-1 gap-0.5">
+                    <View class="flex-row flex-wrap items-center gap-1.5">
+                      <Text class="text-[13px] font-semibold leading-5 text-foreground">{profile().name}</Text>
+                      <Badge label={profile().isolation === "worktree" ? "独立工作树" : "共享工作区"} />
+                      <Badge label={permissionLabelZh(profile().permission)} />
                     </View>
-                    <View class="flex-row items-center gap-1">
+                    <Text class="font-mono text-[12px] leading-4 text-muted-foreground">{profile().id}</Text>
+                  </View>
+                  <View class="flex-row items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      class="shrink-0"
+                      disabled={busy()}
+                      onPress={() => {
+                        const p = profile();
+                        profileId.set(p.id);
+                        profileName.set(p.name);
+                        profileDesc.set(p.description);
+                        profileInstructions.set(p.instructions);
+                        profileIsolation.set(p.isolation);
+                        profilePermission.set(p.permission);
+                        addingProfile.set(true);
+                      }}
+                      accessibilityLabel={ariaEditProfile(profile().name)}
+                      tooltip="编辑角色"
+                    >
+                      <Icon name="edit" size="xs" tone="muted" />
+                    </Button>
+                    <If
+                      when={confirmRemoveProfileId() === profile().id}
+                      else={(
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          class="shrink-0"
+                          disabled={busy()}
+                          onPress={() => confirmRemoveProfileId.set(profile().id)}
+                          accessibilityLabel={`删除角色 ${profile().name}`}
+                          tooltip="删除角色"
+                        >
+                          <Icon name="close" size="xs" tone="danger" />
+                        </Button>
+                      )}
+                    >
+                      <Button variant="ghost" size="xs" label="取消" onPress={() => confirmRemoveProfileId.set(undefined)} />
                       <Button
-                        variant="ghost"
-                        size="icon"
-                        class="shrink-0"
+                        variant="danger"
+                        size="xs"
+                        label="确认删除"
                         disabled={busy()}
                         onPress={() => {
-                          const p = profile();
-                          profileId.set(p.id);
-                          profileName.set(p.name);
-                          profileDesc.set(p.description);
-                          profileInstructions.set(p.instructions);
-                          profileIsolation.set(p.isolation);
-                          profilePermission.set(p.permission);
-                          addingProfile.set(true);
+                          confirmRemoveProfileId.set(undefined);
+                          void removeProfile(profile().id);
                         }}
-                        accessibilityLabel={ariaEditProfile(profile().name)}
-                        tooltip="编辑角色"
-                      >
-                        <Icon name="edit" size="xs" tone="muted" />
-                      </Button>
-                      <If
-                        when={confirmRemoveProfileId() === profile().id}
-                        else={(
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            class="shrink-0"
-                            disabled={busy()}
-                            onPress={() => confirmRemoveProfileId.set(profile().id)}
-                            accessibilityLabel={`删除角色 ${profile().name}`}
-                            tooltip="删除角色"
-                          >
-                            <Icon name="close" size="xs" tone="danger" />
-                          </Button>
-                        )}
-                      >
-                        <Button variant="ghost" size="xs" label="取消" onPress={() => confirmRemoveProfileId.set(undefined)} />
-                        <Button
-                          variant="danger"
-                          size="xs"
-                          label="确认删除"
-                          disabled={busy()}
-                          onPress={() => {
-                            confirmRemoveProfileId.set(undefined);
-                            void removeProfile(profile().id);
-                          }}
-                        />
-                      </If>
-                    </View>
+                      />
+                    </If>
                   </View>
-                )}
-              </Each>
-            </View>
-          </If>
-        </CardContent>
-      </Card>
-
-      <Card soft>
-        <CardHeader class="flex-row items-center justify-between gap-2">
-          <View class="gap-1">
-            <CardTitle>超级代理配置</CardTitle>
-            <CardDescription>配置自动值守仓库、Webhook 监听与工作项存储后端。</CardDescription>
+                </View>
+              )}
+            </Each>
           </View>
-          <Switch
-            checked={enabled()}
-            label={enabled() ? "已启用" : "已停用"}
-            onChange={(val) => enabled.set(val)}
-          />
-        </CardHeader>
+        </If>
+      </SettingsGroup>
 
-        <CardContent>
+      <View class="border-t border-border-subtle pt-6">
+        <SettingsGroup
+          title="超级代理配置"
+          actions={(
+            <Switch
+              checked={enabled()}
+              label={enabled() ? "已启用" : "已停用"}
+              onChange={(val) => enabled.set(val)}
+            />
+          )}
+        >
           <Field label="Git 工作区路径">
-            <Input
+            <SettingsInput
               value={saWorkspace()}
               onChange={(e) => saWorkspace.set(e.value)}
               placeholder="Git 仓库绝对路径"
               accessibilityLabel="Git 工作区路径"
-              class="rounded-(--radius) border border-input bg-background px-3 py-2 font-mono text-[13px] text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              class="font-mono"
             />
           </Field>
           <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
             <View class="min-w-0 flex-1">
               <Field label="Router 角色 ID">
-                <Input
+                <SettingsInput
                   value={routerProfileId()}
                   onChange={(e) => routerProfileId.set(e.value)}
                   placeholder="Router 角色 ID"
                   accessibilityLabel="Router 角色 ID"
-                  class="rounded-(--radius) border border-input bg-background px-3 py-2 font-mono text-[13px] text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  class="font-mono"
                 />
               </Field>
             </View>
             <View class="min-w-0 flex-1">
               <Field label="Worker 角色 ID">
-                <Input
+                <SettingsInput
                   value={workerProfileId()}
                   onChange={(e) => workerProfileId.set(e.value)}
                   placeholder="Worker 角色 ID"
                   accessibilityLabel="Worker 角色 ID"
-                  class="rounded-(--radius) border border-input bg-background px-3 py-2 font-mono text-[13px] text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  class="font-mono"
                 />
               </Field>
             </View>
             <View class={isRegular() ? "w-28" : "w-full"}>
               <Field label="最大并发数">
-                <Input
+                <SettingsInput
                   value={maxWorkers()}
                   onChange={(e) => maxWorkers.set(e.value)}
                   placeholder="2"
                   accessibilityLabel="最大 Worker 并发数"
-                  class="rounded-(--radius) border border-input bg-background px-3 py-2 font-mono text-[13px] text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  class="font-mono tabular-nums"
                 />
               </Field>
             </View>
@@ -515,44 +504,44 @@ export function SuperAgentSettings() {
           <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
             <View class="min-w-0 flex-1">
               <Field label="GitHub 账号">
-                <Input
+                <SettingsInput
                   value={githubLogin()}
                   onChange={(e) => githubLogin.set(e.value)}
                   placeholder="GitHub 用户名"
                   accessibilityLabel="GitHub 账号"
-                  class="rounded-(--radius) border border-input bg-background px-3 py-2 font-mono text-[13px] text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  class="font-mono"
                 />
               </Field>
             </View>
             <View class={isRegular() ? "w-32" : "w-full"}>
               <Field label="Webhook 端口">
-                <Input
+                <SettingsInput
                   value={webhookPort()}
                   onChange={(e) => webhookPort.set(e.value)}
                   placeholder="8787"
                   accessibilityLabel="Webhook 监听端口"
-                  class="rounded-(--radius) border border-input bg-background px-3 py-2 font-mono text-[13px] text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  class="font-mono tabular-nums"
                 />
               </Field>
             </View>
           </View>
           <Field label="监听仓库列表">
-            <Input
+            <SettingsInput
               value={githubRepos()}
               onChange={(e) => githubRepos.set(e.value)}
               placeholder="GitHub 仓库（owner/repo，逗号分隔）"
               accessibilityLabel="监听的 GitHub 仓库列表"
-              class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground placeholder:text-dim-foreground"
+              class="font-mono"
             />
           </Field>
           <Field label="Webhook 密钥">
-            <Input
+            <SettingsInput
               masked
               value={webhookSecret()}
               onChange={(e) => webhookSecret.set(e.value)}
               placeholder={coreSettings()?.superAgent?.github?.hasWebhookSecret ? "Webhook 密钥（已保存，留空则保持不变）" : "输入 GitHub Webhook 密钥"}
               accessibilityLabel="GitHub Webhook 密钥"
-              class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground placeholder:text-dim-foreground"
+              class="font-mono"
             />
           </Field>
 
@@ -573,54 +562,54 @@ export function SuperAgentSettings() {
           </View>
 
           <If when={backend() === "board"}>
-            <View class="gap-2 rounded-(--radius-lg) border border-border-subtle bg-background p-3">
-              <Input
+            <View class="gap-2.5 border-l-2 border-border pl-4">
+              <SettingsInput
                 value={boardUrl()}
                 onChange={(e) => boardUrl.set(e.value)}
                 placeholder="看板服务 URL"
                 accessibilityLabel="看板服务 URL"
-                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground placeholder:text-dim-foreground"
+                class="font-mono"
               />
               <View class={isRegular() ? "flex-row gap-2" : "flex-col gap-2"}>
-                <Input
+                <SettingsInput
                   value={boardProjectId()}
                   onChange={(e) => boardProjectId.set(e.value)}
                   placeholder="项目 ID"
                   accessibilityLabel="看板项目 ID"
-                  class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground placeholder:text-dim-foreground"
+                  class="min-w-0 flex-1 font-mono"
                 />
-                <Input
+                <SettingsInput
                   value={boardAccountable()}
                   onChange={(e) => boardAccountable.set(e.value)}
                   placeholder="负责人 ID"
                   accessibilityLabel="看板负责人 ID"
-                  class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground placeholder:text-dim-foreground"
+                  class="min-w-0 flex-1 font-mono"
                 />
               </View>
-              <Input
+              <SettingsInput
                 masked
                 value={boardToken()}
                 onChange={(e) => boardToken.set(e.value)}
                 placeholder={coreSettings()?.superAgent?.board?.hasToken ? "看板令牌（已保存）" : "输入看板 API 令牌"}
                 accessibilityLabel="看板 API 令牌"
-                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] text-foreground placeholder:text-dim-foreground"
+                class={`${controlHeightClass()} font-mono`}
               />
             </View>
           </If>
-        </CardContent>
 
-        <CardFooter class="justify-end">
-          <Button
-            variant="primary"
-            size="sm"
-            icon="check"
-            label={busy() ? "保存中…" : "保存超级代理设置"}
-            busy={busy()}
-            disabled={busy() || !settingsWritable()}
-            onPress={() => void saveSuperAgentConfig()}
-          />
-        </CardFooter>
-      </Card>
+          <View class="flex-row justify-end pt-2">
+            <Button
+              variant="primary"
+              size="sm"
+              icon="check"
+              label={busy() ? "保存中…" : "保存超级代理设置"}
+              busy={busy()}
+              disabled={busy() || !settingsWritable()}
+              onPress={() => void saveSuperAgentConfig()}
+            />
+          </View>
+        </SettingsGroup>
+      </View>
     </View>
   );
 }

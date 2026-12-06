@@ -63,7 +63,7 @@ export function ToastHost() {
     <If when={toasts().length > 0}>
       <View
         class={`pointer-events-none fixed z-40 gap-2 ${
-          isRegular() ? "bottom-4 right-4 max-w-[380px]" : "top-14 left-3 right-3"
+          isRegular() ? "top-14 right-5 max-w-[380px]" : "top-14 left-3 right-3"
         }`}
       >
         <Each of={toasts()} key={(item) => item.id}>

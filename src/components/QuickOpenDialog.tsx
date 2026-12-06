@@ -15,7 +15,7 @@ import {
   quickOpenDialogOpen,
   workspace,
 } from "../store";
-import { elevatedShadow, focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, intentRevealClass, modalScrimClass, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
@@ -163,7 +163,7 @@ export function QuickOpenDialog() {
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
-      backdropClass="bg-black/35"
+      backdropClass={modalScrimClass}
       class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-20 px-4" : "mt-6 px-2.5"}`}
     >
       <View
@@ -172,7 +172,7 @@ export function QuickOpenDialog() {
         class="overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
         style={{ boxShadow: elevatedShadow() }}
       >
-        <View class="flex-row items-center gap-2 border-b border-border-subtle px-3 py-2.5">
+        <View class="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
           <Icon name="search" size="sm" tone="muted" />
           <Input
             autoFocus
@@ -185,9 +185,9 @@ export function QuickOpenDialog() {
             }}
             placeholder="搜索并打开工作区文件（Shift+Enter 直接引用）…"
             accessibilityLabel="搜索工作区文件"
-            class="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-muted-foreground"
+            class="min-w-0 flex-1 bg-transparent text-[14px] leading-5 text-foreground placeholder:text-dim-foreground"
           />
-          <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground">
+          <Text class={`${textClasses.stat} text-muted-foreground`}>
             {loading() ? "…" : `${totalCount()}`}
           </Text>
           <Button variant="ghost" size="icon" class="shrink-0" onPress={close} accessibilityLabel="关闭快速打开">
@@ -195,7 +195,7 @@ export function QuickOpenDialog() {
           </Button>
         </View>
 
-        <Scroll style={{ maxHeight: isRegular() ? 340 : 260 }} contentClass="gap-0.5 p-1.5">
+        <Scroll style={{ maxHeight: isRegular() ? 352 : 272 }} contentClass="gap-1 p-2 pb-3">
           <If
             when={results().length > 0}
             else={(
@@ -227,15 +227,15 @@ export function QuickOpenDialog() {
                     >
                       <Icon name="file" size="xs" tone={active() ? "accent" : "muted"} />
                       <Text
-                        class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
+                        class="min-w-0 flex-1 font-mono text-[13px] leading-5 text-foreground"
                         style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                       >
                         {relPath()}
                       </Text>
                       <If when={isModified()}>
-                        <View class="shrink-0 flex-row items-center gap-1 rounded-(--radius-sm) border border-border bg-surface-soft px-1.5 py-0.5">
+                        <View class="shrink-0 flex-row items-center gap-1.5 rounded-(--radius-sm) border border-border bg-surface-soft px-2 py-0.5">
                           <View class="size-1.5 rounded-full bg-primary" />
-                          <Text class="text-[10px] font-medium leading-3 text-muted-foreground">已修改</Text>
+                          <Text class="text-[12px] font-medium leading-4 text-muted-foreground">已修改</Text>
                         </View>
                       </If>
                     </BaseButton>

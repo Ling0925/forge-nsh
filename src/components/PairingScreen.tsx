@@ -1,4 +1,4 @@
-import { createMotion, signal, Text, View } from "nsh";
+import { createMotion, horizontalSizeClass, signal, Text, View } from "nsh";
 import { authBusy, authError, submitPairingCode } from "../pty-store";
 import { boot } from "../store";
 import { elevatedShadow, textClasses } from "../theme";
@@ -7,6 +7,7 @@ import { Button, Icon, OtpCodeInput } from "../ui";
 export function PairingScreen() {
   const code = signal("");
   const cardMotion = createMotion({ enter: "fadeInUp", duration: 200 });
+  const isRegular = () => horizontalSizeClass() === "regular";
 
   const submit = async (overrideCode?: string) => {
     const value = (overrideCode ?? code()).trim();
@@ -21,11 +22,11 @@ export function PairingScreen() {
   return (
     <View class="h-full w-full items-center justify-center bg-background p-6">
       <View
-        class="w-full max-w-[400px] gap-6 rounded-(--radius-2xl) border border-border bg-surface-overlay p-8"
+        class={`w-full max-w-[400px] gap-6 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-8" : "p-6"}`}
         style={{ ...cardMotion.style, boxShadow: elevatedShadow() }}
       >
         <View class="items-center gap-3">
-          <Icon name="shield" size="lg" tone="accent" />
+          <Icon name="shield" size="lg" tone="default" />
           <Text class={textClasses.heading} style={{ textAlign: "center" }}>
             设备配对
           </Text>

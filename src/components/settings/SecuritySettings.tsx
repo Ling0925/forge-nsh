@@ -6,7 +6,8 @@ import { authLogout, authRevokeAll, authRevokeDevice, authRotateCode } from "../
 import { authState, checkAuthAndAutoPair } from "../../pty-store";
 import { closeSettings } from "../../store";
 import { textClasses } from "../../theme";
-import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, Kbd, Separator } from "../../ui";
+import { Badge, Button, Kbd } from "../../ui";
+import { SettingsGroup } from "./SettingsControls";
 
 export function SecuritySettings() {
   const busy = signal(false);
@@ -111,104 +112,102 @@ export function SecuritySettings() {
         </Text>
       </If>
 
-      <Card soft>
-        <CardHeader class="flex-row flex-wrap items-center justify-between gap-2">
+      <SettingsGroup
+        title="局域网设备配对"
+        actions={(
           <View class="flex-row items-center gap-2">
-            <CardTitle>局域网设备配对</CardTitle>
             <Badge
-              dot
-              tone={authState().required ? "primary" : "neutral"}
+              dot={authState().required}
+              tone={authState().required ? "outline" : "neutral"}
               label={authState().required ? "已启用保护" : "本机回环免密"}
             />
+            <If when={authState().required && authState().authenticated}>
+              <Button
+                variant="outline"
+                size="xs"
+                icon="refresh"
+                label="轮换配对码"
+                disabled={busy()}
+                onPress={() => void handleRotateCode()}
+              />
+            </If>
           </View>
-          <If when={authState().required && authState().authenticated}>
-            <Button
-              variant="outline"
-              size="xs"
-              icon="refresh"
-              label="轮换配对码"
-              disabled={busy()}
-              onPress={() => void handleRotateCode()}
-            />
-          </If>
-        </CardHeader>
-
-        <CardContent>
-          <If when={authState().pairingCode !== undefined}>
-            <View class="flex-row flex-wrap items-center justify-between gap-2">
-              <Text class={textClasses.secondary}>当前一次性配对码</Text>
-              <View class="flex-row items-center gap-2">
-                <Kbd class="px-3 py-1">
-                  {authState().pairingCode!}
-                </Kbd>
+        )}
+      >
+        <If when={authState().pairingCode !== undefined}>
+          <View class="flex-row flex-wrap items-center justify-between gap-2">
+            <Text class={textClasses.secondary}>当前一次性配对码</Text>
+            <View class="flex-row items-center gap-2">
+              <Kbd class="px-3 py-1">
+                {authState().pairingCode!}
+              </Kbd>
+              <Button
+                variant="ghost"
+                size="xs"
+                icon="copy"
+                label="复制配对码"
+                onPress={() => {
+                  const code = authState().pairingCode;
+                  if (code) {
+                    void Clipboard.writeText(code);
+                    notice.set("已复制 6 位配对码");
+                  }
+                }}
+              />
+              <If when={pairingLink() !== undefined}>
                 <Button
-                  variant="ghost"
+                  variant="secondary"
                   size="xs"
                   icon="copy"
-                  label="复制配对码"
+                  label="复制配对链接"
                   onPress={() => {
-                    const code = authState().pairingCode;
-                    if (code) {
-                      void Clipboard.writeText(code);
-                      notice.set("已复制 6 位配对码");
+                    const link = pairingLink();
+                    if (link) {
+                      void Clipboard.writeText(link);
+                      notice.set("已复制一键配对链接");
                     }
                   }}
                 />
-                <If when={pairingLink() !== undefined}>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    icon="copy"
-                    label="复制配对链接"
-                    onPress={() => {
-                      const link = pairingLink();
-                      if (link) {
-                        void Clipboard.writeText(link);
-                        notice.set("已复制一键配对链接");
-                      }
-                    }}
-                  />
-                </If>
-              </View>
+              </If>
             </View>
-          </If>
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class={textClasses.secondary}>已配对设备数</Text>
-            <Badge tone="neutral" label={String(authState().deviceCount)} />
           </View>
+        </If>
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class={textClasses.secondary}>已配对设备数</Text>
+          <Badge tone="neutral" label={String(authState().deviceCount)} />
+        </View>
 
-          <If when={(authState().devices?.length ?? 0) > 0}>
-            <View class="gap-2 pt-2">
-              <Each of={authState().devices ?? []} key={(d) => d.id}>
-                {(device) => (
-                  <View class="flex-row items-center justify-between gap-3 rounded-(--radius-lg) bg-background px-4 py-3">
-                    <View class="min-w-0 flex-1 gap-0.5">
-                      <View class="flex-row items-center gap-2">
-                        <Text class="text-[13px] font-semibold leading-5 text-foreground">{device().label}</Text>
-                        <If when={device().current}>
-                          <Badge tone="primary" label="当前设备" />
-                        </If>
-                      </View>
-                      <Text class="font-mono text-[12px] leading-4 text-muted-foreground">
-                        {device().id} · 配对于 {formatDateTime(device().createdAt)}
-                      </Text>
+        <If when={(authState().devices?.length ?? 0) > 0}>
+          <View class="pt-1">
+            <Each of={authState().devices ?? []} key={(d) => d.id}>
+              {(device, index) => (
+                <View class={`flex-row items-center justify-between gap-3 px-1 py-3 ${index() > 0 ? "border-t border-border-subtle" : ""}`}>
+                  <View class="min-w-0 flex-1 gap-0.5">
+                    <View class="flex-row items-center gap-2">
+                      <Text class="text-[13px] font-semibold leading-5 text-foreground">{device().label}</Text>
+                      <If when={device().current}>
+                        <Badge dot tone="outline" label="当前设备" />
+                      </If>
                     </View>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      label="吊销"
-                      disabled={busy()}
-                      onPress={() => void handleRevokeDevice(device().id, device().current)}
-                    />
+                    <Text class="font-mono text-[12px] leading-4 text-muted-foreground tabular-nums">
+                      {device().id} · 配对于 {formatDateTime(device().createdAt)}
+                    </Text>
                   </View>
-                )}
-              </Each>
-            </View>
-          </If>
-        </CardContent>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    label="吊销"
+                    disabled={busy()}
+                    onPress={() => void handleRevokeDevice(device().id, device().current)}
+                  />
+                </View>
+              )}
+            </Each>
+          </View>
+        </If>
 
         <If when={authState().required}>
-          <CardFooter>
+          <View class="flex-row flex-wrap items-center justify-between gap-3 pt-2">
             <Button
               variant="outline"
               size="sm"
@@ -242,17 +241,17 @@ export function SecuritySettings() {
                 />
               </View>
             </If>
-          </CardFooter>
+          </View>
         </If>
-      </Card>
+      </SettingsGroup>
 
-      <Card soft>
-        <CardHeader class="flex-row items-center justify-between gap-2 pb-6">
+      <View class="border-t border-border-subtle pt-6">
+        <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-2">
-            <CardTitle>桌面提醒通知</CardTitle>
+            <Text class={textClasses.subheading}>桌面提醒通知</Text>
             <Badge
-              dot
-              tone={notifPermission() === "granted" ? "primary" : "neutral"}
+              dot={notifPermission() === "granted"}
+              tone={notifPermission() === "granted" ? "outline" : "neutral"}
               label={notifPermission() === "granted" ? "已开启" : notifPermission() === "denied" ? "已拒绝" : "未开启"}
             />
           </View>
@@ -264,17 +263,14 @@ export function SecuritySettings() {
               onPress={() => void enableNotifications()}
             />
           </If>
-        </CardHeader>
-      </Card>
+        </View>
+      </View>
 
-      <Card soft>
-        <CardHeader>
-          <CardTitle>本地编排控制面</CardTitle>
-        </CardHeader>
-        <CardContent>
+      <View class="border-t border-border-subtle pt-6">
+        <SettingsGroup title="本地编排控制面">
           <View class="flex-row items-center justify-between gap-3">
             <Text class={`${textClasses.secondary} shrink-0`}>Unix 控制套接字</Text>
-            <Text class="min-w-0 flex-1 text-right font-mono text-[12px] text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+            <Text class="min-w-0 flex-1 text-right font-mono text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
               {runtimeInfo()?.controlSocketPath ?? "—"}
             </Text>
           </View>
@@ -291,8 +287,8 @@ export function SecuritySettings() {
               }}
             />
           </View>
-        </CardContent>
-      </Card>
+        </SettingsGroup>
+      </View>
     </View>
   );
 }

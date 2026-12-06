@@ -11,7 +11,7 @@ import {
   sessions,
   workspaceBrowserOpen,
 } from "../store";
-import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, textClasses } from "../theme";
 import { Button, EmptyState, Icon } from "../ui";
 
 export function WorkspaceBrowserDialog() {
@@ -60,11 +60,11 @@ export function WorkspaceBrowserDialog() {
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
-      backdropClass="bg-black/35"
+      backdropClass={modalScrimClass}
       class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-16 px-4" : "mt-6 px-3"}`}
     >
       <View
-        class="gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay p-6"
+        class={`gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
         style={{ boxShadow: elevatedShadow() }}
       >
         <View class="flex-row items-center justify-between gap-3">
@@ -74,7 +74,7 @@ export function WorkspaceBrowserDialog() {
           </Button>
         </View>
 
-        <View class="flex-row items-center justify-between gap-3 rounded-(--radius-lg) bg-surface-soft px-4 py-3">
+        <View class="flex-row items-center justify-between gap-3 rounded-(--radius-lg) border border-border-subtle bg-background px-3.5 py-2.5">
           <Text
             class="min-w-0 flex-1 font-mono text-[13px] leading-5 text-foreground"
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
@@ -99,7 +99,7 @@ export function WorkspaceBrowserDialog() {
           </Text>
         </If>
 
-        <Scroll style={{ maxHeight: 280 }} contentClass="gap-1">
+        <Scroll style={{ maxHeight: 280 }} contentClass="gap-1 pb-2">
           <If
             when={(page()?.directories.length ?? 0) > 0}
             else={(
@@ -114,7 +114,9 @@ export function WorkspaceBrowserDialog() {
                 <BaseButton
                   onPress={() => void loadPath(dir().path)}
                   accessibilityLabel={`打开目录 ${dir().name}`}
-                  class={`w-full flex-row items-center justify-between gap-3 rounded-(--radius) px-3 py-2 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                  class={`w-full flex-row items-center justify-between gap-3 rounded-(--radius) px-3 py-2 ${
+                    isRegular() ? "min-h-8" : "min-h-9"
+                  } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                 >
                   <View class="min-w-0 flex-1 flex-row items-center gap-2">
                     <Icon name="folder" size="sm" tone="muted" />
@@ -153,6 +155,7 @@ export function WorkspaceBrowserDialog() {
 }
 
 export function RenameThreadDialog() {
+  const isRegular = () => horizontalSizeClass() === "regular";
   const draft = signal("");
 
   effect(() => {
@@ -180,11 +183,11 @@ export function RenameThreadDialog() {
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
-      backdropClass="bg-black/35"
+      backdropClass={modalScrimClass}
       class="mx-auto mt-24 w-full max-w-[440px] px-4"
     >
       <View
-        class="gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay p-6"
+        class={`gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
         style={{ boxShadow: elevatedShadow() }}
       >
         <Text class={textClasses.heading}>重命名线程</Text>
@@ -195,7 +198,7 @@ export function RenameThreadDialog() {
           onSubmit={() => void submit()}
           placeholder="输入线程名称"
           accessibilityLabel="线程名称"
-          class="rounded-(--radius) border border-input bg-background px-3 py-2 text-[14px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          class={`${isRegular() ? "min-h-8" : "min-h-9"} rounded-(--radius) border border-input bg-background px-3 py-2 text-[14px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
         />
         <View class="flex-row items-center justify-end gap-2">
           <Button variant="ghost" size="sm" label="取消" onPress={close} />

@@ -21,21 +21,15 @@ import {
   updateGeneralDraft,
 } from "../../settings";
 import { applyThemePreference, coreSettings, settingsWritable } from "../../store";
-import { focusRingClass, motionClasses, textClasses } from "../../theme";
+import { focusRingClass, motionClasses, subtleShadow, textClasses } from "../../theme";
 import {
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
   Icon,
   type IconName,
   OptionSelect,
   SegmentedControl,
 } from "../../ui";
-import { Field, SaveStatusLine, SettingsInput, ValidationList } from "./SettingsControls";
+import { Field, SaveStatusLine, SettingsGroup, SettingsInput, ValidationList } from "./SettingsControls";
 
 const timeoutPresets = [
   { value: "15000", label: "15秒" },
@@ -54,7 +48,7 @@ const permissionIcons: Record<PermissionPreference, IconName> = {
 
 function PermissionCards(props: { disabled?: boolean }) {
   return (
-    <RadioGroup class="flex-row flex-wrap gap-2" accessibilityLabel={ARIA_LABELS.defaultPermissionGroup}>
+    <RadioGroup class="flex-row flex-wrap gap-2.5" accessibilityLabel={ARIA_LABELS.defaultPermissionGroup}>
       {PERMISSION_OPTIONS_ZH.map((option) => {
         const active = () => generalDraft().defaultPermission === option.value;
         return (
@@ -64,22 +58,25 @@ function PermissionCards(props: { disabled?: boolean }) {
             onChange={(event) => {
               if (event.checked) updateGeneralDraft({ defaultPermission: option.value });
             }}
-            class={`min-w-[140px] flex-1 flex-row items-start justify-between rounded-(--radius-lg) border px-3 py-2.5 text-left ${motionClasses.color} ${focusRingClass} ${
-              active() ? "border-primary bg-primary-soft/60" : "border-border bg-background hover:bg-surface-hover"
+            class={`min-w-[160px] flex-1 flex-row items-start justify-between gap-2 rounded-(--radius-lg) border px-3.5 py-3 text-left ${motionClasses.color} ${focusRingClass} ${
+              active()
+                ? "border-border-strong bg-background"
+                : "border-border-subtle bg-transparent hover:bg-surface-soft"
             } disabled:opacity-50`}
+            style={active() ? { boxShadow: subtleShadow() } : undefined}
             accessibilityLabel={ariaPermissionOption(option.title)}
           >
             <View class="min-w-0 flex-1 gap-1">
               <View class="flex-row items-center gap-1.5">
-                <Icon name={permissionIcons[option.value]} size="xs" tone={active() ? "accent" : "muted"} />
-                <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-foreground" : "font-medium text-foreground"}`}>
+                <Icon name={permissionIcons[option.value]} size="xs" tone={active() ? "default" : "muted"} />
+                <Text class={`text-[13px] leading-5 ${active() ? "font-semibold text-foreground" : "font-medium text-foreground"}`}>
                   {option.title}
                 </Text>
               </View>
-              <Text class="text-[10.5px] leading-3.5 text-muted-foreground">{option.subtitle}</Text>
+              <Text class="text-[12px] leading-4 text-muted-foreground">{option.subtitle}</Text>
             </View>
             <If when={active()}>
-              <Icon name="check" size="xs" tone="accent" />
+              <Icon name="check" size="xs" tone="default" />
             </If>
           </Radio>
         );
@@ -123,46 +120,37 @@ export function GeneralSettings() {
   };
 
   return (
-    <View class="gap-5">
+    <View class="gap-8">
       <ValidationList errors={generalValidation()} />
 
-      <Card soft>
-        <CardHeader>
-          <CardTitle>外观与执行权限</CardTitle>
-          <CardDescription>配置界面外观主题与默认命令审批策略。</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Field label="外观主题">
-            <SegmentedControl
-              accessibilityLabel="外观主题"
-              value={generalDraft().theme}
-              options={THEME_OPTIONS_ZH}
-              disabled={disabled()}
-              onChange={handleThemeChange}
-            />
-          </Field>
+      <SettingsGroup title="外观与执行权限">
+        <Field label="外观主题">
+          <SegmentedControl
+            accessibilityLabel="外观主题"
+            value={generalDraft().theme}
+            options={THEME_OPTIONS_ZH}
+            disabled={disabled()}
+            onChange={handleThemeChange}
+          />
+        </Field>
 
-          <Field label="默认执行权限">
-            <View class="gap-3">
-              <PermissionCards disabled={disabled()} />
-              <If when={generalDraft().defaultPermission === "unrestricted"}>
-                <View class="flex-row items-center gap-2 rounded-(--radius-lg) bg-danger-soft px-3 py-2">
-                  <Icon name="alert" size="xs" tone="danger" />
-                  <Text class="flex-1 text-[12px] leading-4 text-danger-foreground">
-                    自动模式将直接执行命令，不再逐条请求确认。
-                  </Text>
-                </View>
-              </If>
-            </View>
-          </Field>
-        </CardContent>
-      </Card>
+        <Field label="默认执行权限">
+          <View class="gap-3">
+            <PermissionCards disabled={disabled()} />
+            <If when={generalDraft().defaultPermission === "unrestricted"}>
+              <View class="flex-row items-center gap-2 rounded-(--radius-lg) border border-danger-border bg-danger-soft px-3.5 py-2.5">
+                <Icon name="alert" size="xs" tone="danger" />
+                <Text class="flex-1 text-[12px] leading-4 text-danger-foreground">
+                  自动模式将直接执行命令，不再逐条请求确认。
+                </Text>
+              </View>
+            </If>
+          </View>
+        </Field>
+      </SettingsGroup>
 
-      <Card soft>
-        <CardHeader>
-          <CardTitle>生成与上下文</CardTitle>
-        </CardHeader>
-        <CardContent>
+      <View class="border-t border-border-subtle pt-6">
+        <SettingsGroup title="生成与上下文">
           <Field label="默认推理深度">
             <View style={{ width: 220, maxWidth: "100%" }}>
               <OptionSelect
@@ -179,7 +167,7 @@ export function GeneralSettings() {
             label="空闲请求超时"
             error={generalFieldErrors().requestTimeoutMs}
           >
-            <View class="gap-2">
+            <View class="gap-2.5">
               <SegmentedControl
                 accessibilityLabel="请求超时预设"
                 value={generalDraft().requestTimeoutMs}
@@ -188,7 +176,7 @@ export function GeneralSettings() {
                 onChange={(value) => updateGeneralDraft({ requestTimeoutMs: value })}
               />
               <View class="flex-row items-center gap-2">
-                <View style={{ width: 140 }}>
+                <View style={{ width: 144 }}>
                   <SettingsInput
                     value={generalDraft().requestTimeoutMs}
                     readonly={disabled()}
@@ -196,6 +184,7 @@ export function GeneralSettings() {
                     keyboardType="numeric"
                     autoCorrect={false}
                     autoCapitalize="none"
+                    class="font-mono tabular-nums"
                     accessibilityLabel="请求超时毫秒数"
                     onChange={(event) => updateGeneralDraft({ requestTimeoutMs: event.value })}
                   />
@@ -221,6 +210,7 @@ export function GeneralSettings() {
                       autoCorrect={false}
                       autoCapitalize="none"
                       placeholder="自动"
+                      class="font-mono tabular-nums"
                       accessibilityLabel="上下文 Token 预算"
                       onChange={(event) => updateGeneralDraft({ contextBudgetTokens: event.value })}
                     />
@@ -243,6 +233,7 @@ export function GeneralSettings() {
                       keyboardType="numeric"
                       autoCorrect={false}
                       autoCapitalize="none"
+                      class="font-mono tabular-nums"
                       accessibilityLabel="旧版字符预算"
                       onChange={(event) => updateGeneralDraft({ contextBudgetChars: event.value })}
                     />
@@ -252,29 +243,30 @@ export function GeneralSettings() {
               </Field>
             </View>
           </View>
-        </CardContent>
-        <CardFooter>
-          <View class="flex-row flex-wrap items-center gap-2">
+
+          <View class="flex-row flex-wrap items-center justify-between gap-3 pt-2">
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                label="重置"
+                disabled={!generalDirty() || disabled()}
+                onPress={handleReset}
+              />
+              <SaveStatusLine status={generalStatus()} idleText={generalDirty() ? "有未保存更改" : ""} />
+            </View>
             <Button
-              variant="outline"
+              variant="primary"
               size="sm"
-              label="重置"
+              icon="check"
+              label={generalStatus().state === "saving" ? "保存中…" : "保存更改"}
+              busy={generalStatus().state === "saving"}
               disabled={!generalDirty() || disabled()}
-              onPress={handleReset}
+              onPress={() => void saveGeneralSettings()}
             />
-            <SaveStatusLine status={generalStatus()} idleText={generalDirty() ? "有未保存更改" : ""} />
           </View>
-          <Button
-            variant="primary"
-            size="sm"
-            icon="check"
-            label={generalStatus().state === "saving" ? "保存中…" : "保存更改"}
-            busy={generalStatus().state === "saving"}
-            disabled={!generalDirty() || disabled()}
-            onPress={() => void saveGeneralSettings()}
-          />
-        </CardFooter>
-      </Card>
+        </SettingsGroup>
+      </View>
     </View>
   );
 }

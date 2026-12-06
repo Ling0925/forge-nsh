@@ -1,4 +1,4 @@
-import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
+import { colorScheme, effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Dialog, Input } from "nsh/base";
 import { ARIA_LABELS, ariaToggleModel } from "../copy";
 import { workspaceDisplayName } from "../fleet";
@@ -21,7 +21,7 @@ import {
   projects,
   workspace,
 } from "../store";
-import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, subtleShadow, textClasses } from "../theme";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
@@ -156,6 +156,8 @@ export function NewThreadDialog() {
   };
 
   const isRegular = () => horizontalSizeClass() === "regular";
+  const isDark = () => colorScheme() === "dark";
+  const pillHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
 
   return (
     <Dialog
@@ -165,7 +167,7 @@ export function NewThreadDialog() {
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
-      backdropClass="bg-black/35"
+      backdropClass={modalScrimClass}
       class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-14 px-4" : "mt-4 px-2.5"}`}
     >
       <View
@@ -179,7 +181,7 @@ export function NewThreadDialog() {
           </Button>
         </View>
 
-        <Scroll style={{ maxHeight: isRegular() ? 520 : 420 }} contentClass="gap-4">
+        <Scroll style={{ maxHeight: isRegular() ? 520 : 420 }} contentClass="gap-4 px-0.5 pb-2 pt-0.5">
         <View class="gap-2">
           <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">线程标题（可选）</Text>
           <Input
@@ -187,7 +189,7 @@ export function NewThreadDialog() {
             onChange={(event) => title.set(event.value)}
             placeholder="留空则根据首条消息自动命名"
             accessibilityLabel="线程标题"
-            class="rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            class={`${pillHeightClass()} rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
           />
         </View>
 
@@ -198,7 +200,7 @@ export function NewThreadDialog() {
             value={engine()}
             options={[
               { value: "forge", label: "Forge 混合对话" },
-              { value: "pty", label: "CLI 代理 / 终端" },
+              { value: "pty", label: "命令行代理 / 终端" },
             ]}
             onChange={(next) => engine.set(next)}
           />
@@ -214,7 +216,7 @@ export function NewThreadDialog() {
                         targetMachine.set("local");
                         ptyPreset.set(preset().id);
                       }}
-                      class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${motionClasses.color} ${focusRingClass} ${
+                      class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
                         active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                       }`}
                     >
@@ -230,16 +232,16 @@ export function NewThreadDialog() {
 
             <If when={herdrAvailable() && herdrMachines().length > 0}>
               <View class="gap-1.5 pt-1">
-                <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">目标主机（本机 / Herdr SSH）</Text>
+                <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">目标主机（本机 / 远程 SSH）</Text>
                 <Scroll horizontal contentClass="flex-row gap-1.5">
                   <BaseButton
                     selected={targetMachine() === "local"}
                     onPress={() => targetMachine.set("local")}
-                    class={`rounded-(--radius) px-2.5 py-1 ${motionClasses.color} ${focusRingClass} ${
+                    class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
                       targetMachine() === "local" ? "bg-surface-hover" : "bg-surface-soft hover:bg-surface-hover"
                     }`}
                   >
-                    <Text class={`font-mono text-[11px] leading-4 ${targetMachine() === "local" ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
+                    <Text class={`font-mono text-[12px] leading-4 ${targetMachine() === "local" ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
                       本机
                     </Text>
                   </BaseButton>
@@ -248,11 +250,11 @@ export function NewThreadDialog() {
                       <BaseButton
                         selected={targetMachine() === m().id}
                         onPress={() => targetMachine.set(m().id)}
-                        class={`rounded-(--radius) px-2.5 py-1 ${motionClasses.color} ${focusRingClass} ${
+                        class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
                           targetMachine() === m().id ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                         }`}
                       >
-                        <Text class={`font-mono text-[11px] leading-4 ${targetMachine() === m().id ? "font-semibold text-accent-text" : "text-foreground"}`}>
+                        <Text class={`font-mono text-[12px] leading-4 ${targetMachine() === m().id ? "font-semibold text-accent-text" : "text-foreground"}`}>
                           {m().id}
                         </Text>
                       </BaseButton>
@@ -265,7 +267,7 @@ export function NewThreadDialog() {
                     onChange={(e) => remoteCommand.set(e.value)}
                     placeholder="远程执行命令（如 claude、bash）"
                     accessibilityLabel={ARIA_LABELS.remoteHerdrCommand}
-                    class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[11.5px] leading-4 text-foreground placeholder:text-dim-foreground"
+                    class={`${pillHeightClass()} rounded-(--radius) border border-input bg-background px-3 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
                   />
                 </If>
               </View>
@@ -275,7 +277,7 @@ export function NewThreadDialog() {
 
         <View class="gap-1.5">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">所属项目（独立记忆隔离）</Text>
+            <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">所属项目（独立记忆隔离）</Text>
             <Button
               variant="ghost"
               size="xs"
@@ -294,7 +296,7 @@ export function NewThreadDialog() {
                 selectedProjectId.set(undefined);
                 if (canUseWorktree()) isolation.set("worktree");
               }}
-              class={`rounded-(--radius) px-2.5 py-1 ${motionClasses.color} ${focusRingClass} ${
+              class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
                 selectedProjectId() === undefined ? "bg-surface-hover" : "bg-surface-soft hover:bg-surface-hover"
               }`}
             >
@@ -314,7 +316,7 @@ export function NewThreadDialog() {
                       if (engine() === "forge") isolation.set("shared");
                       void loadRepo(proj().primaryWorkspace);
                     }}
-                    class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${motionClasses.color} ${focusRingClass} ${
+                    class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
                       active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                     }`}
                   >
@@ -322,7 +324,7 @@ export function NewThreadDialog() {
                       {proj().name}
                     </Text>
                     <If when={proj().additionalFolders.length > 0}>
-                      <Text class={`font-mono text-[10.5px] leading-4 ${active() ? "text-accent-text" : "text-muted-foreground"}`}>
+                      <Text class={`font-mono text-[12px] leading-4 tabular-nums ${active() ? "text-accent-text" : "text-muted-foreground"}`}>
                         +{proj().additionalFolders.length}
                       </Text>
                     </If>
@@ -332,15 +334,15 @@ export function NewThreadDialog() {
             </Each>
           </Scroll>
           <If when={selectedProject() !== undefined}>
-            <View class="gap-1 rounded-(--radius) bg-surface-soft px-2.5 py-2">
+            <View class="gap-1 rounded-(--radius) border border-border-subtle bg-surface-soft px-3 py-2">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="font-mono text-[11px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                <Text class="font-mono text-[12px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                   主工作区：{workspaceDisplayName(selectedProject()!.primaryWorkspace)}
                 </Text>
                 <Badge tone="primary" label="项目独立记忆" />
               </View>
               <If when={selectedProject()!.additionalFolders.length > 0}>
-                <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 2, textOverflow: "ellipsis" }}>
+                <Text class="font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 2, textOverflow: "ellipsis" }}>
                   附加目录：{selectedProject()!.additionalFolders.map((f) => workspaceDisplayName(f)).join("、")}
                 </Text>
               </If>
@@ -351,7 +353,7 @@ export function NewThreadDialog() {
         <If
           when={!projectLocked()}
           else={(
-            <View class="rounded-(--radius-lg) bg-surface-soft px-3 py-2">
+            <View class="rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2.5">
               <Text class={textClasses.secondary}>
                 项目线程默认在所选项目的主工作区中运行（共享项目独立记忆，不额外创建工作树）。
               </Text>
@@ -360,7 +362,7 @@ export function NewThreadDialog() {
         >
           <View class="gap-2">
             <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">隔离方式</Text>
-            <View class="flex-row items-center gap-1 rounded-(--radius) bg-surface-inset p-1">
+            <View class="flex-row items-center gap-1 rounded-(--radius) border border-border-subtle/70 bg-surface-inset p-1">
               {ISOLATION_OPTIONS.map((opt) => {
                 const disabled = () => opt.value === "worktree" && !repoLoading() && !canUseWorktree();
                 const active = () => isolation() === opt.value;
@@ -370,11 +372,14 @@ export function NewThreadDialog() {
                     disabled={disabled()}
                     onPress={() => isolation.set(opt.value)}
                     accessibilityLabel={`隔离方式：${opt.label}`}
-                    class={`flex-1 items-center justify-center rounded-(--radius-sm) px-3 py-1.5 ${
-                      isRegular() ? "min-h-8" : "min-h-9"
-                    } ${motionClasses.color} ${focusRingClass} ${
-                      active() ? "bg-surface-raised" : "bg-transparent enabled:hover:bg-surface-hover"
+                    class={`flex-1 items-center justify-center rounded-(--radius-sm) border px-3 py-1.5 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
+                      active()
+                        ? isDark()
+                          ? "border-border-subtle bg-surface-raised"
+                          : "border-border-subtle bg-background"
+                        : "border-transparent bg-transparent enabled:hover:bg-surface-hover"
                     } disabled:opacity-40`}
+                    style={active() ? { boxShadow: subtleShadow() } : undefined}
                   >
                     <Text class={`text-[13px] leading-4 ${active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"}`}>
                       {opt.label}
@@ -388,7 +393,7 @@ export function NewThreadDialog() {
 
         <If when={isolation() !== "scratch" && selectedProject() === undefined}>
           <View class="gap-1.5">
-            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">工作区目录</Text>
+            <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">工作区目录</Text>
             <Scroll horizontal contentClass="flex-row gap-1.5">
               <Each of={allWorkspaces()} key={(ws) => ws}>
                 {(ws) => {
@@ -400,9 +405,7 @@ export function NewThreadDialog() {
                         selectedWorkspace.set(ws());
                         void loadRepo(ws());
                       }}
-                      class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${
-                        isRegular() ? "min-h-8" : "min-h-9"
-                      } ${motionClasses.color} ${focusRingClass} ${
+                      class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
                         active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                       }`}
                     >
@@ -418,10 +421,10 @@ export function NewThreadDialog() {
         </If>
 
         <If when={isolation() === "worktree" && canUseWorktree()}>
-          <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
+          <View class={isRegular() ? "flex-row items-end gap-3" : "flex-col gap-3"}>
             <View class="min-w-0 flex-1 gap-1.5">
-              <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">基线分支</Text>
-              <Scroll horizontal contentClass="flex-row gap-1">
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">基线分支</Text>
+              <Scroll horizontal contentClass="flex-row items-center gap-1.5">
                 <Each of={(repoInfo()?.branches ?? []).slice(0, 8)} key={(b) => b}>
                   {(branch) => {
                     const active = () => baseRef() === branch();
@@ -429,13 +432,11 @@ export function NewThreadDialog() {
                       <BaseButton
                         selected={active()}
                         onPress={() => baseRef.set(branch())}
-                        class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${
-                          isRegular() ? "min-h-8" : "min-h-9"
-                        } ${motionClasses.color} ${focusRingClass} ${
+                        class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
                           active() ? "bg-surface-hover" : "bg-surface-soft hover:bg-surface-hover"
                         }`}
                       >
-                        <Text class={`font-mono text-[11px] leading-4 ${active() ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
+                        <Text class={`font-mono text-[12px] leading-4 ${active() ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
                           {branch()}
                         </Text>
                       </BaseButton>
@@ -447,13 +448,13 @@ export function NewThreadDialog() {
 
             <If when={modelsCount() === 1}>
               <View class="min-w-0 flex-1 gap-1.5">
-                <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">新建分支名（可选）</Text>
+                <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">新建分支名（可选）</Text>
                 <Input
                   value={branchName()}
                   onChange={(event) => branchName.set(event.value)}
-                  placeholder="forge/auto"
+                  placeholder="留空自动生成分支名"
                   accessibilityLabel={ARIA_LABELS.newBranchName}
-                  class="rounded-(--radius) border border-input bg-background px-2.5 py-1 font-mono text-[11.5px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  class={`${pillHeightClass()} w-full rounded-(--radius) border border-input bg-background px-3 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
                 />
               </View>
             </If>
@@ -463,11 +464,11 @@ export function NewThreadDialog() {
         <If when={engine() === "forge" && availableModels().length > 1}>
           <View class="gap-1.5">
             <View class="flex-row items-center justify-between">
-              <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">
+              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
                 模型（已选 {selectedModels().length} 个）
               </Text>
             </View>
-            <Scroll style={{ maxHeight: 96 }} contentClass="flex-row flex-wrap gap-1.5">
+            <Scroll style={{ maxHeight: 108 }} contentClass="flex-row flex-wrap gap-1.5">
               <Each of={availableModels().slice(0, 16)} key={(m) => m}>
                 {(model) => {
                   const checked = () => selectedModels().includes(model());
@@ -476,14 +477,14 @@ export function NewThreadDialog() {
                       selected={checked()}
                       onPress={() => toggleModel(model())}
                       accessibilityLabel={ariaToggleModel(model())}
-                      class={`flex-row items-center gap-1.5 rounded-(--radius) px-2 py-1 ${motionClasses.color} ${focusRingClass} ${
+                      class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
                         checked() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                       }`}
                     >
                       <If when={checked()}>
                         <Icon name="check" size="xs" tone="accent" />
                       </If>
-                      <Text class={`font-mono text-[11px] leading-4 ${checked() ? "font-semibold text-accent-text" : "text-foreground"}`}>
+                      <Text class={`font-mono text-[12px] leading-4 ${checked() ? "font-semibold text-accent-text" : "text-foreground"}`}>
                         {model()}
                       </Text>
                     </BaseButton>
@@ -495,16 +496,16 @@ export function NewThreadDialog() {
         </If>
 
         <If when={engine() === "forge"}>
-          <View class="gap-1.5">
-            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">初始指令（可选）</Text>
+          <View class="gap-1.5 pb-1">
+            <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">初始指令（可选）</Text>
             <Input
               multiline
               value={initialPrompt()}
               onChange={(event) => initialPrompt.set(event.value)}
               placeholder="输入首条任务指令，创建后立即开始执行…"
               accessibilityLabel={ARIA_LABELS.initialPrompt}
-              class="rounded-(--radius) border border-input bg-background px-2.5 py-2 text-[12px] leading-[18px] text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              style={{ minHeight: 60, maxHeight: 120 }}
+              class="min-h-[84px] w-full rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              style={{ minHeight: 84, maxHeight: 140 }}
             />
           </View>
         </If>
@@ -516,7 +517,7 @@ export function NewThreadDialog() {
         </If>
         </Scroll>
 
-        <View class="flex-row items-center justify-end gap-2 border-t border-border-subtle pt-2.5">
+        <View class="flex-row items-center justify-end gap-2 border-t border-border-subtle pt-4">
           <Button variant="ghost" size="sm" label="取消" onPress={close} />
           <Button
             variant="primary"

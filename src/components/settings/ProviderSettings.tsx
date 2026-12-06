@@ -31,13 +31,12 @@ import {
 } from "../../settings";
 import { endpointProblem } from "../../settings/common";
 import { coreSettings, settingsWritable } from "../../store";
-import { intentRevealClass, textClasses } from "../../theme";
+import { intentRevealClass, subtleShadow, textClasses } from "../../theme";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
 import { Icon } from "../../ui/icon";
 import { OptionSelect } from "../../ui/select";
-import { Surface } from "../../ui/surface";
 import { Field, SaveStatusLine, SettingsGroup, SettingsInput, ValidationList } from "./SettingsControls";
 
 const protocolOptions: readonly { value: ProviderProtocol; title: string }[] = [
@@ -72,9 +71,13 @@ function SourceCard(props: { source: PublicProviderSource }) {
   const catalogState = () => providerCatalogState()[id];
   const isRegular = () => horizontalSizeClass() === "regular";
   return (
-    <Surface
-      variant={selected() ? "bordered" : "soft"}
-      class={`group gap-1.5 px-3.5 py-2.5 ${active() && selected() ? "border-primary/60 bg-primary-soft/20" : ""}`}
+    <View
+      class={`group gap-1.5 rounded-(--radius-lg) border px-4 py-3 ${
+        selected()
+          ? "border-border-strong bg-surface-soft"
+          : "border-border-subtle bg-background hover:bg-surface-hover/50"
+      }`}
+      style={selected() ? { boxShadow: subtleShadow() } : undefined}
     >
       <View class="flex-row items-center justify-between gap-3">
         <Button
@@ -84,15 +87,15 @@ function SourceCard(props: { source: PublicProviderSource }) {
           accessibilityLabel={ariaEditProviderSource(props.source.label)}
         >
           <View class="min-w-0 flex-1 gap-1">
-            <View class="flex-row flex-wrap items-center gap-1.5">
+            <View class="flex-row flex-wrap items-center gap-2">
               <Text
-                class="text-[12.5px] font-semibold leading-4 text-foreground"
+                class="text-[13px] font-semibold leading-5 text-foreground"
                 style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
               >
                 {props.source.label}
               </Text>
               <If when={active()}>
-                <Badge dot tone="primary" label="当前使用" />
+                <Badge dot tone="outline" label="当前使用" />
               </If>
               <Badge tone="neutral" label={sourceKeyLabel(props.source)} />
             </View>
@@ -123,11 +126,11 @@ function SourceCard(props: { source: PublicProviderSource }) {
         </View>
       </View>
       <If when={catalogState()?.error !== undefined}>
-        <Text class="text-[11.5px] leading-4 text-danger-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+        <Text class="text-[12px] leading-4 text-danger-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
           {catalogState()?.error}
         </Text>
       </If>
-    </Surface>
+    </View>
   );
 }
 
@@ -137,7 +140,7 @@ function SourceList() {
       <If
         when={providerSources().length > 0}
         else={(
-          <Surface variant="soft" class="items-center gap-3 p-4">
+          <View class="items-center gap-3 rounded-(--radius-xl) border border-border-subtle bg-background p-6">
             <Text class={textClasses.body}>暂无模型来源</Text>
             <Button
               variant="primary"
@@ -147,7 +150,7 @@ function SourceList() {
               disabled={!canWrite()}
               onPress={startNewProviderSource}
             />
-          </Surface>
+          </View>
         )}
       >
         <Each of={providerSources()} key={(source) => source.id}>
@@ -168,7 +171,7 @@ function CatalogPicker() {
   return (
     <View class="gap-2">
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-[12px] font-medium leading-4 text-foreground">模型目录</Text>
+        <Text class="text-[13px] font-medium leading-5 text-foreground">模型目录</Text>
         <Button
           variant="outline"
           size="xs"
@@ -180,7 +183,7 @@ function CatalogPicker() {
         />
       </View>
       <If when={state()?.error !== undefined}>
-        <Text class="text-[11.5px] leading-4 text-danger-foreground" role="alert">{state()?.error}</Text>
+        <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">{state()?.error}</Text>
       </If>
       <If when={items().length > 0}>
         <OptionSelect
@@ -219,15 +222,15 @@ function ProviderEditor() {
   ];
   return (
     <If when={draft() !== undefined}>
-      <Surface variant="soft" class="group gap-3.5 p-4">
+      <View class="group gap-4 rounded-(--radius-xl) border border-border bg-background p-6">
         <View class="flex-row flex-wrap items-center justify-between gap-2">
-          <Text class={textClasses.title}>{draft()?.isNew ? "新建模型来源" : draft()?.label || "模型来源"}</Text>
+          <Text class={textClasses.subheading}>{draft()?.isNew ? "新建模型来源" : draft()?.label || "模型来源"}</Text>
           <View class="flex-row flex-wrap gap-1.5">
             <If when={!draft()?.isNew}>
               <Badge tone="neutral" label={`版本 ${draft()?.revision ?? 0}`} />
             </If>
             <If when={coreSettings()?.activeSourceId === draft()?.id}>
-              <Badge tone="primary" label="当前使用" />
+              <Badge dot tone="outline" label="当前使用" />
             </If>
           </View>
         </View>
@@ -387,21 +390,21 @@ function ProviderEditor() {
             onPress={() => void saveProviderSource()}
           />
         </View>
-      </Surface>
+      </View>
     </If>
   );
 }
 
 export function ProviderSettings() {
   return (
-    <View class="gap-6">
+    <View class="gap-8">
       <If when={coreSettings()?.environmentOverride === true}>
-        <Surface variant="soft" class="flex-row items-center gap-2 p-3" role="alert">
-          <Icon name="alert" size="xs" tone="accent" />
+        <View class="flex-row items-center gap-2.5 rounded-(--radius-lg) border border-border bg-surface-soft px-3.5 py-2.5" role="alert">
+          <Icon name="alert" size="xs" tone="muted" />
           <Text class="flex-1 text-[12px] leading-4 text-foreground">
             已启用 FORGE_* 环境变量覆盖，部分配置将由环境变量接管。
           </Text>
-        </Surface>
+        </View>
       </If>
 
       <SettingsGroup

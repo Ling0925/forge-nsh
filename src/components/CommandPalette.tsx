@@ -53,7 +53,7 @@ import {
   workspace,
   workspaceBrowserOpen,
 } from "../store";
-import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
 import {
   type CommandPaletteItemLike,
@@ -125,9 +125,9 @@ export function CommandPalette() {
       },
       {
         id: "action:transcript-search",
-        label: "对话内搜索 (⌘⇧F)",
+        label: "对话内搜索",
         group: "常用操作",
-        keywords: ["find", "search", "transcript", "message", "对话内搜索", "搜索"],
+        keywords: ["find", "search", "transcript", "message", "对话内搜索", "搜索", "⌘⇧F"],
         shortcut: "mod+shift+f",
       },
       {
@@ -653,7 +653,7 @@ export function CommandPalette() {
         if (!event.open) close();
       }}
       onCancel={close}
-      backdropClass="bg-black/35"
+      backdropClass={modalScrimClass}
       class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-20 px-4" : "mt-6 px-2.5"}`}
     >
       <View
@@ -662,7 +662,7 @@ export function CommandPalette() {
         class="overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
         style={{ boxShadow: elevatedShadow() }}
       >
-        <View class="flex-row items-center gap-2 border-b border-border-subtle px-3 py-2.5">
+        <View class="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
           <Icon name="search" size="sm" tone="muted" />
           <Input
             autoFocus
@@ -674,7 +674,7 @@ export function CommandPalette() {
             onSubmit={submitHighlighted}
             placeholder="跳转到线程、工作区或执行操作…"
             accessibilityLabel={ARIA_LABELS.commandPalette}
-            class="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-dim-foreground"
+            class="min-w-0 flex-1 bg-transparent text-[14px] leading-5 text-foreground placeholder:text-dim-foreground"
           />
           <Button
             variant="ghost"
@@ -690,8 +690,8 @@ export function CommandPalette() {
         <Scroll
           role="listbox"
           accessibilityLabel={ARIA_LABELS.commandPalette}
-          style={{ maxHeight: isRegular() ? 360 : 280 }}
-          contentClass="gap-2 p-1.5"
+          style={{ maxHeight: isRegular() ? 368 : 288 }}
+          contentClass="gap-2 p-2 pb-3"
         >
           <If
             when={filtered().sections.length > 0}
@@ -705,9 +705,9 @@ export function CommandPalette() {
               {(section, sectionIdx) => (
                 <View class="gap-0.5">
                   <If when={sectionIdx() > 0}>
-                    <View class="my-1 h-px bg-border-subtle" />
+                    <View class="my-1.5 h-px bg-border-subtle" />
                   </If>
-                  <Text class="px-2 pb-1 pt-1 text-[11px] font-semibold leading-4 text-muted-foreground">
+                  <Text class="px-2.5 pb-1 pt-1.5 text-[12px] font-medium leading-4 text-muted-foreground">
                     {section().group}
                   </Text>
                   <Each of={section().items} key={(item) => item.id}>
@@ -726,15 +726,15 @@ export function CommandPalette() {
                             if (!item().disabled) handleSelect(item().id);
                           }}
                           accessibilityLabel={item().label}
-                          class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 ${
+                          class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-2 ${
                             isRegular() ? "min-h-8" : "min-h-9"
                           } ${motionClasses.color} ${focusRingClass} ${
                             isHighlighted() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                           } disabled:opacity-45`}
                         >
-                          <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                          <View class="min-w-0 flex-1 flex-row items-center gap-2">
                             <Text
-                              class={`min-w-0 flex-1 text-[12px] leading-4 ${
+                              class={`min-w-0 flex-1 text-[13px] leading-5 ${
                                 item().checked ? "font-semibold text-accent-text" : "text-foreground"
                               }`}
                               style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
