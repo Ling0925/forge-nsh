@@ -6,6 +6,7 @@ import {
   TextView,
   type TextViewCodeAction,
   type TextViewCodeActionEvent,
+  type TextViewCodeBlock,
   type TextViewCustomNode,
 } from "nsh/base";
 import { ARIA_LABELS, ariaOpenFileAtLine } from "../../copy";
@@ -33,7 +34,7 @@ import {
   showLiveWorking,
   workspace,
 } from "../../store";
-import { focusRingClass, intentRevealClass, markdownClasses, motionClasses } from "../../theme";
+import { focusRingClass, intentRevealClass, markdownClasses, motionClasses, textClasses } from "../../theme";
 import { showToast } from "../../toast";
 import {
   type AssistantTranscriptItem,
@@ -147,7 +148,7 @@ function renderCustomMarkdownNode(node: TextViewCustomNode) {
           onPress={() => void openWorkspaceFileAtLine(target.path, target.line)}
           accessibilityLabel={ariaOpenFileAtLine(target.path, target.line)}
           tooltip={target.line ? `打开 ${target.path}:${target.line}` : `打开 ${target.path}`}
-          class={`inline-flex rounded-(--radius-sm) bg-code px-1 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+          class={`inline-flex rounded-[6px] border border-border bg-surface-raised px-1.5 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
           <Text class="font-mono text-[12px] leading-4 text-accent-text underline">
             {node.text}
@@ -327,7 +328,7 @@ export function UserMessageRow(props: { item: UserTranscriptItem }) {
   return (
     <View class="group items-end gap-1" style={enterMotion?.style}>
       <View
-        class={`${isRegular() ? "max-w-[78%]" : "max-w-[88%]"} gap-2 rounded-(--radius-xl) bg-surface-raised px-4 py-2.5 ${motionClasses.color}`}
+        class={`${isRegular() ? "max-w-[78%]" : "max-w-[88%]"} gap-2 rounded-(--radius-2xl) border border-border-subtle/70 bg-surface-raised px-4 py-3 ${motionClasses.color}`}
       >
         <View selectable>
           <Text class="text-[14px] leading-6 text-foreground selection:bg-selection">
@@ -340,7 +341,7 @@ export function UserMessageRow(props: { item: UserTranscriptItem }) {
       </View>
       <View class={`min-h-8 flex-row items-center justify-end gap-1.5 ${isRegular() ? intentRevealClass : ""}`}>
         <If when={props.item.timestamp !== undefined}>
-          <Text class="font-mono text-[12px] leading-4 text-dim-foreground">
+          <Text class={`${textClasses.stat} text-dim-foreground`}>
             {formatTime(props.item.timestamp)}
           </Text>
         </If>
@@ -360,6 +361,105 @@ export function UserMessageRow(props: { item: UserTranscriptItem }) {
         </Button>
         <CopyButton text={props.item.text} accessibilityLabel="复制提问" />
       </View>
+    </View>
+  );
+}
+
+function CodeBlockCard(props: { block: TextViewCodeBlock }) {
+  const isRegular = () => horizontalSizeClass() === "regular";
+  const copied = signal(false);
+  let timer: number | undefined;
+  const runnable = () => isRunnableShellLanguage(props.block.language);
+  const pillClass = () =>
+    `${isRegular() ? "min-h-8" : "min-h-9"} flex-row items-center gap-1 rounded-(--radius) border border-border-subtle bg-surface-overlay/90 px-2 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`;
+
+  const copyCode = () => {
+    void Clipboard.writeText(props.block.code)
+      .then((result) => {
+        if (result === "failed") return;
+        copied.set(true);
+        showToast(`已复制 ${formatCodeLanguageLabel(props.block.language)} 代码`);
+        if (timer !== undefined) clearTimeout(timer);
+        timer = setTimeout(() => {
+          timer = undefined;
+          copied.set(false);
+        }, 1800);
+      })
+      .catch(() => undefined);
+  };
+
+  const quoteCode = () => {
+    const quoted = formatCodeQuote(props.block.code, props.block.language);
+    if (!quoted) return;
+    insertTextIntoComposer(quoted, { focus: true });
+    showToast(`已引用 ${formatCodeLanguageLabel(props.block.language)} 代码块到输入框`);
+  };
+
+  const runCode = () => {
+    if (!runnable()) return;
+    void runCommandInSplitTerminal(props.block.code);
+  };
+
+  return (
+    <View class="my-1 overflow-hidden rounded-(--radius-lg) border border-code-border bg-code">
+      <View
+        selectable={false}
+        class="flex-row items-center justify-between gap-2 border-b border-code-border bg-surface-soft/50 px-3.5 py-1.5"
+      >
+        <Text class="min-w-0 flex-1 font-mono text-[12px] font-medium leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+          {formatCodeLanguageLabel(props.block.language)}
+        </Text>
+        <View class="shrink-0 flex-row items-center gap-1.5">
+          <BaseButton
+            onPress={copyCode}
+            accessibilityLabel="复制代码"
+            tooltip={copied() ? "已复制" : "复制代码"}
+            class={pillClass()}
+          >
+            <Icon name={copied() ? "check" : "copy"} size="xs" tone={copied() ? "default" : "muted"} />
+            <Text class="text-[12px] font-medium leading-4 text-muted-foreground">
+              {copied() ? "已复制" : "复制"}
+            </Text>
+          </BaseButton>
+          <BaseButton
+            onPress={quoteCode}
+            accessibilityLabel={ARIA_LABELS.codeBlockQuote}
+            tooltip="引用到输入框"
+            class={pillClass()}
+          >
+            <Text class="text-[12px] font-medium leading-4 text-muted-foreground">引用</Text>
+          </BaseButton>
+          <If when={runnable()}>
+            <BaseButton
+              onPress={runCode}
+              accessibilityLabel={ARIA_LABELS.codeBlockRun}
+              tooltip="在终端运行"
+              class={pillClass()}
+            >
+              <Icon name="terminal" size="xs" tone="muted" />
+              <Text class="text-[12px] font-medium leading-4 text-muted-foreground">运行</Text>
+            </BaseButton>
+          </If>
+        </View>
+      </View>
+      <TextView
+        document={{
+          blocks: [
+            {
+              type: "codeBlock",
+              code: props.block.code,
+              ...(props.block.language ? { language: props.block.language } : {}),
+            },
+          ],
+        }}
+        selectable
+        classes={{
+          root: "gap-0",
+          codeBlock: "my-0 rounded-none border-0 bg-transparent",
+          codeBlockScroll: "px-4 py-3.5",
+          codeBlockCode: markdownClasses.codeBlockCode,
+        }}
+      />
     </View>
   );
 }
@@ -413,9 +513,11 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
         ? "运行"
         : (action.label ?? action.id);
     return (
-      <Text class="px-1 text-[11px] font-medium leading-4 text-muted-foreground">
-        {text}
-      </Text>
+      <View class="min-h-7 flex-row items-center justify-center rounded-(--radius) border border-border-subtle bg-surface-overlay/90 px-2 hover:bg-surface-hover">
+        <Text class="text-[12px] font-medium leading-4 text-muted-foreground">
+          {text}
+        </Text>
+      </View>
     );
   };
 
@@ -432,6 +534,7 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
           streamingCaret={isLive() ? <StreamingCaret /> : undefined}
           codeBlockActions={codeBlockActions()}
           renderCodeBlockAction={renderCodeBlockAction}
+          renderCodeBlock={(block) => <CodeBlockCard block={block} />}
           renderCustom={renderCustomMarkdownNode}
           onLinkPress={(event) => handleMarkdownLinkPress(event.url)}
           onCodeBlockAction={handleCodeBlockAction}
@@ -460,7 +563,7 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
                   }}
                   tooltip={citation().url}
                   accessibilityLabel={`打开引用链接 ${citationLabel(citation())}`}
-                  class={`flex-row items-center gap-1 rounded-(--radius) border border-border-subtle bg-surface-soft px-2 py-1 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
+                  class={`${isRegular() ? "min-h-8" : "min-h-9"} flex-row items-center gap-1.5 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-2.5 py-1 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
                 >
                   <Icon name="arrow-up-right" size="xs" tone="accent" />
                   <Text class="text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1 }}>
@@ -475,7 +578,7 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
 
       <View class="min-h-8 flex-row flex-wrap items-center gap-2">
         <If when={props.item.timestamp !== undefined}>
-          <Text class="font-mono text-[12px] leading-4 text-dim-foreground">
+          <Text class={`${textClasses.stat} text-dim-foreground`}>
             {formatTime(props.item.timestamp)}
           </Text>
         </If>
@@ -547,12 +650,12 @@ export function TurnDividerRow(props: { item: TurnDividerTranscriptItem }) {
   const label = () => formatDuration(props.item.durationMs);
   return (
     <If when={label() !== undefined}>
-      <View class="w-full flex-row items-center gap-3 py-1">
-        <View class="h-px flex-1 bg-border-subtle" />
-        <Text class="shrink-0 font-mono text-[12px] leading-4 text-dim-foreground">
+      <View class="w-full flex-row items-center gap-3 py-1.5">
+        <View class="h-px flex-1 bg-border-subtle/70" />
+        <Text class={`shrink-0 ${textClasses.stat} text-dim-foreground`}>
           {`耗时 ${label()}`}
         </Text>
-        <View class="h-px flex-1 bg-border-subtle" />
+        <View class="h-px flex-1 bg-border-subtle/70" />
       </View>
     </If>
   );
@@ -570,15 +673,15 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
     <View
       class={props.embedded
         ? `overflow-hidden ${motionClasses.color} bg-transparent`
-        : `overflow-hidden rounded-(--radius-lg) border border-border-subtle bg-surface-soft ${motionClasses.color}`}
+        : `overflow-hidden rounded-(--radius-lg) border border-border-subtle/60 bg-transparent ${motionClasses.color}`}
       style={enterMotion?.style}
     >
       <Collapsible
         open={open()}
         reveal={!isLive()}
         content={(
-          <Scroll style={{ maxHeight: 240 }} contentClass="px-3 pb-3 pt-2">
-            <View selectable>
+          <Scroll style={{ maxHeight: 240 }} contentClass="px-3.5 pb-3 pt-1.5">
+            <View selectable class="border-l-2 border-border-subtle pl-3">
               <Text class="text-[12px] leading-5 text-muted-foreground selection:bg-selection">
                 {displayedReasoning()}
               </Text>
@@ -590,7 +693,7 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
           selected={open()}
           onPress={() => open.update((value) => !value)}
           accessibilityLabel={isLive() ? "展开或收起实时思考" : "展开或收起思考过程"}
-          class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+          class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-soft/60 ${motionClasses.color} ${focusRingClass}`}
           style={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
         >
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
@@ -601,7 +704,7 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
             <Text class={`text-[12px] leading-4 ${isLive() ? "font-medium text-foreground" : "font-medium text-muted-foreground"}`}>
               {isLive() ? "正在思考…" : "思考过程"}
             </Text>
-            <Text class="font-mono text-[12px] leading-4 text-dim-foreground">{formatCharCount(props.item.charCount)}</Text>
+            <Text class={`${textClasses.stat} text-dim-foreground`}>{formatCharCount(props.item.charCount)}</Text>
           </View>
           <Icon name={open() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
         </BaseButton>
@@ -627,8 +730,8 @@ function LiveWorkingContent() {
       <If
         when={run().currentTool !== undefined}
         else={(
-          <View class={`w-fit flex-row items-center gap-2 rounded-(--radius-lg) border px-3 py-1.5 bg-surface-soft ${motionClasses.color} ${
-            isApproval() ? "border-border-strong" : "border-border-subtle"
+          <View class={`w-fit flex-row items-center gap-2 rounded-(--radius-lg) border px-3 py-1.5 bg-surface-soft/50 ${motionClasses.color} ${
+            isApproval() ? "border-border-strong" : "border-border-subtle/70"
           }`}>
             <Icon
               name={isApproval() ? "shield" : "brain"}

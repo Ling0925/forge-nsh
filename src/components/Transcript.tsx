@@ -54,7 +54,7 @@ import {
   transcriptSearchOpen,
   type TranscriptItem,
 } from "../store";
-import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, motionClasses, subtleShadow, textClasses } from "../theme";
 import { findTranscriptMatches, stepSearchIndex } from "../transcript-actions";
 import { Button } from "../ui/button";
 import { Icon, type IconName } from "../ui/icon";
@@ -167,13 +167,13 @@ function TraceStepRow(props: { step: TraceStep; first: boolean }) {
   // only updates its reactive `item` getter on streaming chunks.
   if (props.step.kind === "reasoning") {
     return (
-      <View class={props.first ? "" : "border-t border-border-subtle/55"}>
+      <View class={props.first ? "" : "border-t border-border-subtle/45"}>
         <ReasoningDisclosure item={props.step as Extract<TraceStep, { kind: "reasoning" }>} embedded />
       </View>
     );
   }
   return (
-    <View class={props.first ? "" : "border-t border-border-subtle/55"}>
+    <View class={props.first ? "" : "border-t border-border-subtle/45"}>
       <ToolGroupRow item={props.step as Extract<TraceStep, { kind: "tool_group" }>} embedded />
     </View>
   );
@@ -188,8 +188,8 @@ function ActivityTraceBlock(props: { steps: readonly TraceStep[] }) {
     );
   return (
     <View
-      class={`overflow-hidden rounded-(--radius-lg) border bg-surface-soft ${motionClasses.color} ${
-        hasLive() ? "border-border-strong" : "border-border-subtle"
+      class={`overflow-hidden rounded-(--radius-xl) border bg-surface-soft/45 ${motionClasses.color} ${
+        hasLive() ? "border-border-strong" : "border-border-subtle/70"
       }`}
     >
       <Each of={props.steps} key={(step) => step.id}>
@@ -228,7 +228,7 @@ function PlanStrip() {
   return (
     <If when={plan() !== undefined && totalCount() > 0}>
       <View class="mx-auto w-full max-w-[780px] px-4 pt-2">
-        <View class="rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2">
+        <View class="rounded-(--radius-xl) border border-border-subtle bg-surface-soft/60 px-3.5 py-2">
           <BaseButton
             onPress={() => expanded.update((v) => !v)}
             accessibilityLabel="展开或收起任务计划"
@@ -238,7 +238,7 @@ function PlanStrip() {
           >
             <View class="min-w-0 flex-1 flex-row items-center gap-2">
               <Icon name="compass" size="xs" tone="accent" />
-              <Text class="text-[12px] font-semibold leading-4 text-foreground">
+              <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
                 计划 {completedCount()}/{totalCount()}
               </Text>
               <If when={currentStep() !== undefined}>
@@ -294,7 +294,7 @@ function SubAgentsStrip() {
         <BaseButton
           onPress={() => openReview("agents")}
           accessibilityLabel="查看子代理"
-          class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-1.5 ${
+          class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius-xl) border border-border-subtle bg-surface-soft/60 px-3.5 py-1.5 ${
             horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
           } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
@@ -305,7 +305,7 @@ function SubAgentsStrip() {
               }`}
             />
             <Icon name="bot" size="xs" tone={runningCount() > 0 ? "default" : "muted"} />
-            <Text class="text-[12px] font-medium leading-4 text-foreground">
+            <Text class="text-[12px] font-medium leading-4 text-foreground tabular-nums">
               {agentCount()} 个子代理
               {runningCount() > 0 ? ` · ${runningCount()} 个运行中` : ""}
             </Text>
@@ -340,11 +340,13 @@ function StarterPromptGrid(props: { cards: readonly StarterCard[] }) {
                     focusComposer();
                   }}
                   accessibilityLabel={`填入建议：${card().title}`}
-                  class={`flex-1 flex-row items-center gap-3 rounded-(--radius-xl) bg-surface-soft px-4 py-3 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                  class={`flex-1 flex-row items-center gap-3 rounded-(--radius-xl) border border-border-subtle bg-card p-4 hover:border-border-strong hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                 >
-                  <Icon name={card().icon} size="md" tone="muted" />
-                  <View class="min-w-0 flex-1 gap-1">
-                    <Text class="text-[14px] font-medium leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                  <View class="size-9 shrink-0 items-center justify-center rounded-(--radius-lg) border border-border-subtle bg-surface-soft">
+                    <Icon name={card().icon} size="sm" tone="muted" />
+                  </View>
+                  <View class="min-w-0 flex-1 gap-0.5">
+                    <Text class="text-[13px] font-semibold leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {card().title}
                     </Text>
                     <Text class="text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
@@ -370,9 +372,11 @@ function EmptyTranscript() {
 
   return (
     <View class="flex-1 items-center justify-center p-8">
-      <View class="w-full max-w-[580px] items-center gap-6">
-        <View class="items-center gap-2">
-          <Icon name={isBot() ? "bot" : hasSession() ? "sparkles" : "layers"} size="xl" tone={isBot() ? "accent" : "default"} />
+      <View class="w-full max-w-[600px] items-center gap-8">
+        <View class="items-center gap-3">
+          <View class="size-12 items-center justify-center rounded-(--radius-xl) border border-border-subtle bg-surface-soft">
+            <Icon name={isBot() ? "bot" : hasSession() ? "sparkles" : "layers"} size="lg" tone={isBot() ? "accent" : "default"} />
+          </View>
           <Text class={textClasses.heading} style={{ textAlign: "center" }}>
             {isBot()
               ? "调度中心"
@@ -879,9 +883,12 @@ export function Transcript() {
         <View
           captureKeys={["escape", "shift+enter"]}
           onKeyDown={handleSearchKeyDown}
-          class="border-b border-border-subtle bg-background px-4 py-2"
+          class="bg-background px-4 pt-2 pb-1"
         >
-          <View class="mx-auto w-full max-w-[780px] flex-row items-center gap-2 rounded-(--radius-lg) border border-border bg-surface-soft px-3 py-1">
+          <View
+            class="mx-auto w-full max-w-[780px] flex-row items-center gap-2 rounded-(--radius-xl) border border-border bg-surface-overlay px-3.5 py-1.5"
+            style={{ boxShadow: subtleShadow() }}
+          >
             <Icon name="search" size="xs" tone="muted" />
             <Input
               ref={(ref) => { searchInputRef = ref; }}
@@ -897,7 +904,7 @@ export function Transcript() {
               class="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-muted-foreground"
               style={{ minHeight: isRegular() ? 32 : 36 }}
             />
-            <Text class="shrink-0 font-mono text-[12px] leading-4 text-muted-foreground">
+            <Text class={`shrink-0 ${textClasses.stat} text-muted-foreground`}>
               {searchQuery().trim().length > 0 && searchMatches().length > 0
                 ? `${Math.min(searchMatchIndex() + 1, searchMatches().length)}/${searchMatches().length}`
                 : "0/0"}

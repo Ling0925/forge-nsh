@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { horizontalSizeClass, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import {
   ARIA_LABELS,
@@ -35,36 +35,37 @@ function noticeStatusTone(kind: DispatcherNoticeTranscriptItem["notice"]["kind"]
   if (kind === "approval_requested") return "warning";
   if (kind === "completed") return "success";
   if (kind === "failed" || kind === "cancelled" || kind === "interrupted") return "danger";
-  return "primary";
+  return "neutral";
 }
 
 export function BotManagedStrip() {
   const expanded = signal(false);
   const managed = () => botManagedSessions();
   const counts = () => botCounts();
+  const isRegular = () => horizontalSizeClass() === "regular";
 
   return (
     <If when={isBotSessionActive() && managed().length > 0}>
       <View class="mx-auto w-full max-w-[780px] px-4 pt-2">
-        <View class="rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2">
+        <View class="rounded-(--radius-xl) border border-border-subtle bg-card px-3.5 py-2">
           <BaseButton
             onPress={() => expanded.update((v) => !v)}
             accessibilityLabel={ARIA_LABELS.toggleManagedSessions}
-            class={`w-full flex-row items-center justify-between gap-2 ${focusRingClass}`}
+            class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) ${isRegular() ? "min-h-8" : "min-h-9"} ${focusRingClass}`}
           >
             <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
-              <Icon name="bot" size="xs" tone="accent" />
-              <Text class="text-[12px] font-semibold leading-4 text-foreground">
+              <Icon name="bot" size="xs" tone="default" />
+              <Text class="text-[13px] font-semibold leading-5 text-foreground tabular-nums">
                 托管会话 ({counts().total})
               </Text>
               <If when={counts().blocked > 0}>
                 <Badge dot tone="warning" label={`${counts().blocked} 待审批`} />
               </If>
               <If when={counts().working > 0}>
-                <Badge dot tone="primary" label={`${counts().working} 运行中`} />
+                <Badge dot tone="neutral" label={`${counts().working} 运行中`} />
               </If>
               <If when={counts().done > 0 && counts().working === 0 && counts().blocked === 0}>
-                <Badge tone="success" label={`${counts().done} 待查看`} />
+                <Badge tone="neutral" label={`${counts().done} 待查看`} />
               </If>
             </View>
             <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
@@ -79,22 +80,22 @@ export function BotManagedStrip() {
                     <BaseButton
                       onPress={() => void selectSession(session().id)}
                       accessibilityLabel={ariaOpenManagedTarget(session().title)}
-                      class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover ${isRegular() ? "min-h-8" : "min-h-9"} ${motionClasses.color} ${focusRingClass}`}
                     >
                       <View class="min-w-0 flex-1 flex-row items-center gap-2">
                         <View class={`size-2 shrink-0 rounded-full ${attentionDotClass(att().state)}`} />
                         <Text
-                          class="min-w-0 flex-1 text-[12px] font-medium leading-4 text-foreground"
+                          class="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground"
                           style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                         >
                           {session().title}
                         </Text>
                         <If when={proj() !== undefined}>
-                          <Badge tone="primary" label={proj()!.name} />
+                          <Badge tone="neutral" label={proj()!.name} />
                         </If>
                       </View>
                       <View class="shrink-0 flex-row items-center gap-1.5">
-                        <Text class={textClasses.secondary}>{att().reason || statusLabel(session().status)}</Text>
+                        <Text class={`${textClasses.secondary} tabular-nums`}>{att().reason || statusLabel(session().status)}</Text>
                         <Icon name="arrow-up-right" size="xs" tone="muted" />
                       </View>
                     </BaseButton>
@@ -139,29 +140,29 @@ export function BotDispatchCard(props: { item: BotDispatchTranscriptItem }) {
   };
 
   return (
-    <View class={`rounded-(--radius-xl) border border-border-subtle bg-surface-soft px-3 py-2.5 ${motionClasses.color}`}>
+    <View class={`rounded-(--radius-xl) border border-border-subtle bg-card px-4 py-3 ${motionClasses.color}`}>
       <View class="flex-row items-center justify-between gap-2">
-        <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
-          <View class="size-6 shrink-0 items-center justify-center rounded-(--radius) border border-primary/25 bg-primary-soft">
+        <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
+          <View class="size-7 shrink-0 items-center justify-center rounded-(--radius) border border-border-subtle bg-surface-soft">
             <Icon
               name={props.item.targetKind === "pty" ? "terminal" : "bot"}
               size="xs"
-              tone="accent"
+              tone="default"
             />
           </View>
           <View class={`size-2 shrink-0 rounded-full ${attentionDotClass(liveAttention().state)}`} />
           <Text
-            class="text-[12.5px] font-semibold leading-4 text-foreground"
+            class="text-[13px] font-semibold leading-5 text-foreground"
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
           >
             {liveSession()?.title ?? props.item.title}
           </Text>
           <Badge tone="neutral" label={dispatchActionLabelZh(props.item.action)} />
           <If when={project() !== undefined}>
-            <Badge tone="primary" label={project()!.name} />
+            <Badge tone="neutral" label={project()!.name} />
           </If>
           <If when={props.item.preset !== undefined}>
-            <Badge tone="primary" label={props.item.preset!} />
+            <Badge tone="neutral" label={props.item.preset!} />
           </If>
         </View>
         <Button
@@ -174,10 +175,10 @@ export function BotDispatchCard(props: { item: BotDispatchTranscriptItem }) {
         />
       </View>
       <If when={props.item.workspace !== undefined}>
-        <View class="flex-row items-center gap-1.5 pt-1.5">
+        <View class="flex-row items-center gap-1.5 pt-2">
           <Icon name="folder" size="xs" tone="muted" />
           <Text
-            class="min-w-0 flex-1 font-mono text-[10.5px] leading-4 text-muted-foreground"
+            class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-muted-foreground tabular-nums"
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
           >
             {compactPath(props.item.workspace!, 68)} · {liveAttention().reason || attentionLabelZh(liveAttention().state)}
@@ -219,49 +220,39 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
 
   return (
     <View
-      class={`gap-2 rounded-(--radius-xl) border px-3 py-2.5 ${motionClasses.color} ${
+      class={`gap-2.5 rounded-(--radius-xl) border px-4 py-3 ${motionClasses.color} ${
         isApproval() && !isResolved()
-          ? "border-warning/40 bg-warning-soft"
+          ? "border-border-strong bg-card"
           : notice().kind === "failed"
-            ? "border-danger/30 bg-danger-soft"
-            : "border-border-subtle bg-surface-soft"
+            ? "border-danger-border bg-danger-soft/50"
+            : "border-border-subtle bg-card"
       }`}
     >
       <View class="flex-row flex-wrap items-center justify-between gap-2">
-        <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
-          <View
-            class={`size-6 shrink-0 items-center justify-center rounded-(--radius) border ${
-              isApproval() && !isResolved()
-                ? "border-warning/40 bg-background/60"
-                : notice().kind === "completed"
-                  ? "border-success/30 bg-success-soft"
-                  : notice().kind === "failed"
-                    ? "border-danger/30 bg-background/60"
-                    : "border-border-subtle bg-surface-raised"
-            }`}
-          >
+        <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
+          <View class="size-7 shrink-0 items-center justify-center rounded-(--radius) border border-border-subtle bg-surface-soft">
             <Icon
               name={isApproval() ? "shield" : notice().kind === "completed" ? "check" : "alert"}
               size="xs"
-              tone={isApproval() ? "warning" : notice().kind === "completed" ? "success" : notice().kind === "failed" ? "danger" : "default"}
+              tone={isApproval() ? "default" : notice().kind === "failed" ? "danger" : "muted"}
             />
           </View>
           <Text
-            class="text-[12.5px] font-semibold leading-4 text-foreground"
+            class="text-[13px] font-semibold leading-5 text-foreground"
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
           >
             {notice().title}
           </Text>
           <Badge tone={noticeStatusTone(notice().kind)} label={noticeKindLabelZh(notice().kind)} />
           <If when={project() !== undefined}>
-            <Badge tone="primary" label={project()!.name} />
+            <Badge tone="neutral" label={project()!.name} />
           </If>
           <If when={(notice().changesCount ?? 0) > 0}>
             <Badge tone="neutral" label={`${notice().changesCount} 个文件`} />
           </If>
         </View>
         <View class="flex-row items-center gap-1.5">
-          <Text class={textClasses.secondary}>{formatTime(props.item.timestamp)}</Text>
+          <Text class={`${textClasses.stat} text-muted-foreground`}>{formatTime(props.item.timestamp)}</Text>
           <Button
             variant="ghost"
             size="xs"
@@ -282,14 +273,14 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
       </View>
 
       <If when={isApproval() && notice().approval !== undefined}>
-        <View class="gap-1.5">
-          <Text class="text-[12px] leading-4 text-foreground">
+        <View class="gap-2">
+          <Text class="text-[13px] leading-5 text-foreground">
             {notice().approval!.toolName}: {oneLine(notice().approval!.summary, 140)}
           </Text>
           <If when={Boolean(notice().approval!.command)}>
-            <View class="rounded-(--radius) bg-background/80 px-2.5 py-1.5">
+            <View class="rounded-(--radius) border border-code-border bg-code px-3 py-2">
               <Text
-                class="font-mono text-[11px] leading-4 text-foreground"
+                class="font-mono text-[12px] leading-4 text-code-foreground"
                 style={{ numberOfLines: 2, textOverflow: "ellipsis" }}
               >
                 {notice().approval!.command}
@@ -331,7 +322,7 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
 
       <If when={!isApproval() && Boolean(notice().summary)}>
         <Text
-          class="text-[12px] leading-[18px] text-muted-foreground"
+          class="text-[13px] leading-5 text-muted-foreground"
           style={{ numberOfLines: 4, textOverflow: "ellipsis" }}
         >
           {notice().summary}
@@ -339,7 +330,7 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
       </If>
 
       <If when={!isApproval() && !notice().summary}>
-        <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground">
+        <Text class="font-mono text-[12px] leading-4 text-muted-foreground">
           {workspaceDisplayName(notice().workspace)} · {statusLabel(notice().status)}
         </Text>
       </If>

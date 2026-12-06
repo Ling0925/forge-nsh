@@ -12,7 +12,7 @@ import { compactPath } from "../../format";
 import type { DiffHunk } from "../../protocol";
 import { openWorkspaceFileAtLine, selectedDiffPath } from "../../review-store";
 import { activeRun, openReview } from "../../store";
-import { focusRingClass, intentRevealClass, motionClasses } from "../../theme";
+import { focusRingClass, intentRevealClass, motionClasses, textClasses } from "../../theme";
 import {
   describeTool,
   formatDuration,
@@ -98,8 +98,8 @@ function statusDotClass(status: ToolExecutionItem["status"]): string {
 function DiffHunkView(props: { hunk: DiffHunk }) {
   return (
     <View class="gap-0">
-      <View class="bg-surface-soft px-2 py-0.5">
-        <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">
+      <View class="bg-surface-soft px-2.5 py-1">
+        <Text class={`${textClasses.stat} text-dim-foreground`}>
           {`@@ -${props.hunk.oldStart},${props.hunk.oldLines} +${props.hunk.newStart},${props.hunk.newLines} @@`}
         </Text>
       </View>
@@ -113,8 +113,8 @@ function DiffHunkView(props: { hunk: DiffHunk }) {
             ? "bg-danger-soft text-danger-foreground"
             : "text-muted-foreground";
         return (
-          <View class={`px-2 py-0 ${isInsert ? "bg-success-soft" : isDelete ? "bg-danger-soft" : ""}`}>
-            <Text class={`font-mono text-[11px] leading-4 selection:bg-selection ${rowClass}`}>
+          <View class={`px-2.5 py-0 ${isInsert ? "bg-success-soft" : isDelete ? "bg-danger-soft" : ""}`}>
+            <Text class={`font-mono text-[12px] leading-5 selection:bg-selection ${rowClass}`}>
               {prefix + line.text.replace(/\r?\n$/, "")}
             </Text>
           </View>
@@ -128,23 +128,23 @@ function FileChangeEvidence(props: { change: ToolChangeItem }) {
   const hunks = () => props.change.patch?.hunks ?? [];
   const omitted = () => props.change.patch?.omittedLines ?? 0;
   return (
-    <View class="gap-1">
+    <View class="gap-1.5">
       <BaseButton
         onPress={() => {
           selectedDiffPath.set(props.change.path);
           openReview("changes");
         }}
         accessibilityLabel={ariaOpenDiffFor(props.change.path)}
-        class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius-sm) px-1 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+        class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-1.5 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         style={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
       >
-        <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+        <View class="min-w-0 flex-1 flex-row items-center gap-2">
           <Badge
             tone={props.change.kind === "deleted" ? "danger" : props.change.kind === "created" ? "success" : "neutral"}
             label={fileChangeKindLabelZh(props.change.kind)}
           />
           <Text
-            class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-foreground"
+            class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
           >
             {compactPath(props.change.path, 56)}
@@ -153,21 +153,21 @@ function FileChangeEvidence(props: { change: ToolChangeItem }) {
         <If when={props.change.added !== undefined || props.change.removed !== undefined}>
           <View class="flex-row items-center gap-1.5">
             <If when={props.change.added !== undefined}>
-              <Text class="font-mono text-[11px] leading-4 text-success-foreground">+{props.change.added}</Text>
+              <Text class={`${textClasses.stat} text-success-foreground`}>+{props.change.added}</Text>
             </If>
             <If when={props.change.removed !== undefined}>
-              <Text class="font-mono text-[11px] leading-4 text-danger-foreground">-{props.change.removed}</Text>
+              <Text class={`${textClasses.stat} text-danger-foreground`}>-{props.change.removed}</Text>
             </If>
           </View>
         </If>
       </BaseButton>
 
       <If when={hunks().length > 0}>
-        <View class="overflow-hidden rounded-(--radius-sm) bg-code">
+        <View class="overflow-hidden rounded-(--radius-lg) border border-code-border bg-code">
           {hunks().map((hunk) => <DiffHunkView hunk={hunk} />)}
           <If when={omitted() > 0}>
-            <View class="bg-surface-soft px-2 py-0.5">
-              <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">
+            <View class="bg-surface-soft px-2.5 py-1">
+              <Text class={`${textClasses.stat} text-dim-foreground`}>
                 … 省略 {omitted()} 行
               </Text>
             </View>
@@ -192,12 +192,12 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
     return parts.join(" · ");
   };
   return (
-    <View class="gap-1.5">
+    <View class="gap-2">
       <If when={props.call.command !== undefined && props.call.command.length > 0}>
-        <View class="group gap-0.5 rounded-(--radius-sm) bg-code px-2 py-1">
+        <View class="group gap-1 rounded-(--radius) border border-code-border bg-code px-2.5 py-1.5">
           <View class="flex-row items-center justify-between gap-2">
             <View selectable class="min-w-0 flex-1">
-              <Text class="font-mono text-[11px] leading-4 text-foreground selection:bg-selection">
+              <Text class="font-mono text-[12px] leading-5 text-foreground selection:bg-selection">
                 $ {props.call.command}
               </Text>
             </View>
@@ -206,7 +206,7 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
             </View>
           </View>
           <If when={props.call.cwd !== undefined && props.call.cwd.length > 0}>
-            <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">
+            <Text class="font-mono text-[12px] leading-4 text-dim-foreground">
               工作目录: {compactPath(props.call.cwd ?? "", 60)}
             </Text>
           </If>
@@ -216,13 +216,13 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
       <If when={result() !== undefined && result()!.stdout.length > 0}>
         <View class="group gap-1">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11px] font-medium leading-4 text-muted-foreground">标准输出</Text>
+            <Text class={textClasses.label}>标准输出</Text>
             <View class={`min-h-6 ${props.isRegular ? intentRevealClass : ""}`}>
               <CopyButton text={result()!.stdout} accessibilityLabel={ARIA_LABELS.copyStdout} />
             </View>
           </View>
-          <View selectable class="rounded-(--radius-sm) bg-code px-2 py-1.5">
-            <Text class="font-mono text-[11px] leading-4 text-code-foreground selection:bg-selection">
+          <View selectable class="rounded-(--radius) border border-code-border bg-code px-2.5 py-1.5">
+            <Text class="font-mono text-[12px] leading-5 text-code-foreground selection:bg-selection">
               {result()!.stdout}
             </Text>
           </View>
@@ -232,13 +232,13 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
       <If when={result() !== undefined && result()!.stderr.length > 0}>
         <View class="group gap-1">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11px] font-medium leading-4 text-danger-foreground">标准错误</Text>
+            <Text class="text-[12px] font-medium leading-4 text-danger-foreground">标准错误</Text>
             <View class={`min-h-6 ${props.isRegular ? intentRevealClass : ""}`}>
               <CopyButton text={result()!.stderr} accessibilityLabel={ARIA_LABELS.copyStderr} />
             </View>
           </View>
-          <View selectable class="rounded-(--radius-sm) border border-danger-border bg-danger-soft px-2 py-1.5">
-            <Text class="font-mono text-[11px] leading-4 text-danger-foreground selection:bg-selection">
+          <View selectable class="rounded-(--radius) border border-danger-border bg-danger-soft px-2.5 py-1.5">
+            <Text class="font-mono text-[12px] leading-5 text-danger-foreground selection:bg-selection">
               {result()!.stderr}
             </Text>
           </View>
@@ -248,7 +248,7 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
       <If when={statusLine().length > 0 || isFailedCommandTool(props.call)}>
         <View class="flex-row flex-wrap items-center justify-between gap-2 pt-0.5">
           <If when={statusLine().length > 0} else={<View />}>
-            <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">{statusLine()}</Text>
+            <Text class={`${textClasses.stat} text-dim-foreground`}>{statusLine()}</Text>
           </If>
           <If when={isFailedCommandTool(props.call)}>
             <Button
@@ -307,7 +307,7 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
         reveal
         content={(
           <If when={hasDetails()}>
-            <View class="mb-2 ml-3.5 mr-2.5 gap-2 border-l border-border pl-2.5 pt-1">
+            <View class="mb-2 ml-4 mr-2.5 gap-2 border-l-2 border-border-subtle pl-3 pt-1">
               <If when={hasCommandEvidence()}>
                 <CommandEvidence call={props.call} isRegular={isRegular()} />
               </If>
@@ -323,13 +323,13 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
               <If when={showGenericInput()}>
                 <View class="group gap-1">
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-[11px] font-medium leading-4 text-muted-foreground">输入参数</Text>
+                    <Text class={textClasses.label}>输入参数</Text>
                     <View class={`min-h-6 ${isRegular() ? intentRevealClass : ""}`}>
                       <CopyButton text={props.call.argumentsPretty ?? ""} accessibilityLabel={ariaCopyToolInput(props.call.label)} />
                     </View>
                   </View>
-                  <View selectable class="rounded-(--radius-sm) bg-code px-2 py-1.5">
-                    <Text class="font-mono text-[11px] leading-4 text-muted-foreground selection:bg-selection">
+                  <View selectable class="rounded-(--radius) border border-code-border bg-code px-2.5 py-1.5">
+                    <Text class="font-mono text-[12px] leading-5 text-muted-foreground selection:bg-selection">
                       {props.call.argumentsPretty}
                     </Text>
                   </View>
@@ -339,7 +339,7 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
               <If when={showGenericOutput()}>
                 <View class="group gap-1">
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class={`text-[11px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-muted-foreground"}`}>
+                    <Text class={`text-[12px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-muted-foreground"}`}>
                       {isError() ? "错误信息" : "输出结果"}
                     </Text>
                     <View class={`min-h-6 ${isRegular() ? intentRevealClass : ""}`}>
@@ -348,11 +348,11 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
                   </View>
                   <View
                     selectable
-                    class={`rounded-(--radius-sm) border px-2 py-1.5 ${
-                      isError() ? "border-danger-border bg-danger-soft" : "border-border-subtle bg-code"
+                    class={`rounded-(--radius) border px-2.5 py-1.5 ${
+                      isError() ? "border-danger-border bg-danger-soft" : "border-code-border bg-code"
                     }`}
                   >
-                    <Text class={`font-mono text-[11px] leading-4 selection:bg-selection ${isError() ? "text-danger-foreground" : "text-code-foreground"}`}>
+                    <Text class={`font-mono text-[12px] leading-5 selection:bg-selection ${isError() ? "text-danger-foreground" : "text-code-foreground"}`}>
                       {props.call.output}
                     </Text>
                   </View>
@@ -370,7 +370,7 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
               disabled={!hasDetails()}
               onPress={() => expanded.update((value) => !value)}
               accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
-              class={`w-full flex-row items-center gap-2 px-3 py-1.5 ${motionClasses.color} ${focusRingClass} ${
+              class={`w-full flex-row items-center gap-2 ${props.indented ? "rounded-(--radius) px-2.5" : "px-3"} py-1.5 ${motionClasses.color} ${focusRingClass} ${
                 isError() ? "enabled:hover:bg-danger-soft/60" : "enabled:hover:bg-surface-hover"
               }`}
               style={{ minHeight: rowMinHeight() }}
@@ -381,22 +381,22 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
                 {props.call.label}
               </Text>
               <Text
-                class="min-w-0 flex-1 font-mono text-[11.5px] leading-4 text-muted-foreground"
+                class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-muted-foreground"
                 style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
               >
                 {props.call.summary}
               </Text>
               <If when={totals() !== undefined}>
                 <View class="flex-row items-center gap-1.5">
-                  <Text class="font-mono text-[11.5px] leading-4 text-foreground">+{totals()?.added ?? 0}</Text>
-                  <Text class="font-mono text-[11.5px] leading-4 text-danger-foreground">-{totals()?.removed ?? 0}</Text>
+                  <Text class={`${textClasses.stat} text-foreground`}>+{totals()?.added ?? 0}</Text>
+                  <Text class={`${textClasses.stat} text-danger-foreground`}>-{totals()?.removed ?? 0}</Text>
                 </View>
               </If>
               <If when={exitCode() !== undefined && exitCode() !== null && exitCode() !== 0}>
                 <Badge tone="danger" label={`退出 ${exitCode()}`} />
               </If>
               <If when={duration() !== undefined}>
-                <Text class="font-mono text-[11.5px] leading-4 text-dim-foreground">{duration()}</Text>
+                <Text class={`${textClasses.stat} text-dim-foreground`}>{duration()}</Text>
               </If>
               <If when={hasDetails()}>
                 <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
@@ -405,7 +405,7 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
           )}
         >
           <View
-            class={`w-full flex-row items-center gap-1 px-2 ${motionClasses.color} ${
+            class={`w-full flex-row items-center gap-1 ${props.indented ? "rounded-(--radius) px-1.5" : "px-2"} ${motionClasses.color} ${
               isError() ? "hover:bg-danger-soft/60" : "hover:bg-surface-hover"
             }`}
             style={{ minHeight: rowMinHeight() }}
@@ -443,7 +443,7 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
               style={{ minHeight: rowMinHeight() }}
             >
               <Text
-                class="min-w-0 flex-1 font-mono text-[11.5px] leading-4 text-foreground underline decoration-border-strong"
+                class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground underline decoration-border-strong"
                 style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
               >
                 {props.call.summary || compactPath(fileTarget()?.path ?? "", 56)}
@@ -459,15 +459,15 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
             >
               <If when={totals() !== undefined}>
                 <View class="flex-row items-center gap-1.5">
-                  <Text class="font-mono text-[11.5px] leading-4 text-foreground">+{totals()?.added ?? 0}</Text>
-                  <Text class="font-mono text-[11.5px] leading-4 text-danger-foreground">-{totals()?.removed ?? 0}</Text>
+                  <Text class={`${textClasses.stat} text-foreground`}>+{totals()?.added ?? 0}</Text>
+                  <Text class={`${textClasses.stat} text-danger-foreground`}>-{totals()?.removed ?? 0}</Text>
                 </View>
               </If>
               <If when={exitCode() !== undefined && exitCode() !== null && exitCode() !== 0}>
                 <Badge tone="danger" label={`退出 ${exitCode()}`} />
               </If>
               <If when={duration() !== undefined}>
-                <Text class="font-mono text-[11.5px] leading-4 text-dim-foreground">{duration()}</Text>
+                <Text class={`${textClasses.stat} text-dim-foreground`}>{duration()}</Text>
               </If>
               <If when={hasDetails()}>
                 <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
@@ -496,12 +496,12 @@ export function ToolGroupRow(props: { item: ToolGroupTranscriptItem; embedded?: 
     <View
       class={props.embedded
         ? `overflow-hidden ${motionClasses.color} bg-transparent`
-        : `overflow-hidden rounded-(--radius-lg) border bg-surface-soft ${motionClasses.color} ${
+        : `overflow-hidden rounded-(--radius-xl) border bg-surface-soft/50 ${motionClasses.color} ${
             stats().errors > 0
               ? "border-danger-border"
               : stats().pending > 0
                 ? "border-border-strong"
-                : "border-border-subtle"
+                : "border-border-subtle/70"
           }`}
     >
       <If
@@ -512,7 +512,7 @@ export function ToolGroupRow(props: { item: ToolGroupTranscriptItem; embedded?: 
           open={groupOpen()}
           reveal
           content={(
-            <View class="border-t border-border-subtle">
+            <View class="mb-1.5 ml-4 mr-2 gap-0.5 border-l-2 border-border-subtle pl-2 pt-0.5">
               <Each of={props.item.calls} key={(call) => call.id}>
                 {(call) => <ToolRow call={call()} indented />}
               </Each>
@@ -523,18 +523,18 @@ export function ToolGroupRow(props: { item: ToolGroupTranscriptItem; embedded?: 
             selected={groupOpen()}
             onPress={() => groupOpen.update((value) => !value)}
             accessibilityLabel={`展开或收起 ${props.item.calls.length} 个工具步骤`}
-            class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+            class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-hover/70 ${motionClasses.color} ${focusRingClass}`}
             style={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
           >
             <View class="min-w-0 flex-1 flex-row items-center gap-2">
               <View class={`size-1.5 shrink-0 rounded-full ${dotClass()}`} />
               <Icon name="layers" size="xs" tone="muted" />
-              <Text class="text-[12px] font-medium leading-4 text-foreground">
+              <Text class="text-[12px] font-medium leading-4 text-foreground tabular-nums">
                 {props.item.calls.length} 个步骤
                 {stats().errors > 0 ? ` · ${stats().errors} 项失败` : ""}
               </Text>
               <If when={stats().fileCount > 0}>
-                <Text class="text-[12px] leading-4 text-muted-foreground">
+                <Text class="text-[12px] leading-4 text-muted-foreground tabular-nums">
                   {stats().fileCount} 个文件
                 </Text>
               </If>
@@ -542,12 +542,12 @@ export function ToolGroupRow(props: { item: ToolGroupTranscriptItem; embedded?: 
             <View class="flex-row items-center gap-2">
               <If when={stats().hasDiff}>
                 <View class="flex-row items-center gap-1.5">
-                  <Text class="font-mono text-[11.5px] leading-4 text-foreground">+{stats().added}</Text>
-                  <Text class="font-mono text-[11.5px] leading-4 text-danger-foreground">-{stats().removed}</Text>
+                  <Text class={`${textClasses.stat} text-foreground`}>+{stats().added}</Text>
+                  <Text class={`${textClasses.stat} text-danger-foreground`}>-{stats().removed}</Text>
                 </View>
               </If>
               <If when={stats().duration !== undefined}>
-                <Text class="font-mono text-[11.5px] leading-4 text-dim-foreground">{stats().duration}</Text>
+                <Text class={`${textClasses.stat} text-dim-foreground`}>{stats().duration}</Text>
               </If>
               <Icon name={groupOpen() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
             </View>
@@ -576,20 +576,20 @@ export function LiveToolRow() {
   const isPreparing = () => run().toolPreviewStats !== undefined;
   return (
     <View
-      class={`flex-row items-center gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-1.5 ${motionClasses.color}`}
-      style={{ minHeight: 32 }}
+      class={`flex-row items-center gap-2 rounded-(--radius-lg) border border-border-subtle/70 bg-surface-soft/50 px-3 py-1.5 ${motionClasses.color}`}
+      style={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
     >
       <View class="size-1.5 shrink-0 rounded-full bg-foreground animate-pulse motion-reduce:animate-none" />
       <Icon name={descriptor().icon} size="xs" tone="muted" />
       <Text class="text-[12px] font-medium leading-4 text-foreground">{descriptor().label}</Text>
       <Text
-        class="min-w-0 flex-1 font-mono text-[11.5px] leading-4 text-muted-foreground"
+        class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-muted-foreground"
         style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
       >
         {run().currentToolTarget ?? (isPreparing() ? "准备中…" : "执行中…")}
       </Text>
       <If when={previewBadge() !== undefined}>
-        <Text class="font-mono text-[11.5px] leading-4 text-dim-foreground">{previewBadge()}</Text>
+        <Text class={`${textClasses.stat} text-dim-foreground`}>{previewBadge()}</Text>
       </If>
     </View>
   );

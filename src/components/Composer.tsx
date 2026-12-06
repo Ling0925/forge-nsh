@@ -87,7 +87,7 @@ import {
   transcriptSearchOpen,
   workspace,
 } from "../store";
-import { cardShadow, elevatedShadow, focusRingClass, motionClasses } from "../theme";
+import { cardShadow, composerShadow, elevatedShadow, focusRingClass, motionClasses, subtleShadow } from "../theme";
 import { showToast } from "../toast";
 import { Button, Icon, type IconName, Kbd, ProgressBar, SegmentedControl, Surface } from "../ui";
 
@@ -272,7 +272,7 @@ function ComposerConfigTrigger(props: {
       >
         <Icon name="sliders" size="md" tone={configOpen() ? "default" : "inherit"} />
         <Text
-          class={`min-w-0 flex-1 text-[12px] font-medium leading-4 ${configOpen() ? "text-foreground" : "text-muted-foreground"}`}
+          class={`min-w-0 flex-1 text-[12px] font-medium leading-4 tabular-nums ${configOpen() ? "text-foreground" : "text-muted-foreground"}`}
           style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
         >
           {triggerSummary()}
@@ -298,10 +298,10 @@ function ComposerConfigTrigger(props: {
               if (event.key === "Escape") closeConfig();
             }}
             accessibilityLabel="运行配置面板"
-            class={`${isRegular() ? "w-[336px]" : "w-[320px]"} rounded-(--radius-xl) border border-border bg-popover p-3`}
+            class={`${isRegular() ? "w-[344px]" : "w-[320px]"} rounded-(--radius-xl) border border-border bg-surface-overlay p-4`}
             style={{ boxShadow: elevatedShadow() }}
           >
-            <Scroll style={{ maxHeight: 420 }} contentClass="gap-3">
+            <Scroll style={{ maxHeight: 420 }} contentClass="gap-3.5">
               <View class="gap-2">
                 <View class="flex-row items-center justify-between gap-2">
                   <Text class="text-[12px] font-medium leading-4 text-muted-foreground">模型</Text>
@@ -458,7 +458,7 @@ function ComposerConfigTrigger(props: {
                       accessibilityLabel={`上下文占用 ${ctxPercent()}%`}
                     />
                   </If>
-                  <Text class={`font-mono text-[12px] leading-4 ${ctxToneClass()}`} style={{ numberOfLines: 1 }}>
+                  <Text class={`font-mono text-[12px] leading-4 tabular-nums ${ctxToneClass()}`} style={{ numberOfLines: 1 }}>
                     {ctxDisplayText()}
                   </Text>
                 </View>
@@ -490,9 +490,9 @@ function ApprovalCard() {
   return (
     <If when={approval() !== undefined}>
       <View class="mx-auto mb-3 w-full max-w-[780px]">
-        <Surface variant="bordered" class="gap-3 border-primary-border bg-primary-soft/50 p-4">
+        <Surface variant="bordered" class="gap-3 rounded-(--radius-xl) border-border-strong bg-surface-overlay p-4" style={{ boxShadow: cardShadow() }}>
           <View class="flex-row items-center gap-2">
-            <Icon name="alert" size="sm" tone="accent" />
+            <Icon name="alert" size="sm" tone="default" />
             <Text class="flex-1 text-[14px] font-semibold leading-5 text-foreground">
               {approval()?.toolName ?? "工具"} 执行审批
             </Text>
@@ -501,8 +501,8 @@ function ApprovalCard() {
             {clampText(approval()?.description ?? "", 500)}
           </Text>
           <If when={(approval()?.command?.length ?? 0) > 0}>
-            <View class="rounded-(--radius) bg-background px-3 py-2">
-              <Text class="font-mono text-[12px] leading-4 text-foreground">
+            <View class="rounded-(--radius-lg) border border-code-border bg-code px-3 py-2">
+              <Text class="font-mono text-[12px] leading-5 text-code-foreground">
                 {oneLine(approval()?.command?.join(" ") ?? "", 220)}
               </Text>
             </View>
@@ -559,9 +559,9 @@ function AdvisorAlertBar() {
   return (
     <If when={first() !== undefined}>
       <View class="mx-auto mb-3 w-full max-w-[780px]">
-        <View class="flex-row items-center justify-between gap-3 rounded-(--radius-lg) bg-surface-soft px-4 py-3">
+        <View class="flex-row items-center justify-between gap-3 rounded-(--radius-xl) border border-border-subtle bg-card px-4 py-3">
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            <Icon name="alert" size="sm" tone="accent" />
+            <Icon name="alert" size="sm" tone="default" />
             <Text class="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
               子代理待确认：{first()!.question}
             </Text>
@@ -585,9 +585,9 @@ function InputQueueBar() {
 
   return (
     <If when={items().length > 0 || paused()}>
-      <View class="mx-auto mb-3 w-full max-w-[780px] gap-2 rounded-(--radius-lg) bg-surface-soft px-4 py-3">
+      <View class="mx-auto mb-3 w-full max-w-[780px] gap-2 rounded-(--radius-xl) border border-border-subtle bg-card px-4 py-3">
         <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-[12px] font-semibold leading-4 text-foreground">
+          <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
             待执行队列（{items().length}）{paused() ? " · 已暂停" : ""}
           </Text>
           <If when={sessionId() !== undefined}>
@@ -716,7 +716,7 @@ function SlashCommandTray(props: {
   const isRegular = () => horizontalSizeClass() === "regular";
   return (
     <If when={props.matches().length > 0}>
-      <View class="mx-auto mb-2 w-full max-w-[780px] rounded-(--radius-lg) border border-border bg-popover p-1" style={{ boxShadow: elevatedShadow() }}>
+      <View class="mx-auto mb-2 w-full max-w-[780px] rounded-(--radius-xl) border border-border bg-surface-overlay p-1.5" style={{ boxShadow: elevatedShadow() }}>
         <Scroll style={{ maxHeight: 240 }} contentClass="gap-1">
           <Each of={props.matches()} key={(item) => item.cmd}>
             {(item, index) => (
@@ -732,7 +732,7 @@ function SlashCommandTray(props: {
                 <View class="shrink-0 flex-row items-center gap-2">
                   <Text class="font-mono text-[12px] font-semibold leading-4 text-accent-text">{item().cmd}</Text>
                   <If when={item().argHint !== undefined}>
-                    <Text class="font-mono text-[11px] leading-4 text-dim-foreground">{item().argHint}</Text>
+                    <Text class="font-mono text-[12px] leading-4 text-dim-foreground">{item().argHint}</Text>
                   </If>
                 </View>
                 <Text class="min-w-0 flex-1 text-right text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
@@ -756,7 +756,7 @@ function FileMentionTray(props: {
   const isRegular = () => horizontalSizeClass() === "regular";
   return (
     <If when={props.results().length > 0}>
-      <View class="mx-auto mb-2 w-full max-w-[780px] gap-1 rounded-(--radius-lg) border border-border bg-popover p-1" style={{ boxShadow: elevatedShadow() }}>
+      <View class="mx-auto mb-2 w-full max-w-[780px] gap-1 rounded-(--radius-xl) border border-border bg-surface-overlay p-1.5" style={{ boxShadow: elevatedShadow() }}>
         <Each of={props.results()} key={(rel) => rel}>
           {(rel, index) => (
             <BaseButton
@@ -1306,7 +1306,7 @@ export function Composer() {
       <AdvisorAlertBar />
       <InputQueueBar />
       <If when={historyOpen() && recentPrompts().length > 0}>
-        <View class="mx-auto mb-2 w-full max-w-[780px] gap-1 rounded-(--radius-lg) border border-border bg-popover p-2" style={{ boxShadow: elevatedShadow() }}>
+        <View class="mx-auto mb-2 w-full max-w-[780px] gap-1 rounded-(--radius-xl) border border-border bg-surface-overlay p-2" style={{ boxShadow: elevatedShadow() }}>
           <View class="flex-row items-center justify-between px-2">
             <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">近期提示词</Text>
             <Button variant="ghost" size="icon" onPress={() => historyOpen.set(false)} accessibilityLabel="关闭历史">
@@ -1354,10 +1354,11 @@ export function Composer() {
           onFileDragLeave={() => draggingFiles.set(false)}
           onFileDrop={(e) => void handleFileDrop(e)}
         >
-          <Surface
-            variant="soft"
-            class={`gap-2 border border-border p-3 ${draggingFiles() ? "border-primary" : ""}`}
-            style={{ boxShadow: cardShadow() }}
+          <View
+            class={`gap-2.5 rounded-(--radius-2xl) border bg-surface-composer px-4 pt-3.5 pb-3 ${motionClasses.color} ${
+              draggingFiles() ? "border-border-strong" : "border-border"
+            }`}
+            style={{ boxShadow: composerShadow() }}
           >
             <If when={composerImages().length > 0}>
               <View class="flex-row flex-wrap gap-2 px-1">
@@ -1411,8 +1412,8 @@ export function Composer() {
                 : showUnconfiguredCta()
                   ? "请先配置模型来源后开始对话…"
                   : "输入消息，自动新建线程并开始对话（支持 /命令 和 @文件）…"}
-              class="rounded-(--radius) border-0 bg-transparent px-1 py-1 text-[14px] leading-6 text-foreground caret-primary placeholder:text-dim-foreground selection:bg-selection focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
-              style={{ minHeight: 40, maxHeight: isRegular() ? 160 : 120 }}
+              class="rounded-(--radius) border-0 bg-transparent px-1 py-1.5 text-[14px] leading-6 text-foreground caret-primary placeholder:text-dim-foreground selection:bg-selection focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+              style={{ minHeight: 44, maxHeight: isRegular() ? 160 : 120 }}
             />
 
             <View class="flex-row items-center justify-between gap-2">
@@ -1420,7 +1421,7 @@ export function Composer() {
                 <Button
                   variant="ghost"
                   size="icon"
-                  class={`shrink-0 rounded-full ${actionCircleSizeClass()}`}
+                  class={`shrink-0 rounded-full text-muted-foreground hover:text-foreground ${actionCircleSizeClass()}`}
                   disabled={composerImages().length >= MAX_COMPOSER_IMAGES}
                   onPress={() => void pickImages()}
                   accessibilityLabel="添加图片附件"
@@ -1448,9 +1449,10 @@ export function Composer() {
                     }}
                     accessibilityLabel={ARIA_LABELS.compactContextNow}
                     tooltip="上下文占用较高，点击压缩当前会话"
-                    class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center rounded-(--radius) border border-border bg-surface-raised px-2 hover:bg-surface-hover active:bg-surface-pressed disabled:opacity-50 ${motionClasses.color} ${focusRingClass}`}
+                    class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center rounded-(--radius-lg) border border-border bg-surface-soft px-2.5 hover:bg-surface-hover active:bg-surface-pressed disabled:opacity-50 ${motionClasses.color} ${focusRingClass}`}
+                    style={{ boxShadow: subtleShadow() }}
                   >
-                    <Text class="font-mono text-[12px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1 }}>
+                    <Text class="font-mono text-[12px] font-medium leading-4 text-foreground tabular-nums" style={{ numberOfLines: 1 }}>
                       {formatContextCompactPillLabel(ctxPercent() ?? 80)}
                     </Text>
                   </BaseButton>
@@ -1461,9 +1463,9 @@ export function Composer() {
                     onPress={() => openSettings("provider")}
                     accessibilityLabel={ARIA_LABELS.configureProviderNow}
                     tooltip="前往配置模型来源与密钥"
-                    class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center gap-1 rounded-(--radius) border border-border bg-surface-raised px-2 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
+                    class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center gap-1.5 rounded-(--radius-lg) border border-border bg-surface-soft px-2.5 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
                   >
-                    <Icon name="settings" size="xs" tone="default" />
+                    <Icon name="settings" size="xs" tone="muted" />
                     <Text class="text-[12px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1 }}>
                       未配置模型 · 去设置
                     </Text>
@@ -1501,15 +1503,15 @@ export function Composer() {
                     class={`${actionCircleSizeClass()} shrink-0 items-center justify-center rounded-full ${motionClasses.color} ${focusRingClass} ${
                       canSend()
                         ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80"
-                        : "bg-surface-raised text-control-disabled-foreground"
+                        : "border border-border-subtle bg-surface-soft text-muted-foreground"
                     }`}
                   >
-                    <Icon name="arrow-up" size="md" tone={canSend() ? "background" : "disabled"} />
+                    <Icon name="arrow-up" size="md" tone={canSend() ? "background" : "muted"} />
                   </BaseButton>
                 </If>
               </View>
             </View>
-          </Surface>
+          </View>
         </View>
       </View>
     </View>
