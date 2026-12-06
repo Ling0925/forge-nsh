@@ -1,4 +1,4 @@
-import { batch, computed, setColorScheme, signal, Storage } from "nsh";
+import { batch, computed, effect, setColorScheme, signal, Storage } from "nsh";
 import { describeToolTitleZh, ptyReasonLabelZh } from "./copy";
 import {
   type AggregatedFileChange,
@@ -38,6 +38,7 @@ import {
   paneAttentionForThread,
   panesForThread,
   ptyAttentionCounts,
+  reconnectFleetEventsNow,
   refreshPtyState,
   setStageMode,
   spawnThreadPane,
@@ -92,6 +93,8 @@ import {
   createNavHistory,
   createSelectionGuardState,
   createSessionDraftStore,
+  deserializeDraftStore,
+  getDraftSessionIds,
   groupSidebarThreads,
   type GroupSidebarThreadsResult,
   type NavHistoryState,
@@ -100,6 +103,7 @@ import {
   reconcileSessionSelection,
   resolveSessionDefaultWorkspace,
   type SelectionGuardState,
+  serializeDraftStore,
   type SessionDraftStore,
   saveSessionDraftToStore,
   shouldReselectAfterRefresh,
@@ -112,15 +116,21 @@ import {
 import {
   beginSessionRequest,
   buildRefreshPageRequest,
+  clearSessionStale,
   completeSessionRequest,
   consumeTailReconcileAfterPrepend,
+  createEmptySessionPageInfo,
   createSessionPageSyncState,
+  createStaleSessionTracker,
   fetchSessionPageWithPolicy,
+  isSessionStale,
+  markSessionStale,
   mergeEarlierSessionPage,
   mergeSessionMetadata,
   reconcileCommittedPageMetadata,
   recordSessionMetadataMutation,
   shouldCommitSessionResponse,
+  shouldSkipSessionRefresh,
 } from "./session-pagination";
 import {
   type AssistantTranscriptItem,
@@ -216,6 +226,8 @@ const EMPTY_RUN: RunUiState = {
 };
 
 const STORAGE_FLEET_KEY = "forge-nsh:fleet-meta:v1";
+const STORAGE_COMPOSER_KEY = "forge-nsh:composer-drafts:v1";
+const STORAGE_ACTIVE_SESSION_KEY = "forge-nsh:active-session:v1";
 
 interface PersistedFleetMeta {
   settled?: Record<string, string>;
@@ -372,6 +384,8 @@ export const composerModelOverride = signal<string | undefined>();
 export const composerImages = signal<readonly ImageAttachment[]>([]);
 export const recentPrompts = signal<readonly string[]>([]);
 export const runningSubmitMode = signal<RunningSubmitMode>("steer");
+export const composerFocusTick = signal(0);
+export const transcriptSearchOpen = signal(false);
 const busyActions = signal<ReadonlySet<BusyAction>>(new Set());
 export const sidebarOpen = signal(false);
 export const sidebarCollapsed = signal(false);
@@ -477,6 +491,58 @@ export function setReviewWidth(size: number): void {
   const clamped = Math.max(360, Math.min(640, Math.round(size)));
   reviewWidth.set(clamped);
   persistFleetMeta();
+}
+
+export type GlobalModalId =
+  | "commandPalette"
+  | "quickOpen"
+  | "shortcuts"
+  | "workspaceBrowser"
+  | "pendingBoard"
+  | "rename"
+  | "newThread"
+  | "project";
+
+export function closeAllModals(except?: GlobalModalId): void {
+  batch(() => {
+    if (except !== "commandPalette") commandPaletteOpen.set(false);
+    if (except !== "quickOpen") quickOpenDialogOpen.set(false);
+    if (except !== "shortcuts") shortcutsDialogOpen.set(false);
+    if (except !== "workspaceBrowser") workspaceBrowserOpen.set(false);
+    if (except !== "pendingBoard") pendingBoardOpen.set(false);
+    if (except !== "rename") renameTargetSessionId.set(undefined);
+    if (except !== "newThread") newThreadDialogOpen.set(false);
+    if (except !== "project") projectDialogOpen.set(false);
+  });
+}
+
+export function openPendingBoard(): void {
+  batch(() => {
+    closeAllModals("pendingBoard");
+    sidebarOpen.set(false);
+    pendingBoardOpen.set(true);
+  });
+}
+
+export function focusComposer(): void {
+  composerFocusTick.update((n) => n + 1);
+}
+
+export function insertTextIntoComposer(
+  snippet: string,
+  options?: { readonly focus?: boolean; readonly separator?: string },
+): void {
+  const cleaned = snippet;
+  if (!cleaned) return;
+  const current = composerText();
+  const sep = options?.separator ?? (current.endsWith("\n") ? "" : "\n");
+  const next = current.trim().length > 0
+    ? `${current.trimEnd()}${sep}${cleaned}`
+    : cleaned;
+  composerText.set(next);
+  if (options?.focus !== false) {
+    focusComposer();
+  }
 }
 
 export function openReview(tab?: ReviewTab): void {
@@ -1140,16 +1206,34 @@ export function registerWorkspace(path: string): void {
 }
 
 export function removeWorkspace(path: string): void {
-  const next = registeredWorkspaces().filter((item) => item !== path);
+  const prevWorkspaces = registeredWorkspaces();
+  const prevActive = workspace();
+  const next = prevWorkspaces.filter((item) => item !== path);
   registeredWorkspaces.set(next);
-  if (workspace() === path) {
+  if (prevActive === path) {
     workspace.set(connectInfo()?.workspace ?? next[0] ?? "");
   }
   persistFleetMeta();
+  showToast(`已移除工作区「${workspaceDisplayName(path)}」`, {
+    durationMs: 6000,
+    actionLabel: "撤销",
+    onAction: () => {
+      batch(() => {
+        if (!registeredWorkspaces().includes(path)) {
+          registeredWorkspaces.set(prevWorkspaces);
+        }
+        if (prevActive === path) workspace.set(path);
+      });
+      persistFleetMeta();
+      void fleetAllowWorkspace(path).catch(() => {});
+    },
+  });
 }
 
 export function settleSession(sessionId: string): void {
   const summary = sortedSessions().find((item) => item.id === sessionId);
+  const prevSettled = settledMap()[sessionId];
+  const prevSnoozed = snoozedMap()[sessionId];
   const nowIso = new Date().toISOString();
   const stamp = summary?.updatedAt && summary.updatedAt > nowIso
     ? summary.updatedAt
@@ -1165,6 +1249,27 @@ export function settleSession(sessionId: string): void {
   });
   persistFleetMeta();
   void fleetPatchState({ settled: { [sessionId]: stamp }, removeSnoozed: [sessionId] }).catch(() => {});
+  showToast(summary?.title ? `已标记「${summary.title}」已处理` : "已标记为已处理", {
+    durationMs: 6000,
+    actionLabel: "撤销",
+    onAction: () => {
+      batch(() => {
+        const restoredSettled = { ...settledMap() };
+        if (prevSettled !== undefined) restoredSettled[sessionId] = prevSettled;
+        else delete restoredSettled[sessionId];
+        settledMap.set(restoredSettled);
+        const restoredSnoozed = { ...snoozedMap() };
+        if (prevSnoozed !== undefined) restoredSnoozed[sessionId] = prevSnoozed;
+        else delete restoredSnoozed[sessionId];
+        snoozedMap.set(restoredSnoozed);
+      });
+      persistFleetMeta();
+      void fleetPatchState({
+        ...(prevSettled !== undefined ? { settled: { [sessionId]: prevSettled } } : { removeSettled: [sessionId] }),
+        ...(prevSnoozed !== undefined ? { snoozed: { [sessionId]: prevSnoozed } } : {}),
+      }).catch(() => {});
+    },
+  });
 }
 
 export function dismissAllBlockedNotices(): void {
@@ -1172,7 +1277,9 @@ export function dismissAllBlockedNotices(): void {
     (entry) => entry.attention.state === "blocked" && entry.attention.dismissable,
   );
   if (!blocked.length) return;
-  const nextSettled = { ...settledMap() };
+  const prevSettledSnapshot = { ...settledMap() };
+  const affectedIds = blocked.map((entry) => entry.session.id);
+  const nextSettled = { ...prevSettledSnapshot };
   const patchSettled: Record<string, string> = {};
   const nowIso = new Date().toISOString();
   batch(() => {
@@ -1187,13 +1294,35 @@ export function dismissAllBlockedNotices(): void {
   });
   persistFleetMeta();
   void fleetPatchState({ settled: patchSettled }).catch(() => {});
+  showToast(`已忽略 ${blocked.length} 项待处理通知`, {
+    durationMs: 6000,
+    actionLabel: "撤销",
+    onAction: () => {
+      const restoreSettled: Record<string, string> = {};
+      const removeSettled: string[] = [];
+      for (const id of affectedIds) {
+        const prev = prevSettledSnapshot[id];
+        if (prev !== undefined) restoreSettled[id] = prev;
+        else removeSettled.push(id);
+      }
+      settledMap.set(prevSettledSnapshot);
+      persistFleetMeta();
+      void fleetPatchState({
+        ...(Object.keys(restoreSettled).length > 0 ? { settled: restoreSettled } : {}),
+        ...(removeSettled.length > 0 ? { removeSettled } : {}),
+      }).catch(() => {});
+    },
+  });
 }
 
 export function settleAllDone(): number {
   const doneEntries = inboxEntries().filter((entry) => entry.attention.state === "done");
   if (doneEntries.length === 0) return 0;
-  const nextSettled = { ...settledMap() };
-  const nextSnoozed = { ...snoozedMap() };
+  const prevSettledSnapshot = { ...settledMap() };
+  const prevSnoozedSnapshot = { ...snoozedMap() };
+  const affectedIds = doneEntries.map((entry) => entry.session.id);
+  const nextSettled = { ...prevSettledSnapshot };
+  const nextSnoozed = { ...prevSnoozedSnapshot };
   const patchSettled: Record<string, string> = {};
   const removeSnoozed: string[] = [];
   const nowIso = new Date().toISOString();
@@ -1212,6 +1341,32 @@ export function settleAllDone(): number {
   });
   persistFleetMeta();
   void fleetPatchState({ settled: patchSettled, removeSnoozed }).catch(() => {});
+  showToast(`已标记 ${doneEntries.length} 个已完成线程为已处理`, {
+    durationMs: 6000,
+    actionLabel: "撤销",
+    onAction: () => {
+      const restoreSettled: Record<string, string> = {};
+      const removeSettled: string[] = [];
+      const restoreSnoozed: Record<string, number> = {};
+      for (const id of affectedIds) {
+        const prevS = prevSettledSnapshot[id];
+        if (prevS !== undefined) restoreSettled[id] = prevS;
+        else removeSettled.push(id);
+        const prevZ = prevSnoozedSnapshot[id];
+        if (prevZ !== undefined) restoreSnoozed[id] = prevZ;
+      }
+      batch(() => {
+        settledMap.set(prevSettledSnapshot);
+        snoozedMap.set(prevSnoozedSnapshot);
+      });
+      persistFleetMeta();
+      void fleetPatchState({
+        ...(Object.keys(restoreSettled).length > 0 ? { settled: restoreSettled } : {}),
+        ...(removeSettled.length > 0 ? { removeSettled } : {}),
+        ...(Object.keys(restoreSnoozed).length > 0 ? { snoozed: restoreSnoozed } : {}),
+      }).catch(() => {});
+    },
+  });
   return doneEntries.length;
 }
 
@@ -1314,6 +1469,7 @@ function sortSessions(list: readonly SessionSummary[]): readonly SessionSummary[
 }
 
 let sessionPageSyncState = createSessionPageSyncState();
+let staleSessions = createStaleSessionTracker();
 const loadingEarlierSessions = signal<Readonly<Record<string, boolean>>>({});
 
 export function isLoadingEarlierSession(sessionId: string | undefined): boolean {
@@ -1453,10 +1609,17 @@ export async function refreshSession(sessionId: string): Promise<void> {
     // Atomically clear optimistic/settling streaming buffers ONLY once the persisted snapshot includes them.
     if (currentRun.optimisticUserMessage) {
       const opt = currentRun.optimisticUserMessage;
-      const lastUser = [...snapshot.messages].reverse().find((m) => m.role === "user");
+      let lastUserContent: string | undefined;
+      for (let i = snapshot.messages.length - 1; i >= 0; i -= 1) {
+        const msg = snapshot.messages[i];
+        if (msg && msg.role === "user") {
+          lastUserContent = msg.content;
+          break;
+        }
+      }
       if (
         totalMessages > opt.baselineMessages ||
-        (lastUser && lastUser.role === "user" && lastUser.content.trim() === opt.text.trim()) ||
+        (lastUserContent !== undefined && lastUserContent.trim() === opt.text.trim()) ||
         !isWorkingStatus(snapshot.status)
       ) {
         runPatch.optimisticUserMessage = undefined;
@@ -1487,6 +1650,7 @@ export async function refreshSession(sessionId: string): Promise<void> {
       }
     }
 
+    staleSessions = clearSessionStale(staleSessions, sessionId);
     batch(() => {
       putSnapshot(snapshot);
       if (clearStreamBuffers) {
@@ -1503,7 +1667,14 @@ export async function refreshSession(sessionId: string): Promise<void> {
         updateRun(sessionId, runPatch);
       }
     });
-    void refreshInputQueue(sessionId);
+    const shouldRefreshQueue =
+      sessionId === activeSessionId() &&
+      (isWorkingStatus(snapshot.status) ||
+        isWorkingStatus(currentRun.status) ||
+        (inputQueues()[sessionId]?.items.length ?? 0) > 0);
+    if (shouldRefreshQueue) {
+      void refreshInputQueue(sessionId);
+    }
   } catch (error) {
     if (shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
       sessionPageSyncState = completeSessionRequest(sessionPageSyncState, sessionId, req.snapshotVersion);
@@ -1659,9 +1830,26 @@ export async function refreshSessions(): Promise<void> {
   const list = sortSessions(await client.rpc<readonly SessionSummary[]>("listSessions"));
   sessions.set(list);
   const previous = activeSessionId();
+  if (!previous && !explicitEmptyWorkbench() && persistedActiveSessionId) {
+    const candidate = persistedActiveSessionId;
+    persistedActiveSessionId = undefined;
+    if (navigableSessionIdSet().has(candidate)) {
+      await selectSession(candidate, { recordHistory: true });
+      return;
+    }
+  }
   const selected = await reconcileCurrentSelection();
   if (selected && !isPtyThread(selected) && selected === previous) {
-    await refreshSession(selected);
+    const summary = list.find((s) => s.id === selected);
+    const skip = shouldSkipSessionRefresh({
+      cachedSnapshot: snapshots()[selected],
+      summary,
+      runStatus: runFor(selected).status,
+      isStale: isSessionStale(staleSessions, selected),
+    });
+    if (!skip) {
+      await refreshSession(selected);
+    }
   }
 }
 
@@ -2076,7 +2264,96 @@ export async function manualRefresh(): Promise<void> {
 }
 
 let sessionDrafts: SessionDraftStore<ImageAttachment> = createSessionDraftStore();
+const draftStoreVersion = signal(0);
+let persistedActiveSessionId: string | undefined;
+let draftPersistTimer: ReturnType<typeof setTimeout> | undefined;
+let composerPersistenceBound = false;
 let selectionGuardState: SelectionGuardState = createSelectionGuardState();
+
+function syncSessionDrafts(next: SessionDraftStore<ImageAttachment>, persistNow = false): void {
+  sessionDrafts = next;
+  draftStoreVersion.update((v) => v + 1);
+  if (persistNow) persistComposerDraftsNow();
+  else schedulePersistComposerDrafts();
+}
+
+export const draftSessionIds = computed<ReadonlySet<string>>(() => {
+  draftStoreVersion();
+  return getDraftSessionIds(
+    sessionDrafts,
+    activeSessionId(),
+    composerText(),
+    composerImages().length,
+  );
+});
+
+function persistActiveSessionId(sessionId: string | undefined): void {
+  void Storage.setItem(STORAGE_ACTIVE_SESSION_KEY, sessionId ?? "").catch(() => {
+    // Ignore storage quota/private mode errors.
+  });
+}
+
+function persistComposerDraftsNow(): void {
+  if (draftPersistTimer !== undefined) {
+    clearTimeout(draftPersistTimer);
+    draftPersistTimer = undefined;
+  }
+  const payload = serializeDraftStore(sessionDrafts, {
+    activeSessionId: activeSessionId(),
+    activeText: composerText(),
+    recentPrompts: recentPrompts(),
+  });
+  void Storage.setItem(STORAGE_COMPOSER_KEY, JSON.stringify(payload)).catch(() => {
+    // Ignore storage quota/private mode errors.
+  });
+}
+
+function schedulePersistComposerDrafts(): void {
+  if (draftPersistTimer !== undefined) clearTimeout(draftPersistTimer);
+  draftPersistTimer = setTimeout(() => {
+    draftPersistTimer = undefined;
+    persistComposerDraftsNow();
+  }, 300);
+}
+
+function bindComposerPersistence(): void {
+  if (composerPersistenceBound) return;
+  composerPersistenceBound = true;
+  effect(() => {
+    composerText();
+    recentPrompts();
+    if (!bootStarted) return;
+    schedulePersistComposerDrafts();
+  });
+}
+
+async function hydrateComposerState(): Promise<void> {
+  try {
+    const [rawDrafts, rawActiveId] = await Promise.all([
+      Storage.getItem(STORAGE_COMPOSER_KEY).catch(() => null),
+      Storage.getItem(STORAGE_ACTIVE_SESSION_KEY).catch(() => null),
+    ]);
+    if (rawActiveId && rawActiveId.trim().length > 0) {
+      persistedActiveSessionId = rawActiveId.trim();
+    }
+    if (!rawDrafts) return;
+    const parsed = deserializeDraftStore<ImageAttachment>(JSON.parse(rawDrafts));
+    sessionDrafts = parsed.drafts;
+    batch(() => {
+      draftStoreVersion.update((v) => v + 1);
+      if (parsed.recentPrompts.length > 0) {
+        recentPrompts.set(parsed.recentPrompts);
+      }
+      const curId = activeSessionId();
+      if (curId && composerText().trim().length === 0) {
+        const restored = parsed.drafts.textBySession.get(curId);
+        if (restored) composerText.set(restored);
+      }
+    });
+  } catch {
+    // Ignore malformed persisted drafts.
+  }
+}
 
 function advanceSelectionSeq(): number {
   selectionGuardState = bumpSelectionSeq(selectionGuardState);
@@ -2084,14 +2361,16 @@ function advanceSelectionSeq(): number {
 }
 
 function saveSessionDraft(sessionId: string | undefined): void {
-  sessionDrafts = saveSessionDraftToStore(sessionDrafts, sessionId, {
-    text: composerText(),
-    images: composerImages(),
-  });
+  syncSessionDrafts(
+    saveSessionDraftToStore(sessionDrafts, sessionId, {
+      text: composerText(),
+      images: composerImages(),
+    }),
+  );
 }
 
 function clearSessionDraft(sessionId: string | undefined): void {
-  sessionDrafts = clearSessionDraftInStore(sessionDrafts, sessionId);
+  syncSessionDrafts(clearSessionDraftInStore(sessionDrafts, sessionId), true);
 }
 
 export function setExplicitEmptyWorkbench(value: boolean): void {
@@ -2106,7 +2385,8 @@ export function clearActiveSessionToEmptyWorkbench(): void {
     composer: { text: composerText(), images: composerImages() },
     drafts: sessionDrafts,
   });
-  sessionDrafts = next.drafts;
+  syncSessionDrafts(next.drafts, true);
+  persistActiveSessionId(undefined);
   advanceSelectionSeq();
   batch(() => {
     explicitEmptyWorkbench.set(next.explicitEmptyWorkbench);
@@ -2171,7 +2451,7 @@ export async function navigateForward(): Promise<boolean> {
 
 export async function selectSession(
   sessionId: string,
-  options?: { recordHistory?: boolean },
+  options?: { recordHistory?: boolean; skipRefresh?: boolean },
 ): Promise<void> {
   const prevId = activeSessionId();
   const ptyOnly = isPtyThread(sessionId);
@@ -2186,7 +2466,8 @@ export async function selectSession(
     sessionId,
     ptyOnly,
   );
-  sessionDrafts = nextDraftState.drafts;
+  syncSessionDrafts(nextDraftState.drafts);
+  persistActiveSessionId(sessionId);
   advanceSelectionSeq();
   if (options?.recordHistory !== false) {
     if (prevId && prevId !== sessionId && navHistory().entries.length === 0) {
@@ -2219,9 +2500,21 @@ export async function selectSession(
     }
     scrollToBottomTick.update((n) => n + 1);
   });
-  if (ptyOnly) return;
-  if (!snapshots()[sessionId]) await refreshSession(sessionId);
-  else void refreshSession(sessionId);
+  if (ptyOnly || options?.skipRefresh) return;
+  const cached = snapshots()[sessionId];
+  if (!cached) {
+    await refreshSession(sessionId);
+    return;
+  }
+  const skip = shouldSkipSessionRefresh({
+    cachedSnapshot: cached,
+    summary: targetSummary,
+    runStatus: runFor(sessionId).status,
+    isStale: isSessionStale(staleSessions, sessionId),
+  });
+  if (!skip) {
+    void refreshSession(sessionId);
+  }
 }
 
 function adoptCoreSettings(settings: PublicSettings): void {
@@ -2377,13 +2670,20 @@ export async function createSession(
   lastError.set(undefined);
   try {
     const configuredModel = coreSettings()?.model?.trim() || availableModels()[0];
-    const snapshot = await client.rpc<SessionSnapshot>("createSession", {
+    const rawSnapshot = await client.rpc<SessionSnapshot>("createSession", {
       input: {
         ...(project ? { projectId: project.id } : { workspace: root }),
         ...(configuredModel ? { model: configuredModel } : {}),
       },
     });
+    const snapshot: SessionSnapshot = rawSnapshot.transcript
+      ? rawSnapshot
+      : {
+          ...rawSnapshot,
+          transcript: createEmptySessionPageInfo(rawSnapshot.messages.length, rawSnapshot.events.length),
+        };
     const resolvedRoot = snapshot.workspace || root || "";
+    staleSessions = clearSessionStale(staleSessions, snapshot.id);
     batch(() => {
       sidebarOpen.set(false);
       if (resolvedRoot) {
@@ -2401,20 +2701,13 @@ export async function createSession(
       }
     });
     if (!canApplyAsyncSelection(startSeq, selectionGuardState)) {
-      await refreshSessions();
-      if (!snapshots()[snapshot.id]) putSnapshot(snapshot);
+      scheduleCoalescedSessionsRefresh();
       return snapshot;
     }
-    await selectSession(snapshot.id);
-    const postSelectSeq = selectionGuardState.seq;
-    await refreshSessions();
-    if (shouldReselectAfterRefresh(postSelectSeq, selectionGuardState, activeSessionId(), snapshot.id)) {
-      await selectSession(snapshot.id, { recordHistory: false });
-    }
-    if (canApplyAsyncSelection(postSelectSeq, selectionGuardState)) {
+    await selectSession(snapshot.id, { skipRefresh: true });
+    if (canApplyAsyncSelection(selectionGuardState.seq, selectionGuardState)) {
       syncCarouselCardForSession(snapshot.id);
     }
-    if (!snapshots()[snapshot.id]) putSnapshot(snapshot);
     return snapshot;
   } catch (error) {
     lastError.set(errorText(error));
@@ -2487,8 +2780,18 @@ async function archiveSessionCore(sessionId: string, archived: boolean): Promise
 
 export async function archiveSession(sessionId: string, archived: boolean): Promise<void> {
   if (isBusy("sessionOp")) return;
+  const targetTitle = sortedSessions().find((s) => s.id === sessionId)?.title || "线程";
   if (isPtyThread(sessionId)) {
     await archiveSessionCore(sessionId, archived);
+    if (archived) {
+      showToast(`已归档「${targetTitle}」`, {
+        durationMs: 6000,
+        actionLabel: "撤销",
+        onAction: () => {
+          void archiveSession(sessionId, false).then(() => selectSession(sessionId));
+        },
+      });
+    }
     return;
   }
   if (connectionState() !== "online") return;
@@ -2496,6 +2799,15 @@ export async function archiveSession(sessionId: string, archived: boolean): Prom
   lastError.set(undefined);
   try {
     await archiveSessionCore(sessionId, archived);
+    if (archived) {
+      showToast(`已归档「${targetTitle}」`, {
+        durationMs: 6000,
+        actionLabel: "撤销",
+        onAction: () => {
+          void archiveSession(sessionId, false).then(() => selectSession(sessionId));
+        },
+      });
+    }
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
@@ -2512,22 +2824,25 @@ export async function forkSession(sessionId: string): Promise<void> {
     const snapshot = await client.rpc<SessionSnapshot>("forkSession", { sessionId });
     const req = beginSessionRequest(sessionPageSyncState, snapshot.id);
     sessionPageSyncState = req.state;
-    const paged = await fetchSessionPage(snapshot.id).catch(() => snapshot);
+    const paged = await fetchSessionPage(snapshot.id).catch(() => ({
+      ...snapshot,
+      transcript: snapshot.transcript ?? createEmptySessionPageInfo(snapshot.messages.length, snapshot.events.length),
+    }));
     if (shouldCommitSessionResponse(sessionPageSyncState, snapshot.id, req.snapshotVersion)) {
+      sessionPageSyncState = completeSessionRequest(sessionPageSyncState, snapshot.id, req.snapshotVersion);
+      staleSessions = clearSessionStale(staleSessions, snapshot.id);
       putSnapshot(paged);
     }
     if (!sessions().some((s) => s.id === snapshot.id)) {
       sessions.set(sortSessions([paged, ...sessions()]));
     }
     if (!canApplyAsyncSelection(startSeq, selectionGuardState)) {
-      await refreshSessions();
+      scheduleCoalescedSessionsRefresh();
       return;
     }
-    await selectSession(snapshot.id);
-    const postSelectSeq = selectionGuardState.seq;
-    await refreshSessions();
-    if (shouldReselectAfterRefresh(postSelectSeq, selectionGuardState, activeSessionId(), snapshot.id)) {
-      await selectSession(snapshot.id, { recordHistory: false });
+    await selectSession(snapshot.id, { skipRefresh: true });
+    if (canApplyAsyncSelection(selectionGuardState.seq, selectionGuardState)) {
+      syncCarouselCardForSession(snapshot.id);
     }
   } catch (error) {
     lastError.set(errorText(error));
@@ -2674,6 +2989,58 @@ export async function sendPrompt(): Promise<void> {
   } finally {
     setBusy("send", false);
   }
+}
+
+/**
+ * Sends the current (or provided) prompt; when invoked from an empty workbench with no
+ * active session, transparently creates a new thread in the active workspace if a model
+ * is configured, or prompts the user to open provider settings.
+ */
+export async function sendOrCreateThread(options?: {
+  readonly prompt?: string;
+  readonly images?: readonly ImageAttachment[];
+  readonly workspace?: string;
+  readonly projectId?: string;
+}): Promise<boolean> {
+  if (connectionState() !== "online") return false;
+  const prompt = (options?.prompt ?? composerText()).trim();
+  const images = options?.images ?? composerImages();
+  if (!prompt && images.length === 0) return false;
+
+  const existingId = activeSessionId();
+  if (existingId && !isPtyThread(existingId)) {
+    if (options?.prompt !== undefined) composerText.set(options.prompt);
+    if (options?.images !== undefined) composerImages.set([...options.images]);
+    await sendPrompt();
+    return !lastError();
+  }
+
+  const hasConfiguredModel = Boolean(
+    coreSettings()?.isConfigured ||
+    coreSettings()?.model?.trim() ||
+    availableModels().length > 0,
+  );
+  if (!hasConfiguredModel) {
+    showToast("请先配置模型来源后再发送消息", {
+      tone: "danger",
+      durationMs: 6000,
+      actionLabel: "去设置",
+      onAction: () => openSettings("provider"),
+    });
+    return false;
+  }
+
+  const card = activeCarouselCard();
+  const targetWorkspace = options?.workspace || card?.workspacePath || workspace() || connectInfo()?.workspace;
+  const targetProjectId = options?.projectId ?? card?.projectId;
+  const created = await createSession(targetWorkspace, targetProjectId);
+  if (!created) return false;
+  batch(() => {
+    composerText.set(prompt);
+    if (images.length > 0) composerImages.set([...images]);
+  });
+  await sendPrompt();
+  return !lastError();
 }
 
 /** T3 Code background submit: send current prompt and immediately spawn a fresh draft thread in the same workspace. */
@@ -2916,9 +3283,26 @@ export async function enqueueActive(): Promise<void> {
 
 export async function cancelQueuedInput(sessionId: string, inputId: string): Promise<void> {
   if (connectionState() !== "online") return;
+  const existingItem = (inputQueues()[sessionId]?.items ?? []).find((item) => item.inputId === inputId);
+  const removedPrompt = existingItem?.input?.prompt?.trim() ?? "";
   try {
     await client.rpc<boolean>("cancelInput", { sessionId, inputId });
     await refreshInputQueue(sessionId);
+    showToast("已移除排队消息", {
+      durationMs: 6000,
+      ...(removedPrompt
+        ? {
+            actionLabel: "撤销",
+            onAction: () => {
+              if (activeSessionId() !== sessionId) {
+                void selectSession(sessionId).then(() => insertTextIntoComposer(removedPrompt, { focus: true }));
+              } else {
+                insertTextIntoComposer(removedPrompt, { focus: true });
+              }
+            },
+          }
+        : {}),
+    });
   } catch (error) {
     lastError.set(errorText(error));
   }
@@ -3117,22 +3501,50 @@ interface PendingRefresh {
   includeList: boolean;
 }
 
+const SESSION_REFRESH_COALESCE_MS = 200;
+const SESSIONS_LIST_COALESCE_MS = 400;
+const sessionRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let sessionsListRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+
+function scheduleCoalescedSessionRefresh(sessionId: string): void {
+  if (sessionRefreshTimers.has(sessionId)) return;
+  const timer = setTimeout(() => {
+    sessionRefreshTimers.delete(sessionId);
+    if (connectionState() !== "online") return;
+    if (sessionId !== activeSessionId()) {
+      staleSessions = markSessionStale(staleSessions, sessionId);
+      return;
+    }
+    void refreshSession(sessionId);
+  }, SESSION_REFRESH_COALESCE_MS);
+  sessionRefreshTimers.set(sessionId, timer);
+}
+
+function scheduleCoalescedSessionsRefresh(): void {
+  if (sessionsListRefreshTimer !== undefined) return;
+  sessionsListRefreshTimer = setTimeout(() => {
+    sessionsListRefreshTimer = undefined;
+    if (connectionState() !== "online") return;
+    void refreshSessions().catch((error) => lastError.set(errorText(error)));
+  }, SESSIONS_LIST_COALESCE_MS);
+}
+
 function queueRefresh(pending: PendingRefresh, sessionId: string, includeList = false): void {
   pending.sessionIds.add(sessionId);
   if (includeList) pending.includeList = true;
 }
 
 function flushPendingRefresh(pending: PendingRefresh): void {
+  const active = activeSessionId();
   if (pending.includeList) {
-    const active = activeSessionId();
-    void refreshSessions().catch((error) => lastError.set(errorText(error)));
-    for (const id of pending.sessionIds) {
-      if (id !== active) void refreshSession(id);
-    }
-    return;
+    scheduleCoalescedSessionsRefresh();
   }
   for (const id of pending.sessionIds) {
-    void refreshSession(id);
+    if (id === active) {
+      scheduleCoalescedSessionRefresh(id);
+    } else {
+      staleSessions = markSessionStale(staleSessions, id);
+    }
   }
 }
 
@@ -3557,7 +3969,9 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
 
 let reconnectTimer: number | undefined;
 let reconnectAttempt = 0;
+let reconnectInFlight: Promise<boolean> | undefined;
 let bootStarted = false;
+let networkLifecycleBound = false;
 
 function nextReconnectDelayMs(): number {
   const base = Math.min(15000, 1000 * Math.pow(2, Math.min(reconnectAttempt, 4)));
@@ -3595,45 +4009,71 @@ function openEventStream(cursor: number): void {
   });
 }
 
-async function reconnect(): Promise<void> {
-  connectionState.set("connecting");
-  try {
-    // Prefer cursor-based event resume before falling back to a full reconnect + snapshot reload.
-    const currentCursor = lastCursor();
-    if (client.connectedClientId) {
-      const resumable = await client.connectionResumable(currentCursor).catch(() => false);
-      if (resumable) {
-        reconnectAttempt = 0;
-        connectionState.set("online");
-        openEventStream(currentCursor);
-        void syncHostState();
-        return;
+async function reconnect(options?: { readonly forceFull?: boolean }): Promise<boolean> {
+  if (reconnectInFlight) return reconnectInFlight;
+  const run = (async (): Promise<boolean> => {
+    connectionState.set("connecting");
+    try {
+      // Prefer cursor-based event resume before falling back to a full reconnect + snapshot reload.
+      const currentCursor = lastCursor();
+      if (!options?.forceFull && client.connectedClientId) {
+        const resumable = await client.connectionResumable(currentCursor).catch(() => false);
+        if (resumable) {
+          reconnectAttempt = 0;
+          connectionState.set("online");
+          openEventStream(currentCursor);
+          connectFleetEvents();
+          void syncHostState();
+          return true;
+        }
       }
-    }
 
-    const info = await client.connect();
-    reconnectAttempt = 0;
-    batch(() => {
-      connectInfo.set(info);
-      if (!workspace()) workspace.set(info.workspace);
-      connectionState.set("online");
-      lastCursor.set(info.cursor);
-    });
-    openEventStream(info.cursor);
-    await Promise.all([refreshThreadMeta(), refreshProjects(), refreshSessions()]);
-    await syncHostState();
-    await refreshCoreConfig();
-    void refreshSuperAgent();
-  } catch (error) {
-    connectionState.set("offline");
-    if (isAuthFailureError(error)) {
+      const info = await client.connect();
       reconnectAttempt = 0;
-      void checkAuthAndAutoPair();
-      return;
+      batch(() => {
+        connectInfo.set(info);
+        if (!workspace()) workspace.set(info.workspace);
+        connectionState.set("online");
+        lastCursor.set(info.cursor);
+      });
+      openEventStream(info.cursor);
+      connectFleetEvents();
+      await Promise.all([
+        refreshThreadMeta(),
+        refreshPtyState(),
+        refreshProjects(),
+        refreshSessions(),
+        syncHostState(),
+        refreshCoreConfig(),
+      ]);
+      void refreshSuperAgent();
+      return true;
+    } catch (error) {
+      connectionState.set("offline");
+      if (isAuthFailureError(error)) {
+        reconnectAttempt = 0;
+        void checkAuthAndAutoPair();
+        return false;
+      }
+      lastError.set(errorText(error));
+      scheduleReconnect();
+      return false;
+    } finally {
+      reconnectInFlight = undefined;
     }
-    lastError.set(errorText(error));
-    scheduleReconnect();
+  })();
+  reconnectInFlight = run;
+  return run;
+}
+
+export async function reconnectNow(): Promise<boolean> {
+  reconnectAttempt = 0;
+  if (reconnectTimer !== undefined) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
   }
+  reconnectFleetEventsNow(true);
+  return reconnect();
 }
 
 function scheduleReconnect(): void {
@@ -3643,6 +4083,36 @@ function scheduleReconnect(): void {
     reconnectTimer = undefined;
     void reconnect();
   }, delay);
+}
+
+function bindNetworkLifecycle(): void {
+  if (networkLifecycleBound) return;
+  networkLifecycleBound = true;
+  client.onLeaseExpired = () => reconnect({ forceFull: true });
+  const win = typeof globalThis !== "undefined"
+    ? (globalThis as unknown as {
+        window?: { addEventListener?: (type: string, listener: () => void) => void };
+        document?: {
+          visibilityState?: string;
+          addEventListener?: (type: string, listener: () => void) => void;
+        };
+      })
+    : undefined;
+  win?.window?.addEventListener?.("offline", () => {
+    socketState.set("offline");
+  });
+  win?.window?.addEventListener?.("online", () => {
+    void reconnectNow();
+  });
+  win?.document?.addEventListener?.("visibilitychange", () => {
+    if (win.document?.visibilityState !== "visible") return;
+    if (connectionState() !== "online" || socketState() !== "live") {
+      void reconnectNow();
+    } else {
+      reconnectFleetEventsNow(false);
+      void syncHostState();
+    }
+  });
 }
 
 let fleetSyncBound = false;
@@ -3681,6 +4151,8 @@ function bindFleetSync(): void {
 
 export async function boot(): Promise<void> {
   bindFleetSync();
+  bindNetworkLifecycle();
+  bindComposerPersistence();
   if (bootStarted && connectionState() === "online") return;
   const authed = await checkAuthAndAutoPair();
   if (!authed) {
@@ -3693,7 +4165,7 @@ export async function boot(): Promise<void> {
   }
   if (bootStarted) return;
   bootStarted = true;
-  await hydrateFleetMeta();
+  await Promise.all([hydrateFleetMeta(), hydrateComposerState()]);
   for (const dir of registeredWorkspaces()) {
     if (dir) void fleetAllowWorkspace(dir).catch(() => {});
   }
@@ -3708,10 +4180,14 @@ export async function boot(): Promise<void> {
     });
     openEventStream(info.cursor);
     connectFleetEvents();
-    await Promise.all([refreshThreadMeta(), refreshPtyState(), refreshProjects()]);
-    await refreshSessions();
-    await syncHostState();
-    await refreshCoreConfig();
+    await Promise.all([
+      refreshThreadMeta(),
+      refreshPtyState(),
+      refreshProjects(),
+      refreshSessions(),
+      syncHostState(),
+      refreshCoreConfig(),
+    ]);
     void refreshSuperAgent();
   } catch (error) {
     bootStarted = false;
@@ -3759,10 +4235,17 @@ export const liveReasoningItem = computed<ReasoningTranscriptItem | undefined>((
       ? `${sessionId}:reasoning-${run.streamingMessageIndex}`
       : `${sessionId}:live-reasoning`;
   const history = historyItems();
-  // Suppress if already committed into historyItems with matching id or identical trailing reasoning.
-  if (history.some((item) => item.id === id)) return undefined;
-  const lastReasoning = [...history].reverse().find((item) => item.kind === "reasoning");
-  if (run.streamingSettling && lastReasoning?.kind === "reasoning" && lastReasoning.text.trim() === trimmed) {
+  // O(1)-alloc reverse scan: suppress if already committed into historyItems with matching id or trailing reasoning.
+  let lastReasoning: ReasoningTranscriptItem | undefined;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const item = history[i];
+    if (!item) continue;
+    if (item.id === id) return undefined;
+    if (lastReasoning === undefined && item.kind === "reasoning") {
+      lastReasoning = item;
+    }
+  }
+  if (run.streamingSettling && lastReasoning && lastReasoning.text.trim() === trimmed) {
     return undefined;
   }
   return {
@@ -3791,10 +4274,17 @@ export const liveAssistantItem = computed<AssistantTranscriptItem | undefined>((
       ? `${sessionId}:assistant-${run.streamingMessageIndex}`
       : `${sessionId}:live-assistant`;
   const history = historyItems();
-  // Suppress if already committed into historyItems with matching id or identical trailing assistant message.
-  if (history.some((item) => item.id === id)) return undefined;
-  const lastAssistant = [...history].reverse().find((item) => item.kind === "assistant");
-  if (run.streamingSettling && lastAssistant?.kind === "assistant" && lastAssistant.text.trim() === trimmed) {
+  // O(1)-alloc reverse scan: suppress if already committed into historyItems with matching id or trailing assistant message.
+  let lastAssistant: AssistantTranscriptItem | undefined;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const item = history[i];
+    if (!item) continue;
+    if (item.id === id) return undefined;
+    if (lastAssistant === undefined && item.kind === "assistant") {
+      lastAssistant = item;
+    }
+  }
+  if (run.streamingSettling && lastAssistant && lastAssistant.text.trim() === trimmed) {
     return undefined;
   }
   return {
@@ -3812,15 +4302,26 @@ export const liveAssistantItem = computed<AssistantTranscriptItem | undefined>((
 
 /** Unified transcript list keeping stable keys across optimistic -> live -> persisted handoffs. */
 export const transcriptItems = computed<readonly TranscriptItem[]>(() => {
-  const items = [...historyItems()];
+  const base = historyItems();
   const run = activeRun();
-  const sessionId = activeSessionId() ?? "live";
   const opt = run.optimisticUserMessage;
+  const reasoning = liveReasoningItem();
+  const assistant = liveAssistantItem();
+  if (!opt && !reasoning && !assistant) return base;
+  const items = [...base];
+  const sessionId = activeSessionId() ?? "live";
   if (opt) {
-    const lastUser = [...items].reverse().find((item) => item.kind === "user");
+    let lastUserText: string | undefined;
+    for (let i = base.length - 1; i >= 0; i -= 1) {
+      const item = base[i];
+      if (item && item.kind === "user") {
+        lastUserText = item.text;
+        break;
+      }
+    }
     const alreadyInHistory = Boolean(
-      lastUser?.kind === "user" &&
-      lastUser.text.trim() === opt.text.trim() &&
+      lastUserText !== undefined &&
+      lastUserText.trim() === opt.text.trim() &&
       snapshotTotalMessages(activeSnapshot()) > opt.baselineMessages,
     );
     if (!alreadyInHistory) {
@@ -3835,9 +4336,7 @@ export const transcriptItems = computed<readonly TranscriptItem[]>(() => {
       });
     }
   }
-  const reasoning = liveReasoningItem();
   if (reasoning) items.push(reasoning);
-  const assistant = liveAssistantItem();
   if (assistant) items.push(assistant);
   return items;
 });

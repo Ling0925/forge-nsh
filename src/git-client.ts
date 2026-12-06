@@ -1,4 +1,4 @@
-import { getJson, postJson } from "./http-client";
+import { DEFAULT_LONG_TIMEOUT_MS, getJson, type HttpRequestOptions, postJson } from "./http-client";
 
 export type ThreadIsolation = "shared" | "worktree" | "scratch";
 export type ThreadKind = "forge" | "pty";
@@ -61,6 +61,9 @@ export interface GitDiffFile {
   added: number;
   removed: number;
   patch: string;
+  staged?: boolean;
+  unstaged?: boolean;
+  untracked?: boolean;
 }
 
 export interface GitDiffResult {
@@ -119,49 +122,67 @@ export async function fleetDeleteThreadMeta(sessionId: string): Promise<void> {
   await postJson("/api/fleet/threads/delete", { sessionId });
 }
 
-export async function gitRepoInfo(path?: string): Promise<GitRepoInfo> {
-  return postJson<GitRepoInfo>("/api/git/repo-info", path ? { path } : {});
+export async function gitRepoInfo(path?: string, options?: HttpRequestOptions): Promise<GitRepoInfo> {
+  return postJson<GitRepoInfo>("/api/git/repo-info", path ? { path } : {}, options);
 }
 
-export async function gitCreateWorktree(input: {
-  repoPath: string;
-  branchName?: string;
-  baseRef?: string;
-  slug?: string;
-}): Promise<GitWorktreeCreated> {
-  return postJson<GitWorktreeCreated>("/api/git/worktrees/create", input);
+export async function gitCreateWorktree(
+  input: {
+    repoPath: string;
+    branchName?: string;
+    baseRef?: string;
+    slug?: string;
+  },
+  options?: HttpRequestOptions,
+): Promise<GitWorktreeCreated> {
+  return postJson<GitWorktreeCreated>("/api/git/worktrees/create", input, {
+    timeoutMs: DEFAULT_LONG_TIMEOUT_MS,
+    ...options,
+  });
 }
 
-export async function gitRemoveWorktree(input: {
-  worktreePath: string;
-  repoRoot?: string;
-}): Promise<{ removed: boolean; path: string }> {
-  return postJson("/api/git/worktrees/remove", input);
+export async function gitRemoveWorktree(
+  input: {
+    worktreePath: string;
+    repoRoot?: string;
+  },
+  options?: HttpRequestOptions,
+): Promise<{ removed: boolean; path: string }> {
+  return postJson("/api/git/worktrees/remove", input, {
+    timeoutMs: DEFAULT_LONG_TIMEOUT_MS,
+    ...options,
+  });
 }
 
 export async function gitCreateScratch(slug?: string): Promise<{ path: string }> {
   return postJson("/api/git/scratch/create", slug ? { slug } : {});
 }
 
-export async function gitStatus(path: string): Promise<GitStatusInfo> {
-  return postJson<GitStatusInfo>("/api/git/status", { path });
+export async function gitStatus(path: string, options?: HttpRequestOptions): Promise<GitStatusInfo> {
+  return postJson<GitStatusInfo>("/api/git/status", { path }, options);
 }
 
-export async function gitDiff(input: {
-  path: string;
-  mode?: "working" | "staged" | "branch";
-  baseRef?: string;
-}): Promise<GitDiffResult> {
-  return postJson<GitDiffResult>("/api/git/diff", input);
+export async function gitDiff(
+  input: {
+    path: string;
+    mode?: "working" | "staged" | "branch";
+    baseRef?: string;
+  },
+  options?: HttpRequestOptions,
+): Promise<GitDiffResult> {
+  return postJson<GitDiffResult>("/api/git/diff", input, options);
 }
 
-export async function gitCheckout(input: {
-  path: string;
-  branch: string;
-  activeSessionIds?: readonly string[];
-  force?: boolean;
-}): Promise<GitStatusInfo> {
-  return postJson<GitStatusInfo>("/api/git/checkout", input);
+export async function gitCheckout(
+  input: {
+    path: string;
+    branch: string;
+    activeSessionIds?: readonly string[];
+    force?: boolean;
+  },
+  options?: HttpRequestOptions,
+): Promise<GitStatusInfo> {
+  return postJson<GitStatusInfo>("/api/git/checkout", input, options);
 }
 
 export interface GitCommitEntry {
@@ -172,46 +193,75 @@ export interface GitCommitEntry {
   relativeDate: string;
 }
 
-export async function gitLog(path: string, limit = 15): Promise<{ isGitRepo: boolean; commits: readonly GitCommitEntry[] }> {
-  return postJson("/api/git/log", { path, limit });
+export async function gitLog(
+  path: string,
+  limit = 15,
+  options?: HttpRequestOptions,
+): Promise<{ isGitRepo: boolean; commits: readonly GitCommitEntry[] }> {
+  return postJson("/api/git/log", { path, limit }, options);
 }
 
-export async function gitCommitDiff(path: string, hash: string): Promise<{ hash: string; patch: string }> {
-  return postJson("/api/git/commit-diff", { path, hash });
+export async function gitCommitDiff(
+  path: string,
+  hash: string,
+  options?: HttpRequestOptions,
+): Promise<{ hash: string; patch: string }> {
+  return postJson("/api/git/commit-diff", { path, hash }, options);
 }
 
-export async function gitCommit(input: {
-  path: string;
-  message: string;
-  stageAll?: boolean;
-  paths?: readonly string[];
-}): Promise<{ commitHash: string; summary: string }> {
-  return postJson("/api/git/commit", input);
+export async function gitCommit(
+  input: {
+    path: string;
+    message: string;
+    stageAll?: boolean;
+    paths?: readonly string[];
+  },
+  options?: HttpRequestOptions,
+): Promise<{ commitHash: string; summary: string }> {
+  return postJson("/api/git/commit", input, {
+    timeoutMs: DEFAULT_LONG_TIMEOUT_MS,
+    ...options,
+  });
 }
 
-export async function gitPush(input: {
-  path: string;
-  remote?: string;
-}): Promise<{ branch: string; remote: string; output: string }> {
-  return postJson("/api/git/push", input);
+export async function gitPush(
+  input: {
+    path: string;
+    remote?: string;
+  },
+  options?: HttpRequestOptions,
+): Promise<{ branch: string; remote: string; output: string }> {
+  return postJson("/api/git/push", input, {
+    timeoutMs: DEFAULT_LONG_TIMEOUT_MS,
+    ...options,
+  });
 }
 
-export async function gitCreatePr(input: {
-  path: string;
-  title: string;
-  body?: string;
-  base?: string;
-  draft?: boolean;
-}): Promise<{ url: string; output: string }> {
-  return postJson("/api/git/pr", input);
+export async function gitCreatePr(
+  input: {
+    path: string;
+    title: string;
+    body?: string;
+    base?: string;
+    draft?: boolean;
+  },
+  options?: HttpRequestOptions,
+): Promise<{ url: string; output: string }> {
+  return postJson("/api/git/pr", input, {
+    timeoutMs: DEFAULT_LONG_TIMEOUT_MS,
+    ...options,
+  });
 }
 
-export async function gitDiscardFile(input: {
-  path: string;
-  filePath: string;
-  force?: boolean;
-}): Promise<GitStatusInfo> {
-  return postJson<GitStatusInfo>("/api/git/discard", input);
+export async function gitDiscardFile(
+  input: {
+    path: string;
+    filePath: string;
+    force?: boolean;
+  },
+  options?: HttpRequestOptions,
+): Promise<GitStatusInfo> {
+  return postJson<GitStatusInfo>("/api/git/discard", input, options);
 }
 
 export async function gatewayListFiles(input: {
@@ -256,66 +306,107 @@ export interface GitThreadSummary {
   removed: number;
 }
 
-export async function gitCreateBranch(input: {
-  path: string;
-  branch: string;
-  activeSessionIds?: readonly string[];
-  force?: boolean;
-}): Promise<GitStatusInfo> {
-  return postJson<GitStatusInfo>("/api/git/branch/create", input);
+export async function gitCreateBranch(
+  input: {
+    path: string;
+    branch: string;
+    activeSessionIds?: readonly string[];
+    force?: boolean;
+  },
+  options?: HttpRequestOptions,
+): Promise<GitStatusInfo> {
+  return postJson<GitStatusInfo>("/api/git/branch/create", input, options);
 }
 
-export async function gitPull(path: string, force?: boolean): Promise<{ output: string; status: GitStatusInfo }> {
-  return postJson("/api/git/pull", force ? { path, force: true } : { path });
+export async function gitPull(
+  path: string,
+  force?: boolean,
+  options?: HttpRequestOptions,
+): Promise<{ output: string; status: GitStatusInfo }> {
+  return postJson("/api/git/pull", force ? { path, force: true } : { path }, {
+    timeoutMs: DEFAULT_LONG_TIMEOUT_MS,
+    ...options,
+  });
 }
 
-export async function gitStash(input: {
-  path: string;
-  action: "push" | "pop" | "list";
-  message?: string;
-  force?: boolean;
-}): Promise<{ ok: boolean; output?: string; entries?: readonly string[]; status?: GitStatusInfo }> {
-  return postJson("/api/git/stash", input);
+export async function gitStash(
+  input: {
+    path: string;
+    action: "push" | "pop" | "list";
+    message?: string;
+    force?: boolean;
+  },
+  options?: HttpRequestOptions,
+): Promise<{ ok: boolean; output?: string; entries?: readonly string[]; status?: GitStatusInfo }> {
+  return postJson("/api/git/stash", input, options);
 }
 
-export async function gitPrStatus(path: string): Promise<PullRequestStatus> {
-  return postJson<PullRequestStatus>("/api/git/pr/status", { path });
+export async function gitPrStatus(path: string, options?: HttpRequestOptions): Promise<PullRequestStatus> {
+  return postJson<PullRequestStatus>("/api/git/pr/status", { path }, {
+    timeoutMs: DEFAULT_LONG_TIMEOUT_MS,
+    ...options,
+  });
 }
 
-export async function gatewaySearchFiles(input: {
+export async function gatewaySearchFiles(
+  input: {
+    rootPath: string;
+    query?: string;
+    limit?: number;
+  },
+  options?: HttpRequestOptions,
+): Promise<{
   rootPath: string;
-  query?: string;
-  limit?: number;
-}): Promise<{ rootPath: string; files: readonly string[]; total: number }> {
-  return postJson("/api/git/files/search", input);
+  files: readonly string[];
+  total: number;
+  indexVersion?: string | number;
+  truncated?: boolean;
+}> {
+  return postJson("/api/git/files/search", input, options);
 }
 
-export async function gatewayWriteFile(input: {
-  rootPath: string;
-  filePath: string;
-  content: string;
-}): Promise<{ path: string; sizeBytes: number }> {
-  return postJson("/api/git/files/write", input);
+export async function gatewayWriteFile(
+  input: {
+    rootPath: string;
+    filePath: string;
+    content: string;
+  },
+  options?: HttpRequestOptions,
+): Promise<{ path: string; sizeBytes: number }> {
+  return postJson("/api/git/files/write", input, options);
 }
 
-export async function gitDiscoverScripts(path: string): Promise<{
+export async function gitDiscoverScripts(
+  path: string,
+  options?: HttpRequestOptions,
+): Promise<{
   path: string;
   runner: string;
   scripts: readonly ProjectScript[];
 }> {
-  return postJson("/api/git/scripts", { path });
+  return postJson("/api/git/scripts", { path }, options);
 }
 
-export async function gitSummaryBatch(paths: readonly string[]): Promise<Record<string, GitThreadSummary>> {
-  const res = await postJson<{ summaries?: Record<string, GitThreadSummary> }>("/api/git/summary-batch", { paths });
+export async function gitSummaryBatch(
+  paths: readonly string[],
+  options?: HttpRequestOptions,
+): Promise<Record<string, GitThreadSummary>> {
+  const res = await postJson<{ summaries?: Record<string, GitThreadSummary> }>(
+    "/api/git/summary-batch",
+    { paths },
+    options,
+  );
   return res.summaries ?? {};
 }
 
-export async function gatewayReadFile(input: {
-  rootPath: string;
-  filePath: string;
-}): Promise<{ path: string; content: string; binary: boolean; truncated: boolean; sizeBytes: number }> {
-  return postJson("/api/git/files/read", input);
+export async function gatewayReadFile(
+  input: {
+    rootPath: string;
+    filePath: string;
+  },
+  options?: HttpRequestOptions,
+): Promise<{ path: string; content: string; binary: boolean; truncated: boolean; sizeBytes: number }> {
+  return postJson("/api/git/files/read", input, options);
 }
 
 export async function fleetAllowWorkspace(path: string): Promise<{ ok: boolean; path?: string }> {

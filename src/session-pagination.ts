@@ -629,3 +629,84 @@ export function shouldClearAnchorAfterLoad(
   }
   return registry;
 }
+
+export interface StaleSessionTracker {
+  readonly staleIds: ReadonlySet<string>;
+}
+
+export function createStaleSessionTracker(): StaleSessionTracker {
+  return { staleIds: new Set() };
+}
+
+export function markSessionStale(
+  tracker: StaleSessionTracker,
+  sessionId: string,
+): StaleSessionTracker {
+  if (!sessionId || tracker.staleIds.has(sessionId)) return tracker;
+  const next = new Set(tracker.staleIds);
+  next.add(sessionId);
+  return { staleIds: next };
+}
+
+export function clearSessionStale(
+  tracker: StaleSessionTracker,
+  sessionId: string,
+): StaleSessionTracker {
+  if (!sessionId || !tracker.staleIds.has(sessionId)) return tracker;
+  const next = new Set(tracker.staleIds);
+  next.delete(sessionId);
+  return { staleIds: next };
+}
+
+export function isSessionStale(
+  tracker: StaleSessionTracker,
+  sessionId: string | undefined,
+): boolean {
+  return Boolean(sessionId && tracker.staleIds.has(sessionId));
+}
+
+export interface CacheHitSwitchCheckInput {
+  readonly cachedSnapshot: Pick<SessionSnapshotLike, "updatedAt" | "status" | "transcript"> | undefined;
+  readonly summary: { readonly updatedAt: string; readonly status?: string } | undefined;
+  readonly runStatus?: string;
+  readonly isStale?: boolean;
+}
+
+function isActiveWorkingSessionStatus(status: string | undefined): boolean {
+  return status === "running" || status === "awaiting_approval";
+}
+
+/**
+ * Returns true when switching to a cached session can complete in 0 RPCs without losing
+ * fresh state or clobbering already-expanded transcript pages.
+ */
+export function shouldSkipSessionRefresh(input: CacheHitSwitchCheckInput): boolean {
+  const { cachedSnapshot, summary, runStatus, isStale } = input;
+  if (!cachedSnapshot || isStale) return false;
+  if (isActiveWorkingSessionStatus(runStatus)) return false;
+  if (isActiveWorkingSessionStatus(cachedSnapshot.status)) return false;
+  if (isActiveWorkingSessionStatus(summary?.status)) return false;
+  if (!summary) return true;
+  return cachedSnapshot.updatedAt === summary.updatedAt;
+}
+
+/**
+ * Attaches an authoritative empty-page descriptor to a newly created session snapshot so
+ * createSession does not need a redundant getSessionPage round-trip.
+ */
+export function createEmptySessionPageInfo(
+  messageCount = 0,
+  eventCount = 0,
+): SessionPageInfoLike {
+  const safeMessages = Math.max(0, Math.floor(messageCount));
+  const safeEvents = Math.max(0, Math.floor(eventCount));
+  return {
+    messageOffset: 0,
+    eventOffset: 0,
+    messageEnd: safeMessages,
+    eventEnd: safeEvents,
+    totalMessages: safeMessages,
+    firstTurn: 1,
+    hasMore: false,
+  };
+}

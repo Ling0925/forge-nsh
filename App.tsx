@@ -22,6 +22,7 @@ import {
   authChecked,
   authState,
   gitPulseTick,
+  lastGitPulse,
   panesForThread,
   setStageMode,
   spawnThreadPane,
@@ -29,21 +30,34 @@ import {
   terminalDockSize,
   togglePaneZoom,
 } from "./src/pty-store";
-import { refreshGitForActive, refreshGitSummaryBatch, resetFilesForSession } from "./src/review-store";
+import {
+  invalidateWorkspaceFileIndex,
+  refreshGitForActive,
+  refreshGitSummaryBatch,
+  resetFilesForSession,
+} from "./src/review-store";
 import {
   activeAttention,
+  activeRun,
   activeSessionId,
   activeSnapshot,
   activeThreadMeta,
+  answerApproval,
   backgroundSubmitAndNew,
   boot,
+  closeAllModals,
   commandPaletteOpen,
   dismissAllBlockedNotices,
   fleetCounts,
+  focusComposer,
   inspectorOpen,
   isPtyThread,
   jumpToNextBlocked,
+  navigateBack,
+  navigateForward,
   openNewThreadDialog,
+  openPendingBoard,
+  pendingBoardOpen,
   quickOpenDialogOpen,
   reviewWidth,
   setReviewWidth,
@@ -56,6 +70,7 @@ import {
   sidebarWidth,
   stepAdjacentThread,
   threadMetaFor,
+  transcriptSearchOpen,
   visibleSessions,
   workspace,
 } from "./src/store";
@@ -197,16 +212,35 @@ function Workbench() {
     resetFilesForSession();
   });
 
-  // Debounced Git refresh on PTY completion pulses and workspace path set changes (avoids event-level storms).
+  // Ensure workspace Git status loads cleanly even on an empty workbench before any thread exists.
+  effect(() => {
+    const ws = workspace();
+    if (!activeSessionId() && ws) {
+      void refreshGitForActive();
+    }
+  });
+
+  // Workspace-filtered debounced Git refresh on PTY completion pulses (avoids cross-repo storms).
   let gitPulseTimer: ReturnType<typeof setTimeout> | undefined;
   effect(() => {
-    const tick = gitPulseTick();
-    if (tick <= 0) return;
+    const pulse = lastGitPulse();
+    if (pulse.tick <= 0) return;
+    invalidateWorkspaceFileIndex(pulse.workspace);
+    const activeId = activeSessionId();
+    const activeRoot = activeThreadMeta()?.repoRoot || currentCwd();
+    const matchesThread = !pulse.threadId || pulse.threadId === activeId;
+    const matchesWorkspace =
+      !pulse.workspace ||
+      !activeRoot ||
+      pulse.workspace === activeRoot ||
+      activeRoot.startsWith(`${pulse.workspace}/`) ||
+      pulse.workspace.startsWith(`${activeRoot}/`);
+    if (!matchesThread && !matchesWorkspace) return;
     if (gitPulseTimer !== undefined) clearTimeout(gitPulseTimer);
     gitPulseTimer = setTimeout(() => {
       gitPulseTimer = undefined;
       void refreshGitForActive();
-    }, 500);
+    }, 400);
   });
 
   let summaryBatchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -235,15 +269,53 @@ function Workbench() {
   });
 
   keymap.bind({
-    "mod+k": () => commandPaletteOpen.update((v) => !v),
-    "mod+p": () => quickOpenDialogOpen.update((v) => !v),
-    "mod+/": () => shortcutsDialogOpen.update((v) => !v),
+    "mod+k": () => {
+      const next = !commandPaletteOpen();
+      if (next) closeAllModals("commandPalette");
+      commandPaletteOpen.set(next);
+    },
+    "mod+p": () => {
+      const next = !quickOpenDialogOpen();
+      if (next) closeAllModals("quickOpen");
+      quickOpenDialogOpen.set(next);
+    },
+    "mod+/": () => {
+      const next = !shortcutsDialogOpen();
+      if (next) closeAllModals("shortcuts");
+      shortcutsDialogOpen.set(next);
+    },
+    "mod+shift+p": () => {
+      if (pendingBoardOpen()) pendingBoardOpen.set(false);
+      else openPendingBoard();
+    },
+    "mod+l": () => {
+      if (stageMode() === "terminal" && !isPtyThread(activeSessionId())) {
+        setStageMode(isRegular() ? "split" : "chat");
+      }
+      focusComposer();
+    },
+    "mod+shift+f": () => {
+      transcriptSearchOpen.update((v) => !v);
+    },
+    "alt+[": () => {
+      void navigateBack();
+    },
+    "alt+]": () => {
+      void navigateForward();
+    },
+    "mod+shift+y": () => {
+      if (activeRun().pendingApproval) void answerApproval(true);
+    },
+    "mod+shift+n": () => {
+      if (activeRun().pendingApproval) void answerApproval(false);
+    },
     "mod+[": () => stepAdjacentThread(-1),
     "mod+]": () => stepAdjacentThread(1),
     "mod+j": () => {
       jumpToNextBlocked();
     },
     "mod+n": () => {
+      closeAllModals("newThread");
       openNewThreadDialog();
     },
     "mod+b": () => {

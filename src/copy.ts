@@ -235,6 +235,36 @@ export const ARIA_LABELS = {
   providerBaseUrl: "API 基础地址",
   providerModelId: "模型 ID",
   providerApiKey: "API 密钥",
+  composerFocus: "聚焦消息输入框",
+  transcriptSearch: "搜索当前对话内容",
+  transcriptSearchPrev: "上一处匹配",
+  transcriptSearchNext: "下一处匹配",
+  transcriptSearchClose: "关闭对话搜索",
+  triageBoard: "统一待处理看板",
+  sidebarFilterInput: "筛选线程",
+  sidebarFilterAll: "显示全部线程",
+  sidebarFilterPending: "仅显示待处理线程",
+  sidebarFilterDraft: "仅显示有草稿线程",
+  quickSettleThread: "快速标记已处理",
+  citeDiffSelection: "引用选中差异行到输入框",
+  citeFileSelection: "引用选中代码行到输入框",
+  openInFilesTab: "在文件树中打开此文件",
+  inFileSearch: "在当前文件中搜索",
+  inFileSearchPrev: "上一个文件匹配项",
+  inFileSearchNext: "下一个文件匹配项",
+  terminalSendToChat: "将终端最近输出发送到对话",
+  terminalAskFixError: "让代理排查终端错误",
+  codeBlockQuote: "引用代码块到输入框",
+  codeBlockRun: "在分屏终端中运行此命令",
+  quoteSelection: "引用选中回复内容",
+  editAndResend: "编辑并重新发送",
+  reproCommandInTerminal: "在终端中复现该命令",
+  approveOnceShortcut: "允许一次 (⌘⇧Y)",
+  rejectShortcut: "拒绝执行 (⌘⇧N)",
+  reconnectNow: "立即重新连接",
+  compactContextNow: "立即压缩上下文",
+  configureProviderNow: "前往配置模型来源",
+  renameActiveThread: "重命名当前线程",
 } as const;
 
 export function ariaOpenSettingsSection(title: string): string {
@@ -311,6 +341,37 @@ export function ariaEditProfile(name: string): string {
 
 export function ariaOpenManagedTarget(title: string): string {
   return `打开 ${title}`;
+}
+
+export function ariaCiteLines(path: string, startLine?: number, endLine?: number): string {
+  if (typeof startLine === "number" && startLine > 0) {
+    const suffix = typeof endLine === "number" && endLine > startLine ? `L${startLine}-L${endLine}` : `L${startLine}`;
+    return `引用 ${path}:${suffix} 到输入框`;
+  }
+  return `引用 ${path} 到输入框`;
+}
+
+export function ariaOpenFileAtLine(path: string, line?: number): string {
+  return typeof line === "number" && line > 0 ? `在文件预览中打开 ${path} 第 ${line} 行` : `在文件预览中打开 ${path}`;
+}
+
+export function ariaQuickSettleThread(title: string): string {
+  return `标记线程「${title}」已处理`;
+}
+
+export function ariaConflictJump(title: string): string {
+  return `跳转到冲突会话「${title}」`;
+}
+
+export function fileStageBadgeZh(flags: {
+  readonly staged?: boolean;
+  readonly unstaged?: boolean;
+  readonly untracked?: boolean;
+}): "已暂存" | "未跟踪" | "未暂存" | undefined {
+  if (flags.untracked) return "未跟踪";
+  if (flags.staged && !flags.unstaged) return "已暂存";
+  if (flags.unstaged) return "未暂存";
+  return undefined;
 }
 
 export function ptyReasonLabelZh(reason?: string): string {

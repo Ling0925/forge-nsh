@@ -17,9 +17,16 @@ import {
   ptySettlePane,
   ptySpawnPane,
 } from "./pty-client";
+import { showToast } from "./toast";
 
 export type StageMode = "chat" | "split" | "terminal";
 export type PaneSplitAxis = "horizontal" | "vertical";
+
+export interface GitPulseEvent {
+  readonly tick: number;
+  readonly workspace?: string;
+  readonly threadId?: string;
+}
 
 export const authState = signal<AuthStatus>({ required: false, authenticated: true, deviceCount: 0 });
 export const authChecked = signal(false);
@@ -28,7 +35,22 @@ export const authError = signal<string | undefined>();
 
 export const ptyPresets = signal<readonly PtyPreset[]>([]);
 export const ptyPanes = signal<readonly PtyPaneSummary[]>([]);
-export const ptyBusy = signal(false);
+export const busyPaneIds = signal<ReadonlySet<string>>(new Set());
+export const spawningPane = signal(false);
+export const ptyBusy = computed(() => spawningPane() || busyPaneIds().size > 0);
+
+export function isPaneBusy(paneId: string | undefined): boolean {
+  return Boolean(paneId && busyPaneIds().has(paneId));
+}
+
+function setPaneBusy(paneId: string, active: boolean): void {
+  const current = busyPaneIds();
+  if (active === current.has(paneId)) return;
+  const next = new Set(current);
+  if (active) next.add(paneId);
+  else next.delete(paneId);
+  busyPaneIds.set(next);
+}
 
 export const stageMode = signal<StageMode>("chat");
 let stageModeSeq = 0;
@@ -44,6 +66,7 @@ export const zoomedPaneId = signal<string | undefined>();
 export const terminalDockSize = signal(260);
 export const terminalFontSize = signal(12);
 export const gitPulseTick = signal(0);
+export const lastGitPulse = signal<GitPulseEvent>({ tick: 0 });
 
 export function adjustTerminalFontSize(delta: number): void {
   const next = Math.max(10, Math.min(16, terminalFontSize() + delta));
@@ -53,13 +76,28 @@ export function adjustTerminalFontSize(delta: number): void {
 let fleetSocket: WebSocket | undefined;
 let fleetReconnectTimer: number | undefined;
 
+export const panesByThreadMap = computed<ReadonlyMap<string, readonly PtyPaneSummary[]>>(() => {
+  const map = new Map<string, PtyPaneSummary[]>();
+  for (const pane of ptyPanes()) {
+    if (!pane.threadId) continue;
+    const list = map.get(pane.threadId);
+    if (list) list.push(pane);
+    else map.set(pane.threadId, [pane]);
+  }
+  return map;
+});
+
+const standalonePanesComputed = computed<readonly PtyPaneSummary[]>(() =>
+  ptyPanes().filter((pane) => !pane.threadId),
+);
+
 export function panesForThread(threadId: string | undefined): readonly PtyPaneSummary[] {
   if (!threadId) return [];
-  return ptyPanes().filter((pane) => pane.threadId === threadId);
+  return panesByThreadMap().get(threadId) ?? [];
 }
 
 export function standalonePanes(): readonly PtyPaneSummary[] {
-  return ptyPanes().filter((pane) => !pane.threadId);
+  return standalonePanesComputed();
 }
 
 export function paneAttentionForThread(threadId: string | undefined): AttentionState {
@@ -254,9 +292,14 @@ export function connectFleetEvents(): void {
           sessionId?: string;
           settled?: Record<string, string>;
           snoozed?: Record<string, number>;
+          workspace?: string;
+          threadId?: string;
         };
         if (typeof msg.cursor === "number" && msg.cursor > fleetEventCursor) {
           fleetEventCursor = msg.cursor;
+        }
+        if (msg.type === "resumed") {
+          return;
         }
         if (msg.type === "hello") {
           batch(() => {
@@ -284,7 +327,15 @@ export function connectFleetEvents(): void {
             snoozed: msg.snoozed,
           });
         } else if (msg.type === "git_pulse") {
-          gitPulseTick.update((n) => n + 1);
+          const nextTick = gitPulseTick() + 1;
+          batch(() => {
+            gitPulseTick.set(nextTick);
+            lastGitPulse.set({
+              tick: nextTick,
+              ...(typeof msg.workspace === "string" && msg.workspace ? { workspace: msg.workspace } : {}),
+              ...(typeof msg.threadId === "string" && msg.threadId ? { threadId: msg.threadId } : {}),
+            });
+          });
         }
       } catch {
         // Ignore malformed event frames.
@@ -311,6 +362,27 @@ export function connectFleetEvents(): void {
   }
 }
 
+export function reconnectFleetEventsNow(forceReopen = false): void {
+  fleetReconnectAttempt = 0;
+  if (fleetReconnectTimer !== undefined) {
+    clearTimeout(fleetReconnectTimer);
+    fleetReconnectTimer = undefined;
+  }
+  if (forceReopen && fleetSocket) {
+    const prev = fleetSocket;
+    fleetSocket = undefined;
+    prev.onopen = null;
+    prev.onmessage = null;
+    prev.onclose = null;
+    try {
+      if (prev.readyState !== WebSocket.CLOSED) prev.close();
+    } catch {
+      // Ignore close error on stale socket.
+    }
+  }
+  connectFleetEvents();
+}
+
 export async function spawnThreadPane(input: {
   threadId?: string;
   workspace?: string;
@@ -322,8 +394,8 @@ export async function spawnThreadPane(input: {
   openMode?: StageMode;
   asSplit?: PaneSplitAxis;
 }): Promise<PtyPaneSummary | undefined> {
-  if (ptyBusy()) return undefined;
-  ptyBusy.set(true);
+  if (spawningPane()) return undefined;
+  spawningPane.set(true);
   const startStageSeq = stageModeSeq;
   const startStageMode = stageMode();
   try {
@@ -357,30 +429,37 @@ export async function spawnThreadPane(input: {
       }
     });
     return pane;
+  } catch (error) {
+    showToast(`启动终端失败：${errorText(error)}`, { tone: "danger" });
+    return undefined;
   } finally {
-    ptyBusy.set(false);
+    spawningPane.set(false);
   }
 }
 
 export async function closePane(paneId: string): Promise<void> {
+  if (isPaneBusy(paneId)) return;
+  setPaneBusy(paneId, true);
   removePaneLocal(paneId);
   try {
     await ptyKillPane(paneId);
-  } catch {
-    // Pane may already have exited/removed.
+  } catch (error) {
+    showToast(`关闭终端失败：${errorText(error)}`, { tone: "danger" });
+  } finally {
+    setPaneBusy(paneId, false);
   }
 }
 
 export async function restartPaneById(paneId: string): Promise<void> {
-  if (ptyBusy()) return;
-  ptyBusy.set(true);
+  if (isPaneBusy(paneId)) return;
+  setPaneBusy(paneId, true);
   try {
     const updated = await ptyRestartPane(paneId);
     upsertPane(updated);
-  } catch {
-    // Best-effort restart.
+  } catch (error) {
+    showToast(`重启终端失败：${errorText(error)}`, { tone: "danger" });
   } finally {
-    ptyBusy.set(false);
+    setPaneBusy(paneId, false);
   }
 }
 

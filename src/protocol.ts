@@ -1,4 +1,14 @@
 import { UrlScheme } from "nsh";
+import {
+  DEFAULT_READ_TIMEOUT_MS,
+  fetchWithTimeout,
+  type HttpConflictInfo,
+  type HttpRequestOptions,
+  HttpStatusError,
+  parseHttpErrorPayload,
+} from "./http-client";
+
+export { HttpStatusError, type HttpConflictInfo, type HttpRequestOptions };
 
 export type SessionStatus =
   | "idle"
@@ -765,29 +775,31 @@ export function pageOrigin(): string {
   return new URL(import.meta.url).origin;
 }
 
-async function responseError(response: Response): Promise<string> {
-  try {
-    const body = await response.json() as { error?: unknown };
-    if (typeof body.error === "string") return body.error;
-    if (
-      typeof body.error === "object" &&
-      body.error !== null &&
-      "message" in body.error &&
-      typeof body.error.message === "string"
-    ) return body.error.message;
-  } catch {
-    // Use the status below.
-  }
-  return `HTTP ${response.status}`;
-}
+const IDEMPOTENT_RPC_METHODS = new Set<string>([
+  "getSettings",
+  "listModels",
+  "modelAccess",
+  "listSessions",
+  "getSessionPage",
+  "listInputs",
+  "getHostState",
+  "listProjects",
+  "listCheckpoints",
+  "getCheckpointDiff",
+  "listWorkspaceEntries",
+  "readWorkspaceFile",
+  "getProjectContext",
+  "getDiagnostics",
+  "getUsageStats",
+  "getSuperAgentState",
+  "listWorkItems",
+  "listSuggestions",
+  "listOutbox",
+  "getDispatcherSession",
+]);
 
-export class HttpStatusError extends Error {
-  readonly status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
+export function isIdempotentRpcMethod(method: string): boolean {
+  return IDEMPOTENT_RPC_METHODS.has(method);
 }
 
 export class RpcError extends Error {
@@ -821,18 +833,37 @@ export interface EventStreamCallbacks {
 export class ForgeApiClient {
   private clientId: string | undefined;
   private socket: WebSocket | undefined;
+  private leaseRecoveryPromise: Promise<boolean> | undefined;
+  onLeaseExpired?: () => Promise<boolean>;
 
   get connectedClientId(): string | undefined {
     return this.clientId;
   }
 
-  async connect(): Promise<ConnectResponse> {
-    const response = await fetch("/api/connect", {
+  private async recoverExpiredLease(): Promise<boolean> {
+    if (!this.onLeaseExpired) return false;
+    if (!this.leaseRecoveryPromise) {
+      this.leaseRecoveryPromise = this.onLeaseExpired()
+        .catch(() => false)
+        .finally(() => {
+          this.leaseRecoveryPromise = undefined;
+        });
+    }
+    return this.leaseRecoveryPromise;
+  }
+
+  async connect(options?: HttpRequestOptions): Promise<ConnectResponse> {
+    const response = await fetchWithTimeout("/api/connect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
+      timeoutMs: options?.timeoutMs ?? DEFAULT_READ_TIMEOUT_MS,
+      ...(options?.signal ? { signal: options.signal } : {}),
     });
-    if (!response.ok) throw new HttpStatusError(response.status, await responseError(response));
+    if (!response.ok) {
+      const payload = await parseHttpErrorPayload(response);
+      throw new HttpStatusError(response.status, payload.message, payload);
+    }
     const value = await response.json() as ConnectResponse;
     if (!value.clientId || !Number.isSafeInteger(value.cursor)) {
       throw new Error("Forge Core returned an invalid connection response.");
@@ -841,35 +872,64 @@ export class ForgeApiClient {
     return value;
   }
 
-  async connectionResumable(cursor: number): Promise<boolean> {
+  async connectionResumable(cursor: number, options?: HttpRequestOptions): Promise<boolean> {
     if (!this.clientId) return false;
-    const response = await fetch("/api/connection", {
+    const response = await fetchWithTimeout("/api/connection", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Forge-Client": this.clientId,
       },
       body: JSON.stringify({ cursor }),
+      timeoutMs: options?.timeoutMs ?? 10_000,
+      ...(options?.signal ? { signal: options.signal } : {}),
     });
     if (!response.ok) return false;
     const value = await response.json() as { resumable?: boolean };
     return value.resumable === true;
   }
 
-  async rpc<T>(method: string, fields: Record<string, unknown> = {}): Promise<T> {
+  async rpc<T>(
+    method: string,
+    fields: Record<string, unknown> = {},
+    options?: HttpRequestOptions,
+  ): Promise<T> {
     if (!this.clientId) throw new Error("Forge Core is not connected.");
-    const id = requestId();
-    const response = await fetch("/api/rpc", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Forge-Client": this.clientId,
-      },
-      body: JSON.stringify({ id, method, ...fields }),
-    });
-    if (!response.ok) throw new HttpStatusError(response.status, await responseError(response));
+    const execute = async (): Promise<Response> => {
+      if (!this.clientId) throw new Error("Forge Core is not connected.");
+      const id = requestId();
+      const timeoutMs = options?.timeoutMs ?? (isIdempotentRpcMethod(method) ? DEFAULT_READ_TIMEOUT_MS : 30_000);
+      const response = await fetchWithTimeout("/api/rpc", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forge-Client": this.clientId,
+        },
+        body: JSON.stringify({ id, method, ...fields }),
+        timeoutMs,
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+      (response as Response & { __rpcId?: string }).__rpcId = id;
+      return response;
+    };
+
+    let response = await execute();
+    if (response.status === 410) {
+      const recovered = await this.recoverExpiredLease();
+      if (recovered && isIdempotentRpcMethod(method)) {
+        response = await execute();
+      } else if (recovered) {
+        throw new HttpStatusError(410, "连接会话已自动刷新，请重新执行刚才的操作。");
+      }
+    }
+
+    if (!response.ok) {
+      const payload = await parseHttpErrorPayload(response);
+      throw new HttpStatusError(response.status, payload.message, payload);
+    }
+    const expectedId = (response as Response & { __rpcId?: string }).__rpcId;
     const envelope = await response.json() as RpcEnvelope<T>;
-    if (envelope.id !== id || envelope.method !== method) {
+    if ((expectedId && envelope.id !== expectedId) || envelope.method !== method) {
       throw new Error("Forge Core returned a mismatched RPC response.");
     }
     if (!envelope.ok) {
@@ -882,17 +942,29 @@ export class ForgeApiClient {
     return envelope.result;
   }
 
-  async browseWorkspaces(path?: string): Promise<WorkspaceDirectoryPage> {
+  async browseWorkspaces(path?: string, options?: HttpRequestOptions): Promise<WorkspaceDirectoryPage> {
     if (!this.clientId) throw new Error("Forge Core is not connected.");
-    const response = await fetch("/api/workspaces/browse", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Forge-Client": this.clientId,
-      },
-      body: JSON.stringify(path ? { path } : {}),
-    });
-    if (!response.ok) throw new HttpStatusError(response.status, await responseError(response));
+    const execute = () => {
+      if (!this.clientId) throw new Error("Forge Core is not connected.");
+      return fetchWithTimeout("/api/workspaces/browse", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forge-Client": this.clientId,
+        },
+        body: JSON.stringify(path ? { path } : {}),
+        timeoutMs: options?.timeoutMs ?? DEFAULT_READ_TIMEOUT_MS,
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+    };
+    let response = await execute();
+    if (response.status === 410 && await this.recoverExpiredLease()) {
+      response = await execute();
+    }
+    if (!response.ok) {
+      const payload = await parseHttpErrorPayload(response);
+      throw new HttpStatusError(response.status, payload.message, payload);
+    }
     return await response.json() as WorkspaceDirectoryPage;
   }
 

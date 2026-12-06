@@ -2874,3 +2874,258 @@ describe("responsive, monochrome DiffView, favicon, and stacking polish (M4/M5)"
     assert.match(segmentedSrc, /minHeight: isRegular\(\) \? 32 : 36/);
   });
 });
+
+describe("Phase 2A: persistent draft LRU, fuzzy file search, cache-hit switch, HTTP 409/timeout & store contracts", () => {
+  it("serializes and deserializes per-thread drafts with bounded 50-entry LRU and 32 KiB char budget", async () => {
+    const mod = await import("../src/sidebar-model.ts");
+    let store = mod.createSessionDraftStore();
+    for (let i = 1; i <= 60; i += 1) {
+      store = mod.saveSessionDraftToStore(store, `s-${i}`, { text: `draft-${i}`, images: [] });
+    }
+    const serialized = mod.serializeDraftStore(store, {
+      activeSessionId: "s-active",
+      activeText: "unsent active text",
+      recentPrompts: ["fix tests", "fix tests", "  ", "refactor git"],
+    });
+
+    assert.equal(serialized.version, 1);
+    assert.equal(serialized.drafts.length, mod.MAX_PERSISTED_DRAFTS);
+    assert.equal(serialized.drafts[serialized.drafts.length - 1].sessionId, "s-active");
+    assert.equal(serialized.drafts[0].sessionId, "s-12");
+    assert.deepEqual(serialized.recentPrompts, ["fix tests", "refactor git"]);
+
+    const restored = mod.deserializeDraftStore(serialized);
+    assert.equal(restored.drafts.textBySession.size, mod.MAX_PERSISTED_DRAFTS);
+    assert.equal(restored.drafts.textBySession.get("s-active"), "unsent active text");
+    assert.equal(restored.drafts.textBySession.get("s-1"), undefined);
+    assert.deepEqual(restored.recentPrompts, ["fix tests", "refactor git"]);
+
+    // Enforce total char budget cap
+    let huge = mod.createSessionDraftStore();
+    huge = mod.saveSessionDraftToStore(huge, "old", { text: "a".repeat(20_000), images: [] });
+    huge = mod.saveSessionDraftToStore(huge, "new", { text: "b".repeat(20_000), images: [] });
+    const capped = mod.serializeDraftStore(huge, { maxTotalChars: 32 * 1024 });
+    const totalChars = capped.drafts.reduce((sum, entry) => sum + entry.text.length, 0);
+    assert.ok(totalChars <= 32 * 1024, `Expected totalChars <= 32768, got ${totalChars}`);
+    assert.equal(capped.drafts[capped.drafts.length - 1].sessionId, "new");
+
+    // Draft session IDs include active draft and exclude cleared active session
+    const withActive = mod.getDraftSessionIds(restored.drafts, "s-new", "hello");
+    assert.equal(withActive.has("s-new"), true);
+    const clearedActive = mod.getDraftSessionIds(restored.drafts, "s-active", "   ");
+    assert.equal(clearedActive.has("s-active"), false);
+  });
+
+  it("ranks fuzzy file search matches with modified/recent boosts and maintains 20s SWR workspace cache", async () => {
+    const fileSearchSrc = await readFile(join(REPO_ROOT, "src/file-search.ts"), "utf8");
+    assert.equal(/\bfrom\s+["']nsh/.test(fileSearchSrc), false, "src/file-search.ts must stay pure TS without nsh imports");
+
+    const mod = await import("../src/file-search.ts");
+    const files = [
+      "README.md",
+      "src/store.ts",
+      "src/review-store.ts",
+      "src/components/Composer.tsx",
+      "src/components/CommandPalette.tsx",
+      "src/components/review/ChangesTab.tsx",
+    ];
+
+    // Fuzzy subsequence + basename priority
+    const cmp = mod.fuzzyFilterFiles(files, "comp");
+    assert.equal(cmp.files[0], "src/components/Composer.tsx");
+    assert.ok(cmp.files.includes("src/components/CommandPalette.tsx"));
+
+    // Empty query boosts modified files first, then recently opened files
+    const emptyRanked = mod.fuzzyFilterFiles(files, "", {
+      modifiedPaths: ["src/review-store.ts"],
+      recentPaths: ["src/components/review/ChangesTab.tsx"],
+    });
+    assert.equal(emptyRanked.files[0], "src/review-store.ts");
+    assert.equal(emptyRanked.files[1], "src/components/review/ChangesTab.tsx");
+
+    // SWR cache TTL, LRU eviction, and invalidation
+    let cache = mod.createFileIndexCache({ ttlMs: 20_000, maxWorkspaces: 2 });
+    cache = mod.setCachedFileIndex(cache, { rootPath: "/repo/a/", files: ["a.ts"], fetchedAt: 1_000 });
+    cache = mod.setCachedFileIndex(cache, { rootPath: "/repo/b", files: ["b.ts"], fetchedAt: 2_000 });
+    const entryA = mod.getCachedFileIndex(cache, "/repo/a");
+    assert.ok(entryA);
+    assert.equal(mod.isFileIndexFresh(entryA, 15_000, 20_000), true);
+    assert.equal(mod.isFileIndexFresh(entryA, 25_000, 20_000), false);
+
+    // Adding a 3rd workspace evicts LRU (/repo/a)
+    cache = mod.setCachedFileIndex(cache, { rootPath: "/repo/c", files: ["c.ts"], fetchedAt: 3_000 });
+    assert.equal(mod.getCachedFileIndex(cache, "/repo/a"), undefined);
+    assert.ok(mod.getCachedFileIndex(cache, "/repo/b"));
+    assert.ok(mod.getCachedFileIndex(cache, "/repo/c"));
+
+    cache = mod.invalidateFileIndex(cache, "/repo/b");
+    assert.equal(mod.getCachedFileIndex(cache, "/repo/b"), undefined);
+  });
+
+  it("supports 0-RPC cache-hit switching, background stale tracking, and empty session page creation", async () => {
+    const mod = await import("../src/session-pagination.ts");
+    const cachedSnap = {
+      updatedAt: "2026-12-06T08:00:00.000Z",
+      status: "idle",
+      transcript: mod.createEmptySessionPageInfo(0, 0),
+    };
+    const matchingSummary = { updatedAt: "2026-12-06T08:00:00.000Z", status: "idle" };
+
+    // Idle + matching updatedAt + not stale => skip RPC
+    assert.equal(
+      mod.shouldSkipSessionRefresh({
+        cachedSnapshot: cachedSnap,
+        summary: matchingSummary,
+        runStatus: "idle",
+        isStale: false,
+      }),
+      true,
+    );
+
+    // Stale background session => must refresh
+    let tracker = mod.createStaleSessionTracker();
+    tracker = mod.markSessionStale(tracker, "s-bg");
+    assert.equal(mod.isSessionStale(tracker, "s-bg"), true);
+    assert.equal(
+      mod.shouldSkipSessionRefresh({
+        cachedSnapshot: cachedSnap,
+        summary: matchingSummary,
+        runStatus: "idle",
+        isStale: mod.isSessionStale(tracker, "s-bg"),
+      }),
+      false,
+    );
+    tracker = mod.clearSessionStale(tracker, "s-bg");
+    assert.equal(mod.isSessionStale(tracker, "s-bg"), false);
+
+    // Running session or newer updatedAt => must refresh
+    assert.equal(
+      mod.shouldSkipSessionRefresh({
+        cachedSnapshot: cachedSnap,
+        summary: { updatedAt: "2026-12-06T08:05:00.000Z", status: "idle" },
+      }),
+      false,
+    );
+    assert.equal(
+      mod.shouldSkipSessionRefresh({
+        cachedSnapshot: cachedSnap,
+        summary: matchingSummary,
+        runStatus: "running",
+      }),
+      false,
+    );
+
+    const pageInfo = mod.createEmptySessionPageInfo(0, 0);
+    assert.deepEqual(pageInfo, {
+      messageOffset: 0,
+      eventOffset: 0,
+      messageEnd: 0,
+      eventEnd: 0,
+      totalMessages: 0,
+      firstTurn: 1,
+      hasMore: false,
+    });
+  });
+
+  it("preserves HTTP 409 conflict payload on HttpStatusError and enforces fetchWithTimeout", async () => {
+    const httpSrc = await readFile(join(REPO_ROOT, "src/http-client.ts"), "utf8");
+    assert.equal(/\bfrom\s+["']nsh/.test(httpSrc), false, "src/http-client.ts must stay pure TS without nsh imports");
+
+    const mod = await import("../src/http-client.ts");
+    const prevFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            error: "工作区正被其他运行中的会话占用",
+            conflict: { kind: "forge", sessionId: "sess-busy-1", title: "重构网关" },
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        );
+
+      let caught;
+      try {
+        await mod.postJson("/api/git/checkout", { path: "/repo", branch: "main" });
+      } catch (err) {
+        caught = err;
+      }
+      assert.ok(caught instanceof mod.HttpStatusError);
+      assert.equal(caught.status, 409);
+      assert.equal(caught.message, "工作区正被其他运行中的会话占用");
+      assert.deepEqual(caught.conflict, { kind: "forge", sessionId: "sess-busy-1", title: "重构网关" });
+
+      // Timeout aborts hanging requests cleanly
+      globalThis.fetch = (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        });
+
+      await assert.rejects(
+        () => mod.fetchWithTimeout("/api/slow", { timeoutMs: 25 }),
+        /请求超时/,
+      );
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it("wires Phase 2A contracts across pty-store, pty-client, review-store, store, copy, and App.tsx", async () => {
+    const ptyClientSrc = await readFile(join(REPO_ROOT, "src/pty-client.ts"), "utf8");
+    assert.match(ptyClientSrc, /export function ptyWsUrl\(paneId: string, offset\?: number\)/);
+    assert.match(ptyClientSrc, /&offset=\$\{encodeURIComponent/);
+
+    const ptyStoreSrc = await readFile(join(REPO_ROOT, "src/pty-store.ts"), "utf8");
+    assert.match(ptyStoreSrc, /export const busyPaneIds = signal<ReadonlySet<string>>/);
+    assert.match(ptyStoreSrc, /export const spawningPane = signal\(false\)/);
+    assert.match(ptyStoreSrc, /export const ptyBusy = computed\(\(\) => spawningPane\(\) \|\| busyPaneIds\(\)\.size > 0\)/);
+    assert.match(ptyStoreSrc, /export const panesByThreadMap = computed/);
+    assert.match(ptyStoreSrc, /export const lastGitPulse = signal<GitPulseEvent>/);
+    assert.match(ptyStoreSrc, /export function reconnectFleetEventsNow/);
+
+    const reviewStoreSrc = await readFile(join(REPO_ROOT, "src/review-store.ts"), "utf8");
+    assert.match(reviewStoreSrc, /export const commitDiffLoading = signal\(false\)/);
+    assert.match(reviewStoreSrc, /export const pendingJumpLine = signal<number \| undefined>/);
+    assert.match(reviewStoreSrc, /export async function openWorkspaceFileAtLine/);
+    assert.match(reviewStoreSrc, /export function citeFileSelectionIntoComposer/);
+    assert.match(reviewStoreSrc, /export async function searchWorkspaceFilesFast/);
+    assert.match(reviewStoreSrc, /sizeBytes: res\.sizeBytes/);
+    assert.match(reviewStoreSrc, /跳转冲突会话/);
+    assert.match(reviewStoreSrc, /强制执行/);
+
+    const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+    assert.match(storeSrc, /forge-nsh:composer-drafts:v1/);
+    assert.match(storeSrc, /forge-nsh:active-session:v1/);
+    assert.match(storeSrc, /export const draftSessionIds = computed/);
+    assert.match(storeSrc, /export const composerFocusTick = signal\(0\)/);
+    assert.match(storeSrc, /export const transcriptSearchOpen = signal\(false\)/);
+    assert.match(storeSrc, /export function closeAllModals/);
+    assert.match(storeSrc, /export function openPendingBoard/);
+    assert.match(storeSrc, /export async function sendOrCreateThread/);
+    assert.match(storeSrc, /export async function reconnectNow/);
+    assert.match(storeSrc, /client\.onLeaseExpired/);
+    assert.match(storeSrc, /visibilitychange/);
+    assert.match(storeSrc, /actionLabel: "撤销"/);
+
+    const appSrc = await readFile(join(REPO_ROOT, "App.tsx"), "utf8");
+    assert.match(appSrc, /"mod\+l":/);
+    assert.match(appSrc, /"mod\+shift\+f":/);
+    assert.match(appSrc, /"alt\+\[":/);
+    assert.match(appSrc, /"alt\+\]":/);
+    assert.match(appSrc, /"mod\+shift\+y":/);
+    assert.match(appSrc, /"mod\+shift\+n":/);
+    assert.match(appSrc, /"mod\+shift\+p":/);
+    assert.match(appSrc, /lastGitPulse\(\)/);
+
+    const copy = await import("../src/copy.ts");
+    assert.equal(copy.ariaCiteLines("src/store.ts", 12, 20), "引用 src/store.ts:L12-L20 到输入框");
+    assert.equal(copy.ariaCiteLines("src/store.ts", 12), "引用 src/store.ts:L12 到输入框");
+    assert.equal(copy.ariaOpenFileAtLine("src/store.ts", 42), "在文件预览中打开 src/store.ts 第 42 行");
+    assert.equal(copy.fileStageBadgeZh({ untracked: true }), "未跟踪");
+    assert.equal(copy.fileStageBadgeZh({ staged: true, unstaged: false }), "已暂存");
+    assert.equal(copy.fileStageBadgeZh({ staged: true, unstaged: true }), "未暂存");
+  });
+});

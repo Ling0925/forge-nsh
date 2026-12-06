@@ -122,8 +122,16 @@ export function wsOrigin(): string {
   return pageOrigin().replace(/^http:/, "ws:").replace(/^https:/, "wss:");
 }
 
-export function openPtyWebSocket(paneId: string): WebSocket {
-  return new WebSocket(`${wsOrigin()}/api/pty/ws?paneId=${encodeURIComponent(paneId)}`);
+export function ptyWsUrl(paneId: string, offset?: number): string {
+  const base = `${wsOrigin()}/api/pty/ws?paneId=${encodeURIComponent(paneId)}`;
+  if (typeof offset === "number" && Number.isFinite(offset) && offset >= 0) {
+    return `${base}&offset=${encodeURIComponent(String(Math.floor(offset)))}`;
+  }
+  return base;
+}
+
+export function openPtyWebSocket(paneId: string, offset?: number): WebSocket {
+  return new WebSocket(ptyWsUrl(paneId, offset));
 }
 
 export function openFleetEventsWebSocket(cursor?: number): WebSocket {

@@ -1,9 +1,20 @@
 import { batch, signal } from "nsh";
+import {
+  createFileIndexCache,
+  DEFAULT_FILE_INDEX_LIMIT,
+  fuzzyFilterFiles,
+  getCachedFileIndex,
+  invalidateFileIndex,
+  isFileIndexFresh,
+  setCachedFileIndex,
+} from "./file-search";
 import { errorText } from "./format";
 import { isGitRefreshFresh, resolveGitCommitScope, resolveGitRefreshSettlement } from "./header-model";
+import { HttpStatusError, isAbortError } from "./http-client";
 import {
   gatewayListFiles,
   gatewayReadFile,
+  gatewaySearchFiles,
   gatewayWriteFile,
   gitCheckout,
   gitCommit,
@@ -30,6 +41,7 @@ import {
   type ProjectScript,
   type PullRequestStatus,
 } from "./git-client";
+import { focusPane, setStageMode, stageMode } from "./pty-store";
 import { showToast } from "./toast";
 import type {
   CheckpointDto,
@@ -47,10 +59,16 @@ import {
   activeWorkingSessionIds,
   client,
   composerText,
+  connectInfo,
   connectionState,
+  insertTextIntoComposer,
+  inspectorOpen,
   isPtyThread,
   lastError,
+  openReview,
   refreshSession,
+  selectSession,
+  workspace,
 } from "./store";
 
 export type DiffLayoutMode = "unified" | "split";
@@ -73,6 +91,7 @@ export const stashEntries = signal<readonly string[]>([]);
 export const projectScriptsData = signal<readonly ProjectScript[]>([]);
 export const gitThreadSummaries = signal<Record<string, GitThreadSummary>>({});
 export const gitLoading = signal(false);
+export const commitDiffLoading = signal(false);
 export const gitActionBusy = signal(false);
 export const gitActionMessage = signal<string | undefined>();
 export const gitActionError = signal<string | undefined>();
@@ -89,6 +108,8 @@ export const fileRootPath = signal<string>("");
 export const fileExpandedDirs = signal<readonly string[]>([]);
 export const selectedFilePath = signal<string | undefined>();
 export const filePreview = signal<WorkspaceFilePreviewDto | undefined>();
+export const pendingJumpLine = signal<number | undefined>();
+export const recentOpenedFiles = signal<readonly string[]>([]);
 export const filesLoading = signal(false);
 
 export const usageStats = signal<UsageStatsDto | undefined>();
@@ -99,10 +120,59 @@ export const diagnosticsData = signal<SessionDiagnosticsDto | undefined>();
 function activeCheckoutPath(): string | undefined {
   const meta = activeThreadMeta();
   if (meta?.isolation === "scratch") return undefined;
-  return activeSnapshot()?.workspace || meta?.worktreePath || meta?.workspace;
+  return (
+    activeSnapshot()?.workspace ||
+    meta?.worktreePath ||
+    meta?.workspace ||
+    workspace() ||
+    connectInfo()?.workspace ||
+    undefined
+  );
+}
+
+interface WorkspaceGitCacheEntry {
+  gitStatus?: GitStatusInfo;
+  gitRepo?: GitRepoInfo;
+  gitDiff?: GitDiffResult;
+  gitDiffMode?: "working" | "branch";
+  gitDiffError?: string;
+  gitCommits: readonly GitCommitEntry[];
+  prStatus?: PullRequestStatus;
+  stashEntries: readonly string[];
+  projectScripts: readonly ProjectScript[];
+}
+
+const MAX_GIT_SWR_WORKSPACES = 8;
+const gitSwrCache = new Map<string, WorkspaceGitCacheEntry>();
+let fileIndexCache = createFileIndexCache();
+const fileIndexInFlight = new Map<string, Promise<void>>();
+
+function readGitSwr(path: string | undefined): WorkspaceGitCacheEntry | undefined {
+  if (!path) return undefined;
+  return gitSwrCache.get(path);
+}
+
+function writeGitSwr(path: string, patch: Partial<WorkspaceGitCacheEntry>): void {
+  const existing = gitSwrCache.get(path) ?? {
+    gitCommits: [],
+    stashEntries: [],
+    projectScripts: [],
+  };
+  gitSwrCache.delete(path);
+  gitSwrCache.set(path, { ...existing, ...patch });
+  while (gitSwrCache.size > MAX_GIT_SWR_WORKSPACES) {
+    const oldest = gitSwrCache.keys().next().value;
+    if (oldest === undefined) break;
+    gitSwrCache.delete(oldest);
+  }
+}
+
+export function invalidateWorkspaceFileIndex(rootPath?: string): void {
+  fileIndexCache = invalidateFileIndex(fileIndexCache, rootPath);
 }
 
 let gitRefreshSeq = 0;
+let gitRefreshAbort: AbortController | undefined;
 let summaryBatchSeq = 0;
 let filesListSeq = 0;
 let filePreviewSeq = 0;
@@ -113,11 +183,62 @@ const scriptsCache = new Map<string, { value: readonly ProjectScript[]; fetchedA
 const PR_CACHE_TTL_MS = 45_000;
 const SCRIPTS_CACHE_TTL_MS = 60_000;
 
-export async function refreshGitForActive(options?: { forceNetwork?: boolean }): Promise<void> {
+function handleGitActionError(
+  error: unknown,
+  onForce?: () => void,
+): string {
+  const message = errorText(error);
+  gitActionError.set(message);
+  if (error instanceof HttpStatusError && error.status === 409 && error.conflict) {
+    const conflict = error.conflict;
+    const conflictTitle = typeof conflict.title === "string" && conflict.title.trim() ? conflict.title.trim() : undefined;
+    const summary = conflictTitle ? `${message}（${conflictTitle}）` : message;
+    if (typeof conflict.sessionId === "string" && conflict.sessionId) {
+      const targetSessionId = conflict.sessionId;
+      showToast(summary, {
+        tone: "danger",
+        durationMs: 7000,
+        actionLabel: "跳转冲突会话",
+        onAction: () => void selectSession(targetSessionId),
+      });
+      return message;
+    }
+    if (typeof conflict.paneId === "string" && conflict.paneId) {
+      const targetPaneId = conflict.paneId;
+      showToast(summary, {
+        tone: "danger",
+        durationMs: 7000,
+        actionLabel: "跳转冲突会话",
+        onAction: () => focusPane(targetPaneId, "terminal"),
+      });
+      return message;
+    }
+    if (onForce) {
+      showToast(summary, {
+        tone: "danger",
+        durationMs: 7000,
+        actionLabel: "强制执行",
+        onAction: onForce,
+      });
+      return message;
+    }
+  }
+  showToast(message, { tone: "danger" });
+  return message;
+}
+
+export async function refreshGitForActive(options?: {
+  forceNetwork?: boolean;
+  includeDeferred?: boolean;
+}): Promise<void> {
   const path = activeCheckoutPath();
-  const sessionId = activeSessionId();
+  const sessionId = activeSessionId() ?? "";
   const seq = ++gitRefreshSeq;
-  if (!path || !sessionId || (!isPtyThread(sessionId) && connectionState() !== "online")) {
+  if (gitRefreshAbort) {
+    gitRefreshAbort.abort();
+    gitRefreshAbort = undefined;
+  }
+  if (!path || (sessionId && !isPtyThread(sessionId) && connectionState() !== "online")) {
     batch(() => {
       gitStatusData.set(undefined);
       gitRepoData.set(undefined);
@@ -127,82 +248,146 @@ export async function refreshGitForActive(options?: { forceNetwork?: boolean }):
     });
     return;
   }
-  gitLoading.set(true);
-  try {
-    const mode = changesSourceMode() === "branch" ? "branch" : "working";
-    const baseRef = activeThreadMeta()?.baseRevision || activeSnapshot()?.agentWorktree?.baseRevision;
-    const now = Date.now();
-    const cachedPr = !options?.forceNetwork ? prStatusCache.get(path) : undefined;
-    const cachedScripts = !options?.forceNetwork ? scriptsCache.get(path) : undefined;
-    const prPromise = cachedPr && now - cachedPr.fetchedAt < PR_CACHE_TTL_MS
-      ? Promise.resolve(cachedPr.value)
-      : gitPrStatus(path)
-          .then((res) => {
-            prStatusCache.set(path, { value: res, fetchedAt: Date.now() });
-            return res;
-          })
-          .catch(() => ({ hasPr: false }) as PullRequestStatus);
-    const scriptsPromise = cachedScripts && now - cachedScripts.fetchedAt < SCRIPTS_CACHE_TTL_MS
-      ? Promise.resolve(cachedScripts.value)
-      : gitDiscoverScripts(path)
-          .then((res) => {
-            scriptsCache.set(path, { value: res.scripts, fetchedAt: Date.now() });
-            return res.scripts;
-          })
-          .catch(() => [] as readonly ProjectScript[]);
 
-    const [statusRes, repoRes, diffRes, logRes, prRes, stashRes, scriptsRes] = await Promise.allSettled([
-      gitStatus(path),
-      gitRepoInfo(path),
-      gitDiff({ path, mode, ...(mode === "branch" && baseRef ? { baseRef } : {}) }),
-      gitLog(path, 15),
-      prPromise,
-      gitStash({ path, action: "list" }),
-      scriptsPromise,
+  const mode = changesSourceMode() === "branch" ? "branch" : "working";
+  const baseRef = activeThreadMeta()?.baseRevision || activeSnapshot()?.agentWorktree?.baseRevision;
+  const controller = new AbortController();
+  gitRefreshAbort = controller;
+  const reqOpts = { signal: controller.signal };
+
+  const isFresh = () =>
+    isGitRefreshFresh({
+      seq,
+      currentSeq: gitRefreshSeq,
+      sessionId,
+      currentSessionId: activeSessionId() ?? "",
+      checkoutPath: path,
+      currentCheckoutPath: activeCheckoutPath(),
+    });
+
+  // Hydrate immediately from workspace SWR cache if current signals are empty.
+  const cached = readGitSwr(path);
+  if (cached && !gitStatusData()) {
+    batch(() => {
+      if (cached.gitStatus) gitStatusData.set(cached.gitStatus);
+      if (cached.gitRepo) gitRepoData.set(cached.gitRepo);
+      if (cached.gitDiffMode === mode && cached.gitDiff) gitDiffData.set(cached.gitDiff);
+      if (cached.gitCommits.length > 0) gitCommitsData.set(cached.gitCommits);
+      if (cached.prStatus) prStatusData.set(cached.prStatus);
+      if (cached.stashEntries.length > 0) stashEntries.set(cached.stashEntries);
+      if (cached.projectScripts.length > 0) projectScriptsData.set(cached.projectScripts);
+    });
+  }
+
+  gitLoading.set(true);
+
+  // Tier 1 (fast): status + diff settle and render immediately without waiting for slow PR/log calls.
+  try {
+    const [statusRes, diffRes] = await Promise.allSettled([
+      gitStatus(path, reqOpts),
+      gitDiff({ path, mode, ...(mode === "branch" && baseRef ? { baseRef } : {}) }, reqOpts),
     ]);
-    if (
-      !isGitRefreshFresh({
-        seq,
-        currentSeq: gitRefreshSeq,
-        sessionId,
-        currentSessionId: activeSessionId(),
-        checkoutPath: path,
-        currentCheckoutPath: activeCheckoutPath(),
-      })
-    ) {
-      return;
-    }
-    const resolved = resolveGitRefreshSettlement({
+    if (!isFresh()) return;
+
+    const fastResolved = resolveGitRefreshSettlement({
       status: statusRes,
-      repo: repoRes,
+      repo: { status: "rejected" },
       diff: diffRes,
-      log: logRes,
-      pr: prRes,
-      stash: stashRes,
-      scripts: scriptsRes,
+      log: { status: "rejected" },
+      pr: { status: "rejected" },
+      stash: { status: "rejected" },
+      scripts: { status: "rejected" },
       currentStatus: gitStatusData(),
       currentSelectedPaths: selectedStagePaths(),
       mode,
     });
-    batch(() => {
-      if (resolved.gitStatus !== undefined) gitStatusData.set(resolved.gitStatus);
-      if (resolved.gitRepo !== undefined) gitRepoData.set(resolved.gitRepo);
-      gitDiffData.set(resolved.gitDiff);
-      gitDiffError.set(resolved.gitDiffError);
-      gitCommitsData.set(resolved.gitCommits);
-      if (resolved.prStatus !== undefined) prStatusData.set(resolved.prStatus);
-      if (resolved.stashEntries !== undefined) stashEntries.set(resolved.stashEntries);
-      if (resolved.projectScripts !== undefined) projectScriptsData.set(resolved.projectScripts);
-      selectedStagePaths.set(resolved.selectedStagePaths);
+    writeGitSwr(path, {
+      ...(fastResolved.gitStatus !== undefined ? { gitStatus: fastResolved.gitStatus } : {}),
+      gitDiff: fastResolved.gitDiff,
+      gitDiffMode: mode,
+      gitDiffError: fastResolved.gitDiffError,
     });
-  } catch {
-    // Non-Git directories or transient errors leave Git UI hidden cleanly.
+    batch(() => {
+      if (fastResolved.gitStatus !== undefined) gitStatusData.set(fastResolved.gitStatus);
+      gitDiffData.set(fastResolved.gitDiff);
+      gitDiffError.set(fastResolved.gitDiffError);
+      selectedStagePaths.set(fastResolved.selectedStagePaths);
+    });
+  } catch (error) {
+    if (isAbortError(error)) return;
   } finally {
     if (seq === gitRefreshSeq) gitLoading.set(false);
   }
+
+  if (!isFresh()) return;
+
+  // Tier 2 (deferred): settle independently so slow gh pr / log never blocks branch or diff UI.
+  const wantHeavy = Boolean(inspectorOpen() || options?.includeDeferred || options?.forceNetwork);
+  const wantRepo = wantHeavy || !readGitSwr(path)?.gitRepo;
+
+  if (wantRepo) {
+    void gitRepoInfo(path, reqOpts)
+      .then((repo) => {
+        if (!isFresh()) return;
+        writeGitSwr(path, { gitRepo: repo });
+        gitRepoData.set(repo);
+      })
+      .catch(() => {});
+  }
+
+  if (!wantHeavy) return;
+
+  const now = Date.now();
+  const cachedPr = !options?.forceNetwork ? prStatusCache.get(path) : undefined;
+  const cachedScripts = !options?.forceNetwork ? scriptsCache.get(path) : undefined;
+
+  void gitLog(path, 15, reqOpts)
+    .then((logRes) => {
+      if (!isFresh()) return;
+      writeGitSwr(path, { gitCommits: logRes.commits });
+      gitCommitsData.set(logRes.commits);
+    })
+    .catch(() => {});
+
+  void gitStash({ path, action: "list" }, reqOpts)
+    .then((stashRes) => {
+      if (!isFresh()) return;
+      const entries = stashRes.entries ?? [];
+      writeGitSwr(path, { stashEntries: entries });
+      stashEntries.set(entries);
+    })
+    .catch(() => {});
+
+  const prPromise = cachedPr && now - cachedPr.fetchedAt < PR_CACHE_TTL_MS
+    ? Promise.resolve(cachedPr.value)
+    : gitPrStatus(path, reqOpts)
+        .then((res) => {
+          prStatusCache.set(path, { value: res, fetchedAt: Date.now() });
+          return res;
+        })
+        .catch(() => ({ hasPr: false }) as PullRequestStatus);
+  void prPromise.then((pr) => {
+    if (!isFresh()) return;
+    writeGitSwr(path, { prStatus: pr });
+    prStatusData.set(pr);
+  });
+
+  const scriptsPromise = cachedScripts && now - cachedScripts.fetchedAt < SCRIPTS_CACHE_TTL_MS
+    ? Promise.resolve(cachedScripts.value)
+    : gitDiscoverScripts(path, reqOpts)
+        .then((res) => {
+          scriptsCache.set(path, { value: res.scripts, fetchedAt: Date.now() });
+          return res.scripts;
+        })
+        .catch(() => [] as readonly ProjectScript[]);
+  void scriptsPromise.then((scripts) => {
+    if (!isFresh()) return;
+    writeGitSwr(path, { projectScripts: scripts });
+    projectScriptsData.set(scripts);
+  });
 }
 
-export async function checkoutGitBranch(branch: string): Promise<boolean> {
+export async function checkoutGitBranch(branch: string, force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || gitActionBusy()) return false;
   gitActionBusy.set(true);
@@ -213,14 +398,17 @@ export async function checkoutGitBranch(branch: string): Promise<boolean> {
       path,
       branch,
       activeSessionIds: activeWorkingSessionIds(),
+      ...(force ? { force: true } : {}),
     });
+    invalidateWorkspaceFileIndex(path);
     gitStatusData.set(statusInfo);
-    gitActionMessage.set(`已切换到分支 ${statusInfo.branch ?? branch}`);
-    await refreshGitForActive();
+    const msg = `已切换到分支 ${statusInfo.branch ?? branch}`;
+    gitActionMessage.set(msg);
+    showToast(msg, { tone: "primary" });
+    await refreshGitForActive({ includeDeferred: true });
     return true;
   } catch (error) {
-    const message = errorText(error);
-    gitActionError.set(message);
+    const message = handleGitActionError(error, force ? undefined : () => void checkoutGitBranch(branch, true));
     lastError.set(message);
     return false;
   } finally {
@@ -242,9 +430,10 @@ export async function selectCommitForDiff(hash: string | undefined): Promise<voi
   selectedCommitHash.set(hash);
   if (!hash || !path) {
     selectedCommitPatch.set("");
+    commitDiffLoading.set(false);
     return;
   }
-  gitLoading.set(true);
+  commitDiffLoading.set(true);
   try {
     const res = await gitCommitDiff(path, hash);
     if (selectedCommitHash() === hash) {
@@ -254,7 +443,7 @@ export async function selectCommitForDiff(hash: string | undefined): Promise<voi
     selectedCommitPatch.set("");
     gitActionError.set(errorText(error));
   } finally {
-    gitLoading.set(false);
+    commitDiffLoading.set(false);
   }
 }
 
@@ -266,7 +455,7 @@ export async function removeRepoWorktree(worktreePath: string): Promise<boolean>
   try {
     await gitRemoveWorktree({ worktreePath, repoRoot });
     gitActionMessage.set(`已移除工作树 ${worktreePath.split("/").pop() ?? worktreePath}`);
-    await refreshGitForActive();
+    await refreshGitForActive({ includeDeferred: true });
     return true;
   } catch (error) {
     gitActionError.set(errorText(error));
@@ -276,7 +465,7 @@ export async function removeRepoWorktree(worktreePath: string): Promise<boolean>
   }
 }
 
-export async function createActiveGitBranch(branch: string): Promise<boolean> {
+export async function createActiveGitBranch(branch: string, force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || !branch.trim() || gitActionBusy()) return false;
   gitActionBusy.set(true);
@@ -287,63 +476,61 @@ export async function createActiveGitBranch(branch: string): Promise<boolean> {
       path,
       branch: branch.trim(),
       activeSessionIds: activeWorkingSessionIds(),
+      ...(force ? { force: true } : {}),
     });
+    invalidateWorkspaceFileIndex(path);
     gitStatusData.set(statusInfo);
     const msg = `已创建并切换到分支 ${statusInfo.branch ?? branch.trim()}`;
     gitActionMessage.set(msg);
     showToast(msg, { tone: "primary" });
-    await refreshGitForActive();
+    await refreshGitForActive({ includeDeferred: true });
     return true;
   } catch (error) {
-    const message = errorText(error);
-    gitActionError.set(message);
-    showToast(message, { tone: "danger" });
+    handleGitActionError(error, force ? undefined : () => void createActiveGitBranch(branch, true));
     return false;
   } finally {
     gitActionBusy.set(false);
   }
 }
 
-export async function pullActiveGit(): Promise<boolean> {
+export async function pullActiveGit(force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || gitActionBusy()) return false;
   gitActionBusy.set(true);
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
-    const res = await gitPull(path);
+    const res = await gitPull(path, force);
+    invalidateWorkspaceFileIndex(path);
     const msg = res.output.split("\n")[0] || "已拉取最新代码";
     gitActionMessage.set(msg);
     showToast(msg, { tone: "primary" });
-    await refreshGitForActive();
+    await refreshGitForActive({ includeDeferred: true });
     return true;
   } catch (error) {
-    const message = errorText(error);
-    gitActionError.set(message);
-    showToast(message, { tone: "danger" });
+    handleGitActionError(error, force ? undefined : () => void pullActiveGit(true));
     return false;
   } finally {
     gitActionBusy.set(false);
   }
 }
 
-export async function stashActiveGit(action: "push" | "pop", message?: string): Promise<boolean> {
+export async function stashActiveGit(action: "push" | "pop", message?: string, force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || gitActionBusy()) return false;
   gitActionBusy.set(true);
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
-    const res = await gitStash({ path, action, message });
+    const res = await gitStash({ path, action, message, ...(force ? { force: true } : {}) });
+    invalidateWorkspaceFileIndex(path);
     const msg = res.output?.split("\n")[0] || (action === "push" ? "已暂存工作区变更" : "已恢复最近暂存");
     gitActionMessage.set(msg);
     showToast(msg, { tone: "primary" });
-    await refreshGitForActive();
+    await refreshGitForActive({ includeDeferred: true });
     return true;
   } catch (error) {
-    const err = errorText(error);
-    gitActionError.set(err);
-    showToast(err, { tone: "danger" });
+    handleGitActionError(error, force ? undefined : () => void stashActiveGit(action, message, true));
     return false;
   } finally {
     gitActionBusy.set(false);
@@ -385,10 +572,11 @@ export async function saveEditedWorkspaceFile(filePath: string, content: string)
   if (!rootPath || !normalizedPath) return false;
   filesLoading.set(true);
   try {
-    await gatewayWriteFile({ rootPath, filePath: normalizedPath, content });
+    const res = await gatewayWriteFile({ rootPath, filePath: normalizedPath, content });
+    invalidateWorkspaceFileIndex(rootPath);
     const current = filePreview();
     if (current && (current.path === filePath || normalizeWorkspaceFilePath(current.path, rootPath) === normalizedPath)) {
-      filePreview.set({ ...current, path: normalizedPath, content, sizeBytes: content.length });
+      filePreview.set({ ...current, path: normalizedPath, content, sizeBytes: res.sizeBytes });
     }
     showToast(`已保存 ${normalizedPath.split("/").pop() ?? normalizedPath}`, { tone: "primary" });
     void refreshGitForActive();
@@ -427,9 +615,10 @@ export async function commitActiveGit(message: string): Promise<boolean> {
       ...(scope.paths ? { paths: scope.paths } : {}),
     });
     selectedStagePaths.set([]);
+    invalidateWorkspaceFileIndex(path);
     gitActionMessage.set(`已提交 ${result.commitHash}`);
     showToast(`已提交 ${result.commitHash}`, { tone: "primary" });
-    await refreshGitForActive();
+    await refreshGitForActive({ includeDeferred: true });
     return true;
   } catch (error) {
     const msg = errorText(error);
@@ -486,22 +675,21 @@ export async function createActiveGitPr(input: { title: string; body?: string; b
   }
 }
 
-export async function discardActiveGitFile(filePath: string): Promise<boolean> {
+export async function discardActiveGitFile(filePath: string, force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || !filePath.trim() || gitActionBusy()) return false;
   gitActionBusy.set(true);
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
-    await gitDiscardFile({ path, filePath: filePath.trim() });
+    await gitDiscardFile({ path, filePath: filePath.trim(), ...(force ? { force: true } : {}) });
+    invalidateWorkspaceFileIndex(path);
     gitActionMessage.set(`已丢弃更改：${filePath}`);
     if (selectedDiffPath() === filePath) selectedDiffPath.set(undefined);
-    await refreshGitForActive();
+    await refreshGitForActive({ includeDeferred: true });
     return true;
   } catch (error) {
-    const message = errorText(error);
-    gitActionError.set(message);
-    showToast(message, { tone: "danger" });
+    handleGitActionError(error, force ? undefined : () => void discardActiveGitFile(filePath, true));
     return false;
   } finally {
     gitActionBusy.set(false);
@@ -597,9 +785,8 @@ export async function restoreCheckpoint(checkpointId: string): Promise<void> {
 
 export async function loadWorkspaceDirectory(dirPath?: string, asRoot = false): Promise<void> {
   const id = activeSessionId();
-  if (!id) return;
-  const fallbackRoot = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || activeThreadMeta()?.workspace;
-  const useGateway = isPtyThread(id) || connectionState() !== "online";
+  const fallbackRoot = activeCheckoutPath();
+  const useGateway = !id || isPtyThread(id) || connectionState() !== "online";
   if (useGateway && !fallbackRoot) return;
   const seq = ++filesListSeq;
   filesLoading.set(true);
@@ -607,7 +794,7 @@ export async function loadWorkspaceDirectory(dirPath?: string, asRoot = false): 
     const listing: WorkspaceDirectoryListingDto = useGateway
       ? await gatewayListFiles({ rootPath: fallbackRoot!, ...(dirPath ? { dirPath } : {}) })
       : await client.rpc<WorkspaceDirectoryListingDto>("listWorkspaceEntries", {
-          sessionId: id,
+          sessionId: id!,
           ...(dirPath ? { path: dirPath } : {}),
         });
     if (seq !== filesListSeq || activeSessionId() !== id) return;
@@ -632,12 +819,17 @@ export async function loadWorkspaceDirectory(dirPath?: string, asRoot = false): 
   }
 }
 
+function recordRecentOpenedFile(relPath: string): void {
+  const cleaned = relPath.trim();
+  if (!cleaned) return;
+  recentOpenedFiles.set([cleaned, ...recentOpenedFiles().filter((p) => p !== cleaned)].slice(0, 24));
+}
+
 export async function openWorkspaceFile(path: string): Promise<void> {
   const id = activeSessionId();
-  if (!id) return;
-  const fallbackRoot = fileRootPath() || activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || activeThreadMeta()?.workspace;
+  const fallbackRoot = fileRootPath() || activeCheckoutPath();
   const normalizedPath = normalizeWorkspaceFilePath(path, fallbackRoot);
-  const useGateway = isPtyThread(id) || connectionState() !== "online";
+  const useGateway = !id || isPtyThread(id) || connectionState() !== "online";
   if (useGateway && !fallbackRoot) return;
   const seq = ++filePreviewSeq;
   selectedFilePath.set(normalizedPath);
@@ -646,12 +838,13 @@ export async function openWorkspaceFile(path: string): Promise<void> {
     const preview: WorkspaceFilePreviewDto = useGateway
       ? await gatewayReadFile({ rootPath: fallbackRoot!, filePath: normalizedPath })
       : await client.rpc<WorkspaceFilePreviewDto>("readWorkspaceFile", {
-          sessionId: id,
+          sessionId: id!,
           path: normalizedPath,
         });
     if (seq === filePreviewSeq && selectedFilePath() === normalizedPath) {
       const displayPath = normalizeWorkspaceFilePath(preview.path || normalizedPath, fallbackRoot);
       filePreview.set({ ...preview, path: displayPath });
+      recordRecentOpenedFile(displayPath);
     }
   } catch (error) {
     if (seq === filePreviewSeq) lastError.set(errorText(error));
@@ -660,23 +853,55 @@ export async function openWorkspaceFile(path: string): Promise<void> {
   }
 }
 
-export function resetFilesForSession(): void {
+export async function openWorkspaceFileAtLine(path: string, line?: number): Promise<void> {
+  const normalizedLine = typeof line === "number" && Number.isFinite(line) && line > 0
+    ? Math.floor(line)
+    : undefined;
   batch(() => {
-    fileEntriesByDir.set({});
-    fileRootPath.set("");
-    fileExpandedDirs.set([]);
+    openReview("files");
+    pendingJumpLine.set(normalizedLine);
+  });
+  await openWorkspaceFile(path);
+}
+
+export function resetFilesForSession(): void {
+  const nextCheckout = activeCheckoutPath();
+  const cachedGit = readGitSwr(nextCheckout);
+  const sameFileRoot = Boolean(nextCheckout && fileRootPath() && fileRootPath() === nextCheckout);
+  batch(() => {
+    if (!sameFileRoot) {
+      fileEntriesByDir.set({});
+      fileRootPath.set("");
+      fileExpandedDirs.set([]);
+    }
     selectedFilePath.set(undefined);
     filePreview.set(undefined);
+    pendingJumpLine.set(undefined);
     selectedDiffPath.set(undefined);
     selectedStagePaths.set([]);
     selectedCheckpointId.set(undefined);
     checkpointDiffText.set("");
     checkpoints.set([]);
-    gitStatusData.set(undefined);
-    gitRepoData.set(undefined);
-    gitDiffData.set(undefined);
-    gitDiffError.set(undefined);
-    gitCommitsData.set([]);
+    if (cachedGit) {
+      gitStatusData.set(cachedGit.gitStatus);
+      gitRepoData.set(cachedGit.gitRepo);
+      const mode = changesSourceMode() === "branch" ? "branch" : "working";
+      gitDiffData.set(cachedGit.gitDiffMode === mode ? cachedGit.gitDiff : undefined);
+      gitDiffError.set(cachedGit.gitDiffMode === mode ? cachedGit.gitDiffError : undefined);
+      gitCommitsData.set(cachedGit.gitCommits);
+      prStatusData.set(cachedGit.prStatus);
+      stashEntries.set(cachedGit.stashEntries);
+      projectScriptsData.set(cachedGit.projectScripts);
+    } else {
+      gitStatusData.set(undefined);
+      gitRepoData.set(undefined);
+      gitDiffData.set(undefined);
+      gitDiffError.set(undefined);
+      gitCommitsData.set([]);
+      prStatusData.set(undefined);
+      stashEntries.set([]);
+      projectScriptsData.set([]);
+    }
     selectedCommitHash.set(undefined);
     selectedCommitPatch.set("");
     gitActionMessage.set(undefined);
@@ -709,6 +934,109 @@ export function insertFilePathIntoComposer(path: string): void {
   const current = composerText();
   const ref = `@${path}`;
   composerText.set(current.trim().length > 0 ? `${current.trimEnd()} ${ref} ` : `${ref} `);
+}
+
+export function citeFileSelectionIntoComposer(
+  path: string,
+  range?: { readonly startLine: number; readonly endLine?: number },
+  snippet?: string,
+): void {
+  const cleanPath = path.trim();
+  if (!cleanPath) return;
+  let ref = `@${cleanPath}`;
+  if (range && Number.isFinite(range.startLine) && range.startLine > 0) {
+    const start = Math.floor(range.startLine);
+    const end = range.endLine && Number.isFinite(range.endLine) && range.endLine > start
+      ? Math.floor(range.endLine)
+      : undefined;
+    ref = end ? `@${cleanPath}:L${start}-L${end}` : `@${cleanPath}:L${start}`;
+  }
+  const trimmedSnippet = snippet?.trim();
+  if (trimmedSnippet) {
+    const extMatch = cleanPath.match(/\.([a-z0-9]+)$/i);
+    const lang = extMatch ? extMatch[1]!.toLowerCase() : "";
+    insertTextIntoComposer(`${ref}\n\`\`\`${lang}\n${trimmedSnippet}\n\`\`\`\n`, {
+      focus: true,
+      separator: "\n",
+    });
+  } else {
+    insertTextIntoComposer(`${ref} `, { focus: true, separator: " " });
+  }
+  if (stageMode() === "terminal") {
+    setStageMode("split");
+  }
+}
+
+export async function searchWorkspaceFilesFast(
+  rootPath: string,
+  query: string,
+  options?: {
+    readonly limit?: number;
+    readonly signal?: AbortSignal;
+    readonly modifiedPaths?: readonly string[];
+    readonly recentPaths?: readonly string[];
+  },
+): Promise<{ readonly files: readonly string[]; readonly total: number; readonly fromCache: boolean }> {
+  const trimmedRoot = rootPath.trim();
+  const limit = options?.limit ?? 40;
+  if (!trimmedRoot) return { files: [], total: 0, fromCache: true };
+
+  const modifiedPaths = options?.modifiedPaths ?? (gitDiffData()?.files.map((f) => f.path) ?? []);
+  const recentPaths = options?.recentPaths ?? recentOpenedFiles();
+
+  const refreshIndex = (): Promise<void> => {
+    const existing = fileIndexInFlight.get(trimmedRoot);
+    if (existing) return existing;
+    const req = gatewaySearchFiles(
+      { rootPath: trimmedRoot, query: "", limit: DEFAULT_FILE_INDEX_LIMIT },
+      options?.signal ? { signal: options.signal } : undefined,
+    )
+      .then((res) => {
+        fileIndexCache = setCachedFileIndex(fileIndexCache, {
+          rootPath: trimmedRoot,
+          files: res.files,
+          total: res.total,
+          truncated: res.truncated === true || res.total > res.files.length,
+          indexVersion: res.indexVersion,
+        });
+      })
+      .finally(() => {
+        fileIndexInFlight.delete(trimmedRoot);
+      });
+    fileIndexInFlight.set(trimmedRoot, req);
+    return req;
+  };
+
+  let entry = getCachedFileIndex(fileIndexCache, trimmedRoot);
+  if (entry) {
+    if (!isFileIndexFresh(entry)) {
+      // Stale-while-revalidate in background.
+      void refreshIndex().catch(() => {});
+    }
+    if (!entry.truncated || query.trim().length === 0) {
+      const filtered = fuzzyFilterFiles(entry.files, query, { limit, modifiedPaths, recentPaths });
+      return { files: filtered.files, total: filtered.total, fromCache: true };
+    }
+    // Truncated huge repo with active query: fall back to cancellable server search.
+    const serverRes = await gatewaySearchFiles(
+      { rootPath: trimmedRoot, query, limit },
+      options?.signal ? { signal: options.signal } : undefined,
+    );
+    return { files: serverRes.files, total: serverRes.total, fromCache: false };
+  }
+
+  // First-time cold index fetch.
+  await refreshIndex();
+  entry = getCachedFileIndex(fileIndexCache, trimmedRoot);
+  if (entry && (!entry.truncated || query.trim().length === 0)) {
+    const filtered = fuzzyFilterFiles(entry.files, query, { limit, modifiedPaths, recentPaths });
+    return { files: filtered.files, total: filtered.total, fromCache: false };
+  }
+  const serverRes = await gatewaySearchFiles(
+    { rootPath: trimmedRoot, query, limit },
+    options?.signal ? { signal: options.signal } : undefined,
+  );
+  return { files: serverRes.files, total: serverRes.total, fromCache: false };
 }
 
 export async function refreshUsageStats(workspacePath?: string): Promise<void> {

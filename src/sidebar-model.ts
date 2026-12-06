@@ -886,3 +886,190 @@ export function transitionSelectSessionWithDraft<TImage = unknown>(
     drafts: nextDrafts,
   };
 }
+
+export const MAX_PERSISTED_DRAFTS = 50;
+export const MAX_PERSISTED_DRAFT_CHARS = 32 * 1024;
+export const MAX_PERSISTED_RECENT_PROMPTS = 12;
+
+export interface PersistedDraftEntry {
+  readonly sessionId: string;
+  readonly text: string;
+}
+
+export interface PersistedComposerPayload {
+  readonly version: 1;
+  readonly drafts: readonly PersistedDraftEntry[];
+  readonly recentPrompts: readonly string[];
+}
+
+export interface SerializeDraftStoreOptions {
+  readonly maxEntries?: number;
+  readonly maxTotalChars?: number;
+  readonly activeSessionId?: string;
+  readonly activeText?: string;
+  readonly recentPrompts?: readonly string[];
+}
+
+/**
+ * Serializes per-session text drafts with bounded LRU order (most recently touched last)
+ * and total character cap so browser Storage stays compact and fast across reloads.
+ */
+export function serializeDraftStore<TImage = unknown>(
+  store: SessionDraftStore<TImage>,
+  options: SerializeDraftStoreOptions = {},
+): PersistedComposerPayload {
+  const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? MAX_PERSISTED_DRAFTS));
+  const maxTotalChars = Math.max(256, Math.floor(options.maxTotalChars ?? MAX_PERSISTED_DRAFT_CHARS));
+
+  const ordered = new Map<string, string>();
+  for (const [sid, raw] of store.textBySession.entries()) {
+    const id = sid.trim();
+    if (!id || raw.trim().length === 0) continue;
+    ordered.set(id, raw);
+  }
+  const activeId = options.activeSessionId?.trim();
+  if (activeId) {
+    ordered.delete(activeId);
+    if (options.activeText && options.activeText.trim().length > 0) {
+      ordered.set(activeId, options.activeText);
+    }
+  }
+
+  // Keep most-recent entries up to both maxEntries and maxTotalChars budget.
+  const allEntries = Array.from(ordered.entries());
+  const selectedRev: PersistedDraftEntry[] = [];
+  let totalChars = 0;
+  for (let i = allEntries.length - 1; i >= 0 && selectedRev.length < maxEntries; i -= 1) {
+    const [sessionId, rawText] = allEntries[i]!;
+    const remaining = maxTotalChars - totalChars;
+    if (remaining <= 0) break;
+    const text = rawText.length > remaining ? rawText.slice(0, remaining) : rawText;
+    if (text.trim().length === 0) continue;
+    selectedRev.push({ sessionId, text });
+    totalChars += text.length;
+  }
+  selectedRev.reverse();
+
+  const seenPrompts = new Set<string>();
+  const recentPrompts: string[] = [];
+  for (const item of options.recentPrompts ?? []) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seenPrompts.has(trimmed)) continue;
+    seenPrompts.add(trimmed);
+    recentPrompts.push(trimmed.slice(0, 2000));
+    if (recentPrompts.length >= MAX_PERSISTED_RECENT_PROMPTS) break;
+  }
+
+  return {
+    version: 1,
+    drafts: selectedRev,
+    recentPrompts,
+  };
+}
+
+export interface DeserializeDraftStoreResult<TImage = unknown> {
+  readonly drafts: SessionDraftStore<TImage>;
+  readonly recentPrompts: readonly string[];
+}
+
+export function deserializeDraftStore<TImage = unknown>(
+  raw: unknown,
+  options?: { readonly maxEntries?: number; readonly maxTotalChars?: number },
+): DeserializeDraftStoreResult<TImage> {
+  const empty: DeserializeDraftStoreResult<TImage> = {
+    drafts: createSessionDraftStore<TImage>(),
+    recentPrompts: [],
+  };
+  if (!raw || typeof raw !== "object") return empty;
+  const maxEntries = Math.max(1, Math.floor(options?.maxEntries ?? MAX_PERSISTED_DRAFTS));
+  const maxTotalChars = Math.max(256, Math.floor(options?.maxTotalChars ?? MAX_PERSISTED_DRAFT_CHARS));
+  const record = raw as {
+    drafts?: unknown;
+    recentPrompts?: unknown;
+  };
+
+  const textBySession = new Map<string, string>();
+  const rawEntries: PersistedDraftEntry[] = [];
+  if (Array.isArray(record.drafts)) {
+    for (const entry of record.drafts) {
+      if (!entry || typeof entry !== "object") continue;
+      const sid = (entry as { sessionId?: unknown }).sessionId;
+      const text = (entry as { text?: unknown }).text;
+      if (typeof sid !== "string" || typeof text !== "string") continue;
+      const id = sid.trim();
+      if (!id || text.trim().length === 0) continue;
+      rawEntries.push({ sessionId: id, text });
+    }
+  } else if (record.drafts && typeof record.drafts === "object") {
+    for (const [sid, text] of Object.entries(record.drafts as Record<string, unknown>)) {
+      if (typeof text !== "string") continue;
+      const id = sid.trim();
+      if (!id || text.trim().length === 0) continue;
+      rawEntries.push({ sessionId: id, text });
+    }
+  }
+
+  const keptRev: PersistedDraftEntry[] = [];
+  const seenIds = new Set<string>();
+  let totalChars = 0;
+  for (let i = rawEntries.length - 1; i >= 0 && keptRev.length < maxEntries; i -= 1) {
+    const entry = rawEntries[i]!;
+    if (seenIds.has(entry.sessionId)) continue;
+    const remaining = maxTotalChars - totalChars;
+    if (remaining <= 0) break;
+    const text = entry.text.length > remaining ? entry.text.slice(0, remaining) : entry.text;
+    if (text.trim().length === 0) continue;
+    seenIds.add(entry.sessionId);
+    keptRev.push({ sessionId: entry.sessionId, text });
+    totalChars += text.length;
+  }
+  keptRev.reverse();
+  for (const entry of keptRev) {
+    textBySession.set(entry.sessionId, entry.text);
+  }
+
+  const seenPrompts = new Set<string>();
+  const recentPrompts: string[] = [];
+  if (Array.isArray(record.recentPrompts)) {
+    for (const item of record.recentPrompts) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (!trimmed || seenPrompts.has(trimmed)) continue;
+      seenPrompts.add(trimmed);
+      recentPrompts.push(trimmed.slice(0, 2000));
+      if (recentPrompts.length >= MAX_PERSISTED_RECENT_PROMPTS) break;
+    }
+  }
+
+  return {
+    drafts: {
+      textBySession,
+      imagesBySession: new Map(),
+    },
+    recentPrompts,
+  };
+}
+
+export function getDraftSessionIds<TImage = unknown>(
+  store: SessionDraftStore<TImage>,
+  activeSessionId?: string,
+  activeText?: string,
+  activeImageCount = 0,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const [sid, text] of store.textBySession.entries()) {
+    if (text.trim().length > 0) ids.add(sid);
+  }
+  for (const [sid, images] of store.imagesBySession.entries()) {
+    if (images.length > 0) ids.add(sid);
+  }
+  if (activeSessionId) {
+    if ((activeText && activeText.trim().length > 0) || activeImageCount > 0) {
+      ids.add(activeSessionId);
+    } else {
+      ids.delete(activeSessionId);
+    }
+  }
+  return ids;
+}
