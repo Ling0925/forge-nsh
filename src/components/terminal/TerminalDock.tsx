@@ -21,11 +21,24 @@ import {
 } from "../../pty-store";
 import { projectScriptsData } from "../../review-store";
 import { activeSessionId, activeSnapshot, activeThreadMeta, isPtyThread, workspace } from "../../store";
-import { focusRingClass, motionClasses, textClasses } from "../../theme";
-import { Button } from "../../ui/button";
+import { focusRingClass, motionClasses } from "../../theme";
 import { Icon } from "../../ui/icon";
 import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
 import { TerminalPane } from "./TerminalPane";
+
+function termBtnClass(regular: boolean, active = false): string {
+  return `group flex-row items-center justify-center gap-1.5 rounded-(--radius) border border-transparent px-2.5 py-1 ${
+    regular ? "min-h-8" : "min-h-9"
+  } ${motionClasses.color} ${focusRingClass} ${
+    active ? "bg-terminal-border text-terminal-fg" : "bg-transparent text-terminal-muted hover:bg-terminal-border hover:text-terminal-fg"
+  } disabled:opacity-50`;
+}
+
+function termIconBtnClass(regular: boolean): string {
+  return `group ${
+    regular ? "size-8 min-h-8" : "size-9 min-h-9"
+  } shrink-0 items-center justify-center rounded-(--radius) border border-transparent bg-transparent p-0 hover:bg-terminal-border active:bg-terminal-border ${motionClasses.color} ${focusRingClass} disabled:opacity-50`;
+}
 
 export function TerminalDock(props: { full?: boolean }) {
   const isRegular = () => horizontalSizeClass() === "regular";
@@ -132,36 +145,39 @@ export function TerminalDock(props: { full?: boolean }) {
         placement={isRegular() ? "top" : "bottom"}
         align="end"
         accessibilityLabel="新建终端或 CLI 代理"
-        trigger={<Icon name="plus" size="xs" tone="default" />}
+        triggerClass={termIconBtnClass(isRegular())}
+        trigger={<Icon name="plus" size="xs" tone="inverse" class="opacity-80 group-hover:opacity-100" />}
       />
       <If when={isRegular() && !isPurePty()}>
-        <Button
-          variant="ghost"
-          size="xs"
-          label={props.full ? "分栏" : "全屏"}
+        <BaseButton
           onPress={() => setStageMode(props.full ? "split" : "terminal")}
-        />
+          accessibilityLabel={props.full ? "切换为分栏视图" : "切换为全屏终端"}
+          class={termBtnClass(isRegular())}
+        >
+          <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+            {props.full ? "分栏" : "全屏"}
+          </Text>
+        </BaseButton>
       </If>
       <If when={!isPurePty()}>
-        <Button
-          variant="ghost"
-          size="icon"
+        <BaseButton
           onPress={() => setStageMode("chat")}
           accessibilityLabel="收起终端面板"
           tooltip="收起终端面板，后台进程保持运行 (⌘`)"
+          class={termIconBtnClass(isRegular())}
         >
-          <Icon name="chevron-down" size="xs" tone="muted" />
-        </Button>
+          <Icon name="chevron-down" size="xs" tone="inverse" class="opacity-70 group-hover:opacity-100" />
+        </BaseButton>
       </If>
     </View>
   );
 
   return (
-    <View class="h-full min-h-0 w-full flex-1 bg-background">
+    <View class="h-full min-h-0 w-full flex-1 border-t border-terminal-border bg-terminal-bg text-terminal-fg">
       <If when={!singleUnifiedPane()}>
         <View
-          class={`flex-row items-center justify-between gap-1.5 border-b border-border-subtle bg-sidebar ${
-            isRegular() ? "border-t px-3 py-1.5" : "px-2 py-1"
+          class={`flex-row items-center justify-between gap-1.5 border-b border-terminal-border bg-terminal-bg ${
+            isRegular() ? "px-3 py-1" : "px-2.5 py-1"
           }`}
           style={{ minHeight: isRegular() ? 36 : 40 }}
         >
@@ -174,7 +190,7 @@ export function TerminalDock(props: { full?: boolean }) {
                     ? (focusedSide() === "secondary" ? secondaryId() === pane().id : primaryId() === pane().id)
                     : primaryId() === pane().id;
                 return (
-                  <View class="flex-row items-center">
+                  <View class="flex-row items-center gap-0.5">
                     <BaseButton
                       selected={selected()}
                       onPress={() => {
@@ -189,84 +205,87 @@ export function TerminalDock(props: { full?: boolean }) {
                         }
                       }}
                       accessibilityLabel={`切换到终端 ${pane().title}`}
-                      class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${
+                      class={`group flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${
                         isRegular() ? "min-h-8" : "min-h-9"
                       } ${motionClasses.color} ${focusRingClass} ${
-                        selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
+                        selected() ? "bg-terminal-border text-terminal-fg" : "bg-transparent text-terminal-muted hover:bg-terminal-border/60 hover:text-terminal-fg"
                       }`}
                     >
                       <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane().state)}`} />
-                      <Text class={`text-[12px] leading-4 ${selected() ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
+                      <Text class={`text-[12px] leading-4 ${selected() ? "font-semibold text-terminal-fg" : "text-terminal-muted group-hover:text-terminal-fg"}`}>
                         {pane().title}
                       </Text>
                     </BaseButton>
-                    <Button
-                      variant="ghost"
-                      size="icon"
+                    <BaseButton
                       disabled={isPaneBusy(pane().id)}
                       onPress={() => void closePane(pane().id)}
                       accessibilityLabel={`关闭终端 ${pane().title}`}
                       tooltip="关闭并结束终端进程"
+                      class={termIconBtnClass(isRegular())}
                     >
-                      <Icon name="close" size="xs" tone="muted" />
-                    </Button>
+                      <Icon name="close" size="xs" tone="inverse" class="opacity-65 group-hover:opacity-100" />
+                    </BaseButton>
                   </View>
                 );
               }}
             </Each>
             <If when={visiblePanes().length === 0}>
-              <Text class={textClasses.secondary}>暂无活跃终端</Text>
+              <Text class="text-[12px] leading-4 text-terminal-muted">暂无活跃终端</Text>
             </If>
           </Scroll>
 
           <View class="shrink-0 flex-row items-center gap-1">
             <If when={!isRegular() && primaryPane()?.exited === true}>
-              <Button
-                variant="ghost"
-                size="icon"
+              <BaseButton
                 disabled={isPaneBusy(primaryId())}
                 onPress={() => {
                   const id = primaryId();
                   if (id) void restartPaneById(id);
                 }}
                 accessibilityLabel="重启终端"
+                class={termIconBtnClass(isRegular())}
               >
-                <Icon name="refresh" size="xs" tone="accent" />
-              </Button>
+                <Icon name="refresh" size="xs" tone="inverse" class="opacity-85 group-hover:opacity-100" />
+              </BaseButton>
             </If>
             <If when={!isRegular() && (primaryPane()?.state === "done" || primaryPane()?.state === "blocked")}>
-              <Button
-                variant="ghost"
-                size="icon"
+              <BaseButton
                 onPress={() => {
                   const id = primaryId();
                   if (id) void settlePaneById(id);
                 }}
                 accessibilityLabel="标记终端已处理"
+                class={termIconBtnClass(isRegular())}
               >
-                <Icon name="check" size="xs" tone="accent" />
-              </Button>
+                <Icon name="check" size="xs" tone="inverse" class="opacity-85 group-hover:opacity-100" />
+              </BaseButton>
             </If>
             <If when={isRegular() && secondaryId() !== undefined}>
-              <Button
-                variant="ghost"
-                size="xs"
-                label="取消分屏"
+              <BaseButton
                 onPress={() => {
                   focusedSide.set("primary");
                   clearSplit();
                 }}
-              />
+                accessibilityLabel="取消分屏"
+                class={termBtnClass(isRegular())}
+              >
+                <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                  取消分屏
+                </Text>
+              </BaseButton>
             </If>
             <If when={isRegular() && primaryId() !== undefined}>
-              <Button
-                variant="ghost"
-                size="xs"
-                label={paneSplitAxis() === "horizontal" ? "左右分屏" : "上下分屏"}
+              <BaseButton
                 disabled={spawningPane()}
                 onPress={() => launchPreset("shell", paneSplitAxis())}
+                accessibilityLabel={paneSplitAxis() === "horizontal" ? "左右分屏" : "上下分屏"}
                 tooltip="分屏终端窗格 (⌘D)"
-              />
+                class={termBtnClass(isRegular())}
+              >
+                <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                  {paneSplitAxis() === "horizontal" ? "左右分屏" : "上下分屏"}
+                </Text>
+              </BaseButton>
             </If>
             {renderDockControls()}
           </View>
@@ -277,20 +296,32 @@ export function TerminalDock(props: { full?: boolean }) {
         when={primaryId() !== undefined}
         else={(
           <View class="flex-1 items-center justify-center gap-4 p-6">
-            <Text class={textClasses.secondary} style={{ textAlign: "center" }}>
+            <Text class="text-[13px] leading-5 text-terminal-muted" style={{ textAlign: "center" }}>
               在当前工作区启动持久化终端或 CLI 代理
             </Text>
             <View class="flex-row flex-wrap justify-center gap-2">
               <Each of={ptyPresets()} key={(p) => p.id}>
                 {(preset) => (
-                  <Button
-                    variant={preset().id === "shell" ? "primary" : "secondary"}
-                    size="sm"
-                    icon={preset().isAgent ? "sparkles" : "terminal"}
-                    label={preset().label}
+                  <BaseButton
                     disabled={spawningPane()}
                     onPress={() => launchPreset(preset().id)}
-                  />
+                    class={`flex-row items-center gap-2 rounded-(--radius) border px-3 py-1.5 ${
+                      isRegular() ? "min-h-8" : "min-h-9"
+                    } ${motionClasses.color} ${focusRingClass} ${
+                      preset().id === "shell"
+                        ? "border-transparent bg-primary text-primary-foreground hover:bg-primary-hover"
+                        : "border-terminal-border bg-terminal-border/60 text-terminal-fg hover:bg-terminal-border"
+                    } disabled:opacity-50`}
+                  >
+                    <Icon
+                      name={preset().isAgent ? "sparkles" : "terminal"}
+                      size="xs"
+                      tone="inverse"
+                    />
+                    <Text class={`text-[13px] font-medium leading-4 ${preset().id === "shell" ? "text-primary-foreground" : "text-terminal-fg"}`}>
+                      {preset().label}
+                    </Text>
+                  </BaseButton>
                 )}
               </Each>
             </View>
@@ -303,7 +334,7 @@ export function TerminalDock(props: { full?: boolean }) {
             <ResizablePanelGroup
               axis={paneSplitAxis()}
               class="min-h-0 flex-1"
-              handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
+              handleClass="bg-terminal-border group-hover:bg-terminal-muted group-active:bg-primary transition-colors"
             >
               <ResizablePanel minSize={180}>
                 <View

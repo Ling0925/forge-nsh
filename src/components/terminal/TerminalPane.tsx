@@ -22,12 +22,26 @@ import {
 } from "../../pty-store";
 import { formatTerminalHandoffPrompt } from "../../review-citation";
 import { activeSessionId, insertTextIntoComposer, isPtyThread } from "../../store";
-import { focusRingClass, intentRevealClass, motionClasses, textClasses } from "../../theme";
+import { focusRingClass, intentRevealClass, motionClasses } from "../../theme";
 import { showToast } from "../../toast";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
 import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
+
+function paneBtnClass(regular: boolean, active = false): string {
+  return `group flex-row items-center justify-center gap-1.5 rounded-(--radius) border border-transparent px-2.5 py-1 ${
+    regular ? "min-h-8" : "min-h-9"
+  } ${motionClasses.color} ${focusRingClass} ${
+    active ? "bg-terminal-border text-terminal-fg" : "bg-transparent text-terminal-muted hover:bg-terminal-border hover:text-terminal-fg"
+  } disabled:opacity-50`;
+}
+
+function paneIconBtnClass(regular: boolean): string {
+  return `group ${
+    regular ? "size-8 min-h-8" : "size-9 min-h-9"
+  } shrink-0 items-center justify-center rounded-(--radius) border border-transparent bg-transparent p-0 hover:bg-terminal-border active:bg-terminal-border ${motionClasses.color} ${focusRingClass} disabled:opacity-50`;
+}
 
 const MOBILE_QUICK_KEYS: readonly { label: string; seq: string; title: string }[] = [
   { label: "Esc", seq: "\x1b", title: "Esc 键" },
@@ -356,15 +370,13 @@ export function TerminalPane(props: {
     >
       <If when={props.compactHeader !== true}>
         <View
-          class={`flex-row items-center justify-between gap-2 border-b border-border-subtle px-2.5 py-1 ${
-            props.unifiedBar ? "border-t bg-sidebar" : "bg-surface-soft"
-          }`}
+          class="flex-row items-center justify-between gap-2 border-b border-terminal-border bg-terminal-bg px-3 py-1"
           style={{ minHeight: props.unifiedBar ? 36 : isRegular() ? 32 : 36 }}
         >
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
             <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane()?.state ?? "idle")}`} />
             <Text
-              class="text-[12px] font-semibold leading-4 text-foreground"
+              class="text-[12px] font-semibold leading-4 text-terminal-fg"
               style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
             >
               {pane()?.title ?? "终端"}
@@ -373,7 +385,7 @@ export function TerminalPane(props: {
               <Badge tone="danger" label={`退出 ${pane()!.exitCode}`} />
             </If>
             <Text
-              class={`${textClasses.secondary} min-w-0 flex-1 font-mono`}
+              class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-terminal-muted tabular-nums"
               style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
             >
               {connected() ? (ptyReasonLabelZh(pane()?.reason) || "终端会话") : "连接中…"}
@@ -386,96 +398,109 @@ export function TerminalPane(props: {
                 when={compactActions()}
                 else={(
                   <View
-                    class={`pointer-events-none absolute right-full top-0 bottom-0 mr-1 flex-row items-center gap-0.5 rounded-(--radius) pl-2 group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${
-                      props.unifiedBar ? "bg-sidebar" : "bg-surface-soft"
-                    } ${intentRevealClass}`}
+                    class={`pointer-events-none absolute right-full top-0 bottom-0 mr-1 flex-row items-center gap-0.5 rounded-(--radius) bg-terminal-bg pl-2 group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`}
                   >
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      label={copiedTail() ? "已复制" : "复制"}
+                    <BaseButton
                       onPress={() => void copyScreenTail()}
                       tooltip="复制最近终端输出"
-                    />
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      label="清屏"
+                      accessibilityLabel={copiedTail() ? "已复制" : "复制"}
+                      class={paneBtnClass(isRegular())}
+                    >
+                      <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                        {copiedTail() ? "已复制" : "复制"}
+                      </Text>
+                    </BaseButton>
+                    <BaseButton
                       onPress={() => termRef?.reset()}
                       tooltip="清空终端显示缓冲"
-                    />
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      label="A-"
+                      accessibilityLabel="清屏"
+                      class={paneBtnClass(isRegular())}
+                    >
+                      <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                        清屏
+                      </Text>
+                    </BaseButton>
+                    <BaseButton
                       onPress={() => adjustTerminalFontSize(-1)}
                       accessibilityLabel="缩小终端字号"
                       tooltip={`当前字号 ${terminalFontSize()}px`}
-                    />
-                    <Text class="px-0.5 font-mono text-[11px] leading-4 text-muted-foreground">
+                      class={paneBtnClass(isRegular())}
+                    >
+                      <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                        A-
+                      </Text>
+                    </BaseButton>
+                    <Text class="px-1 font-mono text-[12px] leading-4 text-terminal-muted tabular-nums">
                       {terminalFontSize()}
                     </Text>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      label="A+"
+                    <BaseButton
                       onPress={() => adjustTerminalFontSize(1)}
                       accessibilityLabel="放大终端字号"
                       tooltip={`当前字号 ${terminalFontSize()}px`}
-                    />
-                    <Button
-                      variant={showInputBar() ? "secondary" : "ghost"}
-                      size="xs"
-                      label="输入框"
+                      class={paneBtnClass(isRegular())}
+                    >
+                      <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                        A+
+                      </Text>
+                    </BaseButton>
+                    <BaseButton
+                      selected={showInputBar()}
                       onPress={() => showInputBar.update((v) => !v)}
                       tooltip="展开或收起中文输入法辅助框"
-                    />
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      label="分屏"
+                      accessibilityLabel="输入框"
+                      class={paneBtnClass(isRegular(), showInputBar())}
+                    >
+                      <Text class={`text-[12px] font-medium leading-4 ${showInputBar() ? "text-terminal-fg" : "text-terminal-muted group-hover:text-terminal-fg"}`}>
+                        输入框
+                      </Text>
+                    </BaseButton>
+                    <BaseButton
                       disabled={spawningPane()}
                       onPress={() => splitHere("horizontal")}
                       accessibilityLabel="向右分屏"
                       tooltip="向右分屏 (⌘D)"
-                    />
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      label={isZoomed() ? "还原" : "放大"}
+                      class={paneBtnClass(isRegular())}
+                    >
+                      <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                        分屏
+                      </Text>
+                    </BaseButton>
+                    <BaseButton
                       onPress={() => togglePaneZoom(props.paneId)}
                       accessibilityLabel="放大或还原窗格"
                       tooltip="放大窗格 (⌘⇧Z)"
-                    />
+                      class={paneBtnClass(isRegular())}
+                    >
+                      <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                        {isZoomed() ? "还原" : "放大"}
+                      </Text>
+                    </BaseButton>
                   </View>
                 )}
               >
                 <View
-                  class={`flex-row items-center gap-0.5 rounded-(--radius) ${
-                    props.unifiedBar ? "bg-sidebar" : "bg-surface-soft"
-                  } ${
+                  class={`flex-row items-center gap-0.5 rounded-(--radius) bg-terminal-bg ${
                     actionsMenuOpen()
                       ? "pointer-events-auto opacity-100"
                       : `pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`
                   }`}
                 >
-                  <Button
-                    variant="ghost"
-                    size="icon"
+                  <BaseButton
                     onPress={() => void copyScreenTail()}
                     accessibilityLabel={copiedTail() ? "已复制" : "复制"}
                     tooltip="复制最近终端输出"
+                    class={paneIconBtnClass(isRegular())}
                   >
-                    <Icon name={copiedTail() ? "check" : "copy"} size="xs" tone={copiedTail() ? "accent" : "muted"} />
-                  </Button>
+                    <Icon name={copiedTail() ? "check" : "copy"} size="xs" tone="inverse" class={copiedTail() ? "opacity-100" : "opacity-70 group-hover:opacity-100"} />
+                  </BaseButton>
                   <CascadeMenu
                     items={overflowMenuItems()}
                     placement={props.unifiedBar ? "top" : "bottom"}
                     align="end"
                     onOpenChange={(open) => actionsMenuOpen.set(open)}
                     accessibilityLabel="更多终端操作"
-                    triggerClass={`size-8 min-h-8 items-center justify-center rounded-(--radius) border border-transparent bg-transparent hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
-                    trigger={<Icon name="more" size="xs" tone="muted" />}
+                    triggerClass={paneIconBtnClass(isRegular())}
+                    trigger={<Icon name="more" size="xs" tone="inverse" class="opacity-70 group-hover:opacity-100" />}
                   />
                 </View>
               </If>
@@ -484,84 +509,91 @@ export function TerminalPane(props: {
             <If
               when={hasFailedExit()}
               else={(
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  label="发到对话"
+                <BaseButton
                   disabled={handoffBusy()}
                   onPress={() => void handoffToChat(false)}
                   accessibilityLabel={ARIA_LABELS.terminalSendToChat}
                   tooltip="将终端最近输出发送到对话"
-                />
+                  class={paneBtnClass(isRegular())}
+                >
+                  <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                    发到对话
+                  </Text>
+                </BaseButton>
               )}
             >
-              <Button
-                variant="danger"
-                size="xs"
-                icon="sparkles"
-                label="让代理排查"
+              <BaseButton
                 disabled={handoffBusy()}
                 onPress={() => void handoffToChat(true)}
                 accessibilityLabel={ARIA_LABELS.terminalAskFixError}
                 tooltip="提取报错输出并发送到对话排查"
-              />
+                class={`group flex-row items-center justify-center gap-1.5 rounded-(--radius) border border-danger bg-danger px-2.5 py-1 ${
+                  isRegular() ? "min-h-8" : "min-h-9"
+                } hover:bg-danger/90 ${motionClasses.color} ${focusRingClass} disabled:opacity-50`}
+              >
+                <Icon name="sparkles" size="xs" tone="inverse" />
+                <Text class="text-[12px] font-medium leading-4 text-primary-foreground">
+                  让代理排查
+                </Text>
+              </BaseButton>
             </If>
 
             <If when={pane()?.exited === true}>
               <If
                 when={compactActions()}
                 else={(
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    icon="refresh"
-                    label="重启"
+                  <BaseButton
                     disabled={paneBusy()}
                     onPress={() => void restartPaneById(props.paneId)}
                     accessibilityLabel="重启已退出终端"
-                  />
+                    class={`group flex-row items-center justify-center gap-1.5 rounded-(--radius) border border-terminal-border bg-terminal-border/60 px-2.5 py-1 ${
+                      isRegular() ? "min-h-8" : "min-h-9"
+                    } hover:bg-terminal-border ${motionClasses.color} ${focusRingClass} disabled:opacity-50`}
+                  >
+                    <Icon name="refresh" size="xs" tone="inverse" />
+                    <Text class="text-[12px] font-medium leading-4 text-terminal-fg">
+                      重启
+                    </Text>
+                  </BaseButton>
                 )}
               >
-                <Button
-                  variant="secondary"
-                  size="icon"
+                <BaseButton
                   disabled={paneBusy()}
                   onPress={() => void restartPaneById(props.paneId)}
                   accessibilityLabel="重启已退出终端"
                   tooltip="重启终端"
+                  class={paneIconBtnClass(isRegular())}
                 >
-                  <Icon name="refresh" size="xs" tone="default" />
-                </Button>
+                  <Icon name="refresh" size="xs" tone="inverse" class="opacity-85 group-hover:opacity-100" />
+                </BaseButton>
               </If>
             </If>
             <If when={pane()?.state === "done" || pane()?.state === "blocked"}>
-              <Button
-                variant="ghost"
-                size="icon"
+              <BaseButton
                 onPress={() => void settlePaneById(props.paneId)}
                 accessibilityLabel="标记终端状态为已处理"
                 tooltip="已处理"
+                class={paneIconBtnClass(isRegular())}
               >
-                <Icon name="check" size="xs" tone="accent" />
-              </Button>
+                <Icon name="check" size="xs" tone="inverse" class="opacity-85 group-hover:opacity-100" />
+              </BaseButton>
             </If>
-            <Button
-              variant="ghost"
-              size="icon"
+            <BaseButton
               disabled={paneBusy()}
               onPress={() => void closePane(props.paneId)}
               accessibilityLabel="关闭并终止终端"
               tooltip="关闭并终止终端进程"
+              class={paneIconBtnClass(isRegular())}
             >
-              <Icon name="close" size="xs" tone="muted" />
-            </Button>
+              <Icon name="close" size="xs" tone="inverse" class="opacity-65 group-hover:opacity-100" />
+            </BaseButton>
             {props.dockControls}
           </View>
         </View>
       </If>
 
       <If when={pane()?.exited === true && props.compactHeader === true}>
-        <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-2.5 py-1.5">
+        <View class="flex-row items-center justify-between gap-2 border-b border-terminal-border bg-terminal-bg px-3 py-1.5">
           <View class="flex-row items-center gap-1.5">
             <Badge
               tone={hasFailedExit() ? "danger" : "neutral"}
@@ -580,14 +612,19 @@ export function TerminalPane(props: {
                 accessibilityLabel={ARIA_LABELS.terminalAskFixError}
               />
             </If>
-            <Button
-              variant="secondary"
-              size="xs"
-              icon="refresh"
-              label="重启"
+            <BaseButton
               disabled={paneBusy()}
               onPress={() => void restartPaneById(props.paneId)}
-            />
+              accessibilityLabel="重启已退出终端"
+              class={`group flex-row items-center justify-center gap-1.5 rounded-(--radius) border border-terminal-border bg-terminal-border/60 px-2.5 py-1 ${
+                isRegular() ? "min-h-8" : "min-h-9"
+              } hover:bg-terminal-border ${motionClasses.color} ${focusRingClass} disabled:opacity-50`}
+            >
+              <Icon name="refresh" size="xs" tone="inverse" />
+              <Text class="text-[12px] font-medium leading-4 text-terminal-fg">
+                重启
+              </Text>
+            </BaseButton>
           </View>
         </View>
       </If>
@@ -598,7 +635,7 @@ export function TerminalPane(props: {
           <BaseButton
             onPress={() => mobileInputRef?.focus()}
             accessibilityLabel={ARIA_LABELS.terminalTapToType}
-            class="min-h-0 flex-1 items-stretch justify-start bg-terminal-bg px-1.5 py-1 text-terminal-fg"
+            class="min-h-0 flex-1 items-stretch justify-start bg-terminal-bg px-3 py-2 text-terminal-fg"
           >
             <Terminal
               ref={(ref) => {
@@ -617,7 +654,7 @@ export function TerminalPane(props: {
           </BaseButton>
         )}
       >
-        <View class="min-h-0 flex-1 bg-terminal-bg px-1.5 py-1 text-terminal-fg">
+        <View class="min-h-0 flex-1 bg-terminal-bg px-3 py-2 text-terminal-fg">
           <Terminal
             ref={(ref) => {
               termRef = ref;
@@ -636,18 +673,18 @@ export function TerminalPane(props: {
       </If>
 
       <If when={inputBarVisible()}>
-        <View class="gap-1.5 border-t border-border-subtle bg-sidebar px-2 py-1.5">
+        <View class="gap-2 border-t border-terminal-border bg-terminal-bg px-3 py-2">
           <Scroll horizontal contentClass="flex-row items-center gap-1">
             {MOBILE_QUICK_KEYS.map((key) => (
               <BaseButton
                 onPress={() => sendRaw(key.seq)}
                 accessibilityLabel={key.title}
-                class={`items-center justify-center rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${
-                  isRegular() ? "min-w-7" : "min-w-9"
+                class={`items-center justify-center rounded-(--radius) bg-terminal-border/75 px-2.5 py-1 hover:bg-terminal-border active:bg-terminal-border ${
+                  isRegular() ? "min-w-8" : "min-w-9"
                 } ${motionClasses.color} ${focusRingClass}`}
                 style={{ minHeight: isRegular() ? 28 : 36 }}
               >
-                <Text class="font-mono text-[11px] font-medium leading-4 text-foreground">
+                <Text class="font-mono text-[12px] font-medium leading-4 text-terminal-fg">
                   {key.label}
                 </Text>
               </BaseButton>
@@ -655,40 +692,40 @@ export function TerminalPane(props: {
             <BaseButton
               onPress={fitScreenNow}
               accessibilityLabel={ARIA_LABELS.terminalFit}
-              class={`items-center justify-center rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${
+              class={`items-center justify-center rounded-(--radius) bg-terminal-border/75 px-2.5 py-1 hover:bg-terminal-border active:bg-terminal-border ${
                 isRegular() ? "" : "min-w-9"
               } ${motionClasses.color} ${focusRingClass}`}
               style={{ minHeight: isRegular() ? 28 : 36 }}
             >
-              <Text class="font-mono text-[11px] font-medium leading-4 text-muted-foreground">适配</Text>
+              <Text class="font-mono text-[12px] font-medium leading-4 text-terminal-muted">适配</Text>
             </BaseButton>
             <BaseButton
               onPress={() => void copyScreenTail()}
               accessibilityLabel={ARIA_LABELS.terminalCopyTail}
-              class={`items-center justify-center rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${
+              class={`items-center justify-center rounded-(--radius) bg-terminal-border/75 px-2.5 py-1 hover:bg-terminal-border active:bg-terminal-border ${
                 isRegular() ? "" : "min-w-9"
               } ${motionClasses.color} ${focusRingClass}`}
               style={{ minHeight: isRegular() ? 28 : 36 }}
             >
-              <Text class="font-mono text-[11px] font-medium leading-4 text-muted-foreground">
+              <Text class="font-mono text-[12px] font-medium leading-4 text-terminal-muted">
                 {copiedTail() ? "已复制" : "复制"}
               </Text>
             </BaseButton>
             <BaseButton
               onPress={() => void handoffToChat(hasFailedExit())}
               accessibilityLabel={hasFailedExit() ? ARIA_LABELS.terminalAskFixError : ARIA_LABELS.terminalSendToChat}
-              class={`items-center justify-center rounded-(--radius) bg-surface-soft px-2.5 py-1 active:bg-surface-pressed hover:bg-surface-hover ${
+              class={`items-center justify-center rounded-(--radius) bg-terminal-border/75 px-2.5 py-1 hover:bg-terminal-border active:bg-terminal-border ${
                 isRegular() ? "" : "min-w-9"
               } ${motionClasses.color} ${focusRingClass}`}
               style={{ minHeight: isRegular() ? 28 : 36 }}
             >
-              <Text class="font-mono text-[11px] font-medium leading-4 text-foreground">
+              <Text class="font-mono text-[12px] font-medium leading-4 text-terminal-fg">
                 {hasFailedExit() ? "让代理排查" : "发到对话"}
               </Text>
             </BaseButton>
           </Scroll>
 
-          <View class="flex-row items-center gap-1.5">
+          <View class="flex-row items-center gap-2">
             <Input
               ref={(ref) => { mobileInputRef = ref; }}
               value={mobileDraft()}
@@ -697,7 +734,7 @@ export function TerminalPane(props: {
               submitBehavior="submit"
               placeholder="输入命令或消息…"
               accessibilityLabel={ARIA_LABELS.terminalInput}
-              class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              class="min-w-0 flex-1 rounded-(--radius) border border-terminal-border bg-terminal-bg px-2.5 py-1 font-mono text-[12px] leading-4 text-terminal-fg placeholder:text-terminal-muted focus-visible:outline-2 focus-visible:outline-ring"
               style={{ minHeight: isRegular() ? 32 : 36 }}
             />
             <Button

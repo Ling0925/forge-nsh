@@ -58,11 +58,11 @@ import { FilesTab } from "./review/FilesTab";
 
 function Section(props: { title: string; children?: import("nsh").JSX.Element }) {
   return (
-    <View class="gap-1.5" role="group">
-      <Text class="text-[11.5px] font-semibold leading-4 text-foreground" role="header" accessibilityLevel={2}>
+    <View class="gap-2" role="group">
+      <Text class="text-[12px] font-semibold leading-4 tracking-[-0.01em] text-foreground" role="header" accessibilityLevel={2}>
         {props.title}
       </Text>
-      <View class="gap-1">{props.children}</View>
+      <View class="gap-1.5">{props.children}</View>
     </View>
   );
 }
@@ -78,13 +78,13 @@ const factToneClasses: Record<FactTone, string> = {
 
 function Fact(props: { label: string; value: string; tone?: FactTone; mono?: boolean }) {
   return (
-    <View class="flex-row items-start gap-2">
-      <View style={{ width: 68, flexShrink: 0 }}>
-        <Text class={textClasses.secondary} style={{ numberOfLines: 1 }}>{props.label}</Text>
+    <View class="flex-row items-start gap-3">
+      <View style={{ width: 76, flexShrink: 0 }}>
+        <Text class="text-[12px] leading-5 text-muted-foreground" style={{ numberOfLines: 1 }}>{props.label}</Text>
       </View>
       <View class="min-w-0 flex-1">
         <Text
-          class={`text-[11.5px] leading-4 ${props.mono ? "font-mono " : ""}${factToneClasses[props.tone ?? "default"]}`}
+          class={`${props.mono ? "font-mono text-[12px]" : "text-[13px]"} leading-5 tabular-nums ${factToneClasses[props.tone ?? "default"]}`}
           style={{ numberOfLines: 2, textOverflow: "ellipsis" }}
         >
           {props.value}
@@ -127,7 +127,7 @@ function InfoTab() {
   const stats = () => usageStats();
 
   return (
-    <Scroll class="min-h-0 flex-1" contentClass="gap-5 px-3 py-3">
+    <Scroll class="min-h-0 flex-1" contentClass="gap-5 px-4 py-4">
       <If when={activeSessionId() !== undefined}>
         <View class="flex-row flex-wrap gap-1.5">
           <Button
@@ -256,7 +256,7 @@ function InfoTab() {
         <Section title="所属项目">
           <If when={activeProject() !== undefined}>
             <View class="flex-row items-center justify-between gap-2 pb-0.5">
-              <Text class="min-w-0 flex-1 text-[12px] font-semibold leading-4 text-accent-text" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+              <Text class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-accent-text" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                 {activeProject()!.name}
               </Text>
               <Button
@@ -276,8 +276,8 @@ function InfoTab() {
             mono
           />
           <If when={(activeProject()?.additionalFolders.length ?? 0) > 0}>
-            <View class="gap-1 pt-1">
-              <Text class={textClasses.secondary}>
+            <View class="gap-1.5 pt-1">
+              <Text class={`${textClasses.secondary} tabular-nums`}>
                 附加目录 ({activeProject()!.additionalFolders.length})
               </Text>
               <Each of={activeProject()!.additionalFolders} key={(folder) => folder}>
@@ -287,15 +287,15 @@ function InfoTab() {
                       openReview("files");
                       void loadWorkspaceDirectory(folder(), true);
                     }}
-                    class={`flex-row items-center justify-between gap-2 rounded-(--radius) bg-surface-soft px-2 py-1.5 ${
+                    class={`flex-row items-center justify-between gap-2 rounded-(--radius) border border-border-subtle bg-surface-soft px-3 py-2 ${
                       horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
                     } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                   >
                     <View class="min-w-0 flex-1 gap-0.5">
-                      <Text class="text-[11px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                      <Text class="text-[13px] font-medium leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                         {workspaceDisplayName(folder())}
                       </Text>
-                      <Text class="font-mono text-[10px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                      <Text class="font-mono text-[12px] leading-4 text-muted-foreground tabular-nums" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                         {compactPath(folder(), 34)}
                       </Text>
                     </View>
@@ -327,12 +327,12 @@ function InfoTab() {
             {(wt) => {
               const isPrimary = () => wt().path === gitRepoData()?.repoRoot;
               return (
-                <View class="flex-row items-center justify-between gap-2 rounded-(--radius) bg-surface-soft px-2 py-1.5">
+                <View class="flex-row items-center justify-between gap-2 rounded-(--radius) border border-border-subtle bg-surface-soft px-3 py-2">
                   <View class="min-w-0 flex-1 gap-0.5">
-                    <Text class="font-mono text-[11px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                    <Text class="font-mono text-[12px] font-medium leading-4 text-foreground tabular-nums" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {wt().branch || "游离 HEAD"}{isPrimary() ? " (主目录)" : ""}
                     </Text>
-                    <Text class="font-mono text-[10px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                    <Text class="font-mono text-[12px] leading-4 text-muted-foreground tabular-nums" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {compactPath(wt().path, 34)}
                     </Text>
                   </View>
@@ -400,12 +400,12 @@ export function Inspector(props: { compact?: boolean }) {
   return (
     <If when={inspectorOpen()}>
       <View class={props.compact ? "h-full w-[92%] max-w-[400px] border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
-        <View class="h-11 shrink-0 flex-row items-center justify-between gap-1 border-b border-border-subtle px-2" style={{ minHeight: 44 }}>
+        <View class="h-11 shrink-0 flex-row items-center justify-between gap-2 border-b border-border-subtle px-3" style={{ minHeight: 44 }}>
           <View class="min-w-0 flex-1 flex-row items-center">
             <Tabs
               orientation="horizontal"
               accessibilityLabel="审阅标签页"
-              class="w-full flex-row items-center gap-0"
+              class="w-full flex-row items-center gap-0.5"
               indicatorClass="bottom-0 h-[2px] bg-foreground"
             >
               {REVIEW_TABS.map((tab) => {
@@ -415,7 +415,7 @@ export function Inspector(props: { compact?: boolean }) {
                     selected={active()}
                     accessibilityLabel={tabCountLabel(tab.id)}
                     onPress={() => reviewTab.set(tab.id)}
-                    class={`group shrink-0 flex-row items-center gap-1 rounded-(--radius) px-2 py-1 ${
+                    class={`group shrink-0 flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${
                       isRegular() ? "min-h-8" : "min-h-9"
                     } ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
                   >
@@ -425,7 +425,7 @@ export function Inspector(props: { compact?: boolean }) {
                       tone={active() ? "default" : tab.icon === "diff" ? "inherit" : "muted"}
                     />
                     <Text
-                      class={`text-[12px] leading-4 ${
+                      class={`text-[12px] leading-4 tabular-nums ${
                         active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
                       }`}
                       style={{ numberOfLines: 1 }}

@@ -35,7 +35,7 @@ import {
   saveEditedWorkspaceFile,
   selectedFilePath,
 } from "../../review-store";
-import { activeProject, activeSessionId, inspectorOpen, quickOpenDialogOpen, reviewTab } from "../../store";
+import { activeProject, activeSessionId, inspectorOpen, quickOpenDialogOpen, reviewTab, workspace } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
 import { showToast } from "../../toast";
 import { Button, EmptyState, Icon } from "../../ui";
@@ -196,16 +196,25 @@ export function FilesTab() {
     showToast(`已引用 ${formatCitationLabel(preview.path, range)}`);
   };
 
+  const rootDisplayLabel = () => {
+    const root = fileRootPath();
+    if (!root || root === ".") {
+      const ws = activeProject()?.primaryWorkspace || workspace();
+      return ws ? workspaceDisplayName(ws) : "工作区";
+    }
+    return compactPath(root, 28);
+  };
+
   const renderTree = () => (
-    <View class="h-full min-h-0 flex-1 overflow-hidden rounded-(--radius-lg) bg-background">
+    <View class="h-full min-h-0 flex-1 overflow-hidden rounded-(--radius-xl) border border-code-border bg-background">
       <Tree
         items={treeItems()}
         expanded={[...fileExpandedDirs()]}
         selected={resolvedTreeSelectedPath() ?? null}
         accessibilityLabel="工作区文件树"
         class="h-full w-full"
-        listClass="gap-1 p-2"
-        itemClass="rounded-(--radius) px-2 py-1.5 hover:bg-surface-hover selected:bg-surface-hover"
+        listClass="gap-1 p-2.5"
+        itemClass="rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover selected:bg-surface-hover"
         onExpandedChange={(event) => fileExpandedDirs.set(event.expanded)}
         onExpand={(event) => {
           if (!fileEntriesByDir()[event.id]) {
@@ -234,7 +243,7 @@ export function FilesTab() {
             <Icon
               name={entry.folder ? "folder" : "file"}
               size="xs"
-              tone={entry.folder ? "accent" : "muted"}
+              tone="muted"
             />
             <Text
               class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
@@ -255,121 +264,9 @@ export function FilesTab() {
   );
 
   const renderPreview = () => (
-    <View class="h-full min-h-0 flex-1 gap-2">
-      <View class="flex-row items-center justify-between gap-2">
-        <Text
-          class="min-w-0 flex-1 font-mono text-[12px] font-medium leading-4 text-foreground"
-          style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-        >
-          {compactPath(filePreview()!.path, 26)}{isDirty() ? " •" : ""}
-        </Text>
-        <View class="shrink-0 flex-row items-center gap-1">
-          <If when={!filePreview()!.binary}>
-            <Button
-              variant={findOpen() ? "secondary" : "ghost"}
-              size="icon"
-              onPress={() => {
-                const next = !findOpen();
-                findOpen.set(next);
-                if (!next) {
-                  findQuery.set("");
-                  findResult.set({ count: 0, current: null });
-                }
-              }}
-              accessibilityLabel={ARIA_LABELS.inFileSearch}
-              tooltip="在当前文件中搜索"
-            >
-              <Icon name="search" size="xs" tone={findOpen() ? "default" : "muted"} />
-            </Button>
-            <BaseButton
-              selected={editorSoftWrap()}
-              onPress={() => editorSoftWrap.update((v) => !v)}
-              accessibilityLabel="切换代码预览自动换行"
-              tooltip={editorSoftWrap() ? "已开启折行，点击切换为横向滚动" : "横向滚动，点击开启自动折行"}
-              class={`items-center justify-center rounded-(--radius) border px-2 py-1 ${
-                isRegular() ? "min-h-8" : "min-h-9"
-              } ${
-                editorSoftWrap()
-                  ? "border-border bg-surface-raised text-foreground"
-                  : "border-border-subtle bg-background text-muted-foreground hover:bg-surface-hover"
-              } ${motionClasses.color} ${focusRingClass}`}
-            >
-              <Text class={`text-[11px] font-medium leading-4 ${editorSoftWrap() ? "text-foreground" : "text-muted-foreground"}`}>
-                {editorSoftWrap() ? "折行" : "滚动"}
-              </Text>
-            </BaseButton>
-          </If>
-          <If when={!filePreview()!.binary && !filePreview()!.truncated && Boolean(filePreview()!.path)}>
-            <If
-              when={editing()}
-              else={(
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  icon="edit"
-                  label="编辑"
-                  onPress={() => {
-                    editDraft.set(filePreview()!.content);
-                    editing.set(true);
-                  }}
-                />
-              )}
-            >
-              <Button
-                variant="ghost"
-                size="xs"
-                label="取消"
-                onPress={() => {
-                  editDraft.set(filePreview()!.content);
-                  editing.set(false);
-                }}
-              />
-              <Button
-                variant="primary"
-                size="xs"
-                label="保存"
-                disabled={!isDirty() || filesLoading()}
-                onPress={() => {
-                  const path = selectedFilePath() || filePreview()!.path;
-                  void saveEditedWorkspaceFile(path, editDraft()).then((ok) => {
-                    if (ok) editing.set(false);
-                  });
-                }}
-              />
-            </If>
-          </If>
-          <Button
-            variant="secondary"
-            size="xs"
-            label={formatCompactCiteButtonLabel(editorSelectionRange())}
-            onPress={() => void citeActiveFileSelection()}
-            accessibilityLabel={ariaCiteLines(
-              filePreview()!.path,
-              editorSelectionRange()?.startLine,
-              editorSelectionRange()?.endLine,
-            )}
-          />
-          <Button
-            variant="ghost"
-            size="icon"
-            onPress={() => {
-              editing.set(false);
-              findOpen.set(false);
-              findQuery.set("");
-              editorSelectionRange.set(undefined);
-              selectedFilePath.set(undefined);
-              filePreview.set(undefined);
-            }}
-            accessibilityLabel="关闭文件预览"
-            tooltip="关闭预览"
-          >
-            <Icon name="close" size="xs" tone="muted" />
-          </Button>
-        </View>
-      </View>
-
+    <View class="min-h-0 flex-1 overflow-hidden rounded-(--radius-xl) border border-code-border bg-code">
       <If when={findOpen() && !filePreview()!.binary}>
-        <View class="flex-row items-center gap-1.5 rounded-(--radius) border border-border bg-surface-soft px-2 py-1">
+        <View class="flex-row items-center gap-1.5 border-b border-code-border bg-surface-soft px-3 py-1.5">
           <Icon name="search" size="xs" tone="muted" />
           <Input
             autoFocus
@@ -382,7 +279,7 @@ export function FilesTab() {
             style={{ minHeight: isRegular() ? 24 : 28 }}
           />
           <If when={findQuery().length > 0}>
-            <Text class="shrink-0 font-mono text-[11px] leading-4 text-muted-foreground">
+            <Text class="shrink-0 font-mono text-[12px] leading-4 text-muted-foreground tabular-nums">
               {findResult().count > 0
                 ? `${(findResult().current ?? 0) + 1}/${findResult().count}`
                 : "0/0"}
@@ -396,7 +293,7 @@ export function FilesTab() {
             accessibilityLabel={ARIA_LABELS.inFileSearchPrev}
             tooltip="上一处匹配"
           >
-            <Icon name="arrow-up" size="xs" tone={findResult().count > 0 ? "default" : "disabled"} />
+            <Icon name="arrow-up" size="md" tone={findResult().count > 0 ? "default" : "disabled"} />
           </Button>
           <Button
             variant="ghost"
@@ -427,12 +324,12 @@ export function FilesTab() {
       <If
         when={!filePreview()!.binary}
         else={(
-          <View class="flex-1 items-center justify-center rounded-(--radius-lg) bg-code p-4">
+          <View class="flex-1 items-center justify-center p-4">
             <Text class={textClasses.secondary}>二进制文件（{filePreview()!.sizeBytes} 字节）</Text>
           </View>
         )}
       >
-        <View class="min-h-0 flex-1 overflow-hidden rounded-(--radius-lg) bg-code">
+        <View class="min-h-0 flex-1">
           <Editor
             ref={(ref) => {
               editorRef = ref;
@@ -443,7 +340,7 @@ export function FilesTab() {
             readOnly={!editing()}
             softWrap={editorSoftWrap()}
             fontSize={12}
-            lineHeight={18}
+            lineHeight={19}
             search={findOpen() && findQuery().length > 0 ? { query: findQuery() } : null}
             onSearchChange={(event) => findResult.set(event.result)}
             onFindWithSelection={(event) => {
@@ -465,13 +362,67 @@ export function FilesTab() {
   );
 
   return (
-    <View class="min-h-0 flex-1 gap-2.5 px-3 py-3">
-      <View class="flex-row items-center justify-between gap-2">
-        <Text class="min-w-0 flex-1 text-[11.5px] font-semibold leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-          {fileRootPath() ? compactPath(fileRootPath(), 32) : "文件"}
-        </Text>
-        <View class="shrink-0 flex-row items-center gap-1">
-          <If when={filePreview() !== undefined}>
+    <View class="min-h-0 flex-1 gap-3 px-4 py-4">
+      <If
+        when={filePreview() !== undefined}
+        else={(
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+              {rootDisplayLabel()}
+            </Text>
+            <View class="shrink-0 flex-row items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                onPress={() => quickOpenDialogOpen.set(true)}
+                accessibilityLabel={ARIA_LABELS.quickOpenFile}
+                tooltip="快速打开 (⌘P)"
+              >
+                <Icon name="search" size="xs" tone="muted" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                busy={filesLoading()}
+                onPress={() => {
+                  const current = fileRootPath();
+                  void loadWorkspaceDirectory(current && current !== "." ? current : undefined, true);
+                }}
+                accessibilityLabel={ARIA_LABELS.refreshFiles}
+                tooltip="刷新"
+              >
+                <Icon name="refresh" size="xs" tone="muted" />
+              </Button>
+            </View>
+          </View>
+        )}
+      >
+        <View class="flex-row flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+          <View class="min-w-[140px] flex-1 flex-row items-center gap-1.5">
+            <Button
+              variant="ghost"
+              size="icon"
+              onPress={() => {
+                editing.set(false);
+                findOpen.set(false);
+                findQuery.set("");
+                editorSelectionRange.set(undefined);
+                selectedFilePath.set(undefined);
+                filePreview.set(undefined);
+              }}
+              accessibilityLabel="返回文件列表"
+              tooltip="返回文件列表"
+            >
+              <Icon name="arrow-left" size="xs" tone="muted" />
+            </Button>
+            <Text
+              class="min-w-0 flex-1 font-mono text-[12px] font-medium leading-4 text-foreground tabular-nums"
+              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+            >
+              {compactPath(filePreview()!.path, 30)}{isDirty() ? " •" : ""}
+            </Text>
+          </View>
+          <View class="shrink-0 flex-row flex-wrap items-center gap-1">
             <Button
               variant={treeDrawerOpen() ? "secondary" : "ghost"}
               size="xs"
@@ -481,31 +432,85 @@ export function FilesTab() {
               accessibilityLabel={treeDrawerOpen() ? "收起目录树" : "展开目录树"}
               tooltip={treeDrawerOpen() ? "收起目录树" : "展开目录树"}
             />
-          </If>
-          <Button
-            variant="ghost"
-            size="icon"
-            onPress={() => quickOpenDialogOpen.set(true)}
-            accessibilityLabel={ARIA_LABELS.quickOpenFile}
-            tooltip="快速打开 (⌘P)"
-          >
-            <Icon name="search" size="xs" tone="muted" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            busy={filesLoading()}
-            onPress={() => {
-              const current = fileRootPath();
-              void loadWorkspaceDirectory(current && current !== "." ? current : undefined, true);
-            }}
-            accessibilityLabel={ARIA_LABELS.refreshFiles}
-            tooltip="刷新"
-          >
-            <Icon name="refresh" size="xs" tone="muted" />
-          </Button>
+            <If when={!filePreview()!.binary}>
+              <Button
+                variant={findOpen() ? "secondary" : "ghost"}
+                size="icon"
+                onPress={() => {
+                  const next = !findOpen();
+                  findOpen.set(next);
+                  if (!next) {
+                    findQuery.set("");
+                    findResult.set({ count: 0, current: null });
+                  }
+                }}
+                accessibilityLabel={ARIA_LABELS.inFileSearch}
+                tooltip="在当前文件中搜索"
+              >
+                <Icon name="search" size="xs" tone={findOpen() ? "default" : "muted"} />
+              </Button>
+              <Button
+                variant={editorSoftWrap() ? "secondary" : "ghost"}
+                size="xs"
+                label={editorSoftWrap() ? "折行" : "滚动"}
+                onPress={() => editorSoftWrap.update((v) => !v)}
+                accessibilityLabel="切换代码预览自动换行"
+                tooltip={editorSoftWrap() ? "已开启折行，点击切换为横向滚动" : "横向滚动，点击开启自动折行"}
+              />
+            </If>
+            <If when={!filePreview()!.binary && !filePreview()!.truncated && Boolean(filePreview()!.path)}>
+              <If
+                when={editing()}
+                else={(
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    icon="edit"
+                    label="编辑"
+                    onPress={() => {
+                      editDraft.set(filePreview()!.content);
+                      editing.set(true);
+                    }}
+                  />
+                )}
+              >
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  label="取消"
+                  onPress={() => {
+                    editDraft.set(filePreview()!.content);
+                    editing.set(false);
+                  }}
+                />
+                <Button
+                  variant="primary"
+                  size="xs"
+                  label="保存"
+                  disabled={!isDirty() || filesLoading()}
+                  onPress={() => {
+                    const path = selectedFilePath() || filePreview()!.path;
+                    void saveEditedWorkspaceFile(path, editDraft()).then((ok) => {
+                      if (ok) editing.set(false);
+                    });
+                  }}
+                />
+              </If>
+            </If>
+            <Button
+              variant="secondary"
+              size="xs"
+              label={formatCompactCiteButtonLabel(editorSelectionRange())}
+              onPress={() => void citeActiveFileSelection()}
+              accessibilityLabel={ariaCiteLines(
+                filePreview()!.path,
+                editorSelectionRange()?.startLine,
+                editorSelectionRange()?.endLine,
+              )}
+            />
+          </View>
         </View>
-      </View>
+      </If>
 
       <If when={(activeProject()?.additionalFolders.length ?? 0) > 0}>
         <Scroll horizontal contentClass="flex-row items-center gap-1">
@@ -516,7 +521,7 @@ export function FilesTab() {
               !fileRootPath() || fileRootPath() === "." ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
             }`}
           >
-            <Text class={`text-[11px] leading-4 ${!fileRootPath() || fileRootPath() === "." ? "font-semibold text-accent-text" : "text-muted-foreground"}`}>
+            <Text class={`text-[12px] leading-4 ${!fileRootPath() || fileRootPath() === "." ? "font-semibold text-accent-text" : "text-muted-foreground"}`}>
               主目录 · {workspaceDisplayName(activeProject()!.primaryWorkspace)}
             </Text>
           </BaseButton>
@@ -531,7 +536,7 @@ export function FilesTab() {
                     active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
                   }`}
                 >
-                  <Text class={`text-[11px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-muted-foreground"}`}>
+                  <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-muted-foreground"}`}>
                     {workspaceDisplayName(folder())}
                   </Text>
                 </BaseButton>

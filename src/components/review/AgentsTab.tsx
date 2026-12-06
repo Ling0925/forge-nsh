@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import {
   ARIA_LABELS,
@@ -71,19 +71,23 @@ export function AgentsTab() {
     return map;
   };
 
+  const isRegular = () => horizontalSizeClass() === "regular";
+
   return (
-    <Scroll class="min-h-0 flex-1" contentClass="gap-4 px-3 py-3">
+    <Scroll class="min-h-0 flex-1" contentClass="gap-5 px-4 py-4">
       <If when={parentSession() !== undefined}>
-        <View class="gap-1.5">
-          <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">父线程</Text>
+        <View class="gap-2">
+          <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">父线程</Text>
           <BaseButton
             onPress={() => void selectSession(parentSession()!.id)}
             accessibilityLabel={ariaOpenParentThread(parentSession()!.title)}
-            class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) bg-surface-soft px-2.5 py-2 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+            class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) border border-border-subtle bg-surface-soft px-3 py-2 ${
+              isRegular() ? "min-h-8" : "min-h-9"
+            } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
           >
             <View class="min-w-0 flex-1 flex-row items-center gap-2">
               <Icon name="arrow-left" size="xs" tone="muted" />
-              <Text class="min-w-0 flex-1 text-[12px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+              <Text class="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                 {parentSession()!.title}
               </Text>
             </View>
@@ -93,12 +97,12 @@ export function AgentsTab() {
       </If>
 
       <If when={worktree() !== undefined || meta()?.isolation === "worktree"}>
-        <View class="gap-1">
-          <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">工作树</Text>
-          <Text class="font-mono text-[11px] leading-4 text-foreground">
+        <View class="gap-1.5">
+          <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">工作树</Text>
+          <Text class="font-mono text-[12px] leading-4 text-foreground tabular-nums">
             {compactPath(meta()?.worktreePath || worktree()?.worktree || "—", 38)}
           </Text>
-          <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground">
+          <Text class="font-mono text-[12px] leading-4 text-muted-foreground tabular-nums">
             {meta()?.branch ? `${meta()!.branch} · ` : ""}
             基线 {shortId(meta()?.baseRevision || worktree()?.baseRevision, 10)}
           </Text>
@@ -107,23 +111,23 @@ export function AgentsTab() {
 
       <If when={advisors().length > 0}>
         <View class="gap-2">
-          <Text class="text-[11px] font-semibold leading-4 text-foreground">
+          <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
             待确认问题 ({advisors().length})
           </Text>
           <Each of={advisors()} key={(req) => req.id}>
             {(req) => (
-              <View class="gap-1.5 rounded-(--radius-lg) bg-warning-soft p-2.5">
-                <Text class="text-[12px] font-semibold leading-4 text-foreground">
+              <View class="gap-2 rounded-(--radius-lg) border border-border-subtle bg-warning-soft p-3">
+                <Text class="text-[13px] font-semibold leading-5 text-foreground">
                   {req().question}
                 </Text>
                 <If when={Boolean(req().context)}>
-                  <Text class="text-[11px] leading-4 text-muted-foreground">
+                  <Text class="text-[12px] leading-4 text-muted-foreground">
                     {clampText(req().context ?? "", 280)}
                   </Text>
                 </If>
                 <If when={Boolean(req().recommendation)}>
                   <View class="flex-row flex-wrap items-center justify-between gap-2 pt-0.5">
-                    <Text class="min-w-0 flex-1 text-[11px] font-medium leading-4 text-foreground">
+                    <Text class="min-w-0 flex-1 text-[12px] font-medium leading-4 text-foreground">
                       建议方案：{req().recommendation}
                     </Text>
                     <Button
@@ -134,14 +138,14 @@ export function AgentsTab() {
                     />
                   </View>
                 </If>
-                <View class="flex-row items-center gap-1.5 pt-1">
+                <View class="flex-row items-center gap-2 pt-0.5">
                   <Input
                     value={draftFor(req().id)}
                     onChange={(e) => setDraftFor(req().id, e.value)}
                     onSubmit={() => void replyAdvisor(req().id, req().question, draftFor(req().id))}
                     placeholder="回复子代理问题…"
                     accessibilityLabel="回复子代理问题"
-                    class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2 py-1 text-[11.5px] leading-4 text-foreground placeholder:text-dim-foreground"
+                    class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[13px] leading-4 text-foreground placeholder:text-dim-foreground"
                   />
                   <Button
                     variant="primary"
@@ -159,7 +163,7 @@ export function AgentsTab() {
 
       <View class="gap-2">
         <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-[11px] font-semibold leading-4 text-foreground">
+          <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
             终端与 CLI 窗格 ({panesForThread(activeSessionId()).length})
           </Text>
           <Button
@@ -183,17 +187,17 @@ export function AgentsTab() {
           when={panesForThread(activeSessionId()).length > 0}
           else={<Text class={textClasses.secondary}>暂无关联的持久化终端</Text>}
         >
-          <View class="gap-1.5">
+          <View class="gap-2">
             <Each of={panesForThread(activeSessionId())} key={(p) => p.id}>
               {(pane) => (
-                <View class="gap-1 rounded-(--radius-lg) bg-surface-soft px-2.5 py-2">
+                <View class="gap-1.5 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2.5">
                   <View class="flex-row items-center justify-between gap-2">
                     <BaseButton
                       onPress={() => focusPane(pane().id, "split")}
-                      class="min-w-0 flex-1 flex-row items-center gap-1.5"
+                      class="min-w-0 flex-1 flex-row items-center gap-2"
                     >
                       <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane().state)}`} />
-                      <Text class="min-w-0 flex-1 text-[12px] font-semibold leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                      <Text class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                         {pane().title}
                       </Text>
                     </BaseButton>
@@ -225,7 +229,7 @@ export function AgentsTab() {
                       </Button>
                     </View>
                   </View>
-                  <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                  <Text class="font-mono text-[12px] leading-4 text-muted-foreground tabular-nums" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                     {ptyReasonLabelZh(pane().reason)} · {pane().cols}×{pane().rows}
                   </Text>
                 </View>
@@ -236,7 +240,7 @@ export function AgentsTab() {
       </View>
 
       <View class="gap-2">
-        <Text class="text-[11px] font-semibold leading-4 text-foreground">
+        <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
           子代理 ({children().length})
         </Text>
         <If
@@ -245,7 +249,7 @@ export function AgentsTab() {
             <Text class={textClasses.secondary}>当前线程暂未派生子代理</Text>
           )}
         >
-          <View class="gap-1.5">
+          <View class="gap-2">
             <Each of={children()} key={(child) => child.id}>
               {(child) => {
                 const live = () => liveById().get(child().id);
@@ -254,18 +258,20 @@ export function AgentsTab() {
                   <BaseButton
                     onPress={() => void selectSession(child().id)}
                     accessibilityLabel={ariaOpenSubAgent(child().title)}
-                    class={`w-full gap-1 rounded-(--radius-lg) bg-surface-soft px-2.5 py-2 text-left hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                    class={`w-full gap-1.5 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2.5 text-left ${
+                      isRegular() ? "min-h-8" : "min-h-9"
+                    } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                   >
                     <View class="flex-row items-center justify-between gap-2">
-                      <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                      <View class="min-w-0 flex-1 flex-row items-center gap-2">
                         <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(att().state)}`} />
-                        <Text class="min-w-0 flex-1 text-[12px] font-semibold leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                        <Text class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                           {child().agentProfileName || child().title}
                         </Text>
                       </View>
-                      <Text class={textClasses.secondary}>{formatTime(child().updatedAt)}</Text>
+                      <Text class={`${textClasses.secondary} tabular-nums`}>{formatTime(child().updatedAt)}</Text>
                     </View>
-                    <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                    <Text class="font-mono text-[12px] leading-4 text-muted-foreground tabular-nums" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {live()?.currentTool || live()?.summary || `${statusLabel(child().status)} · ${child().model}`}
                     </Text>
                   </BaseButton>
@@ -279,20 +285,20 @@ export function AgentsTab() {
       <If when={herdrAvailable() && herdrTerminals().length > 0}>
         <View class="gap-2">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11px] font-semibold leading-4 text-foreground">
+            <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
               Herdr (hc) 终端 ({herdrTerminals().length})
             </Text>
             <Button variant="ghost" size="xs" icon="refresh" onPress={() => void refreshHerdr()} accessibilityLabel={ARIA_LABELS.refreshHerdr} />
           </View>
-          <View class="gap-1.5">
+          <View class="gap-2">
             <Each of={herdrTerminals()} key={(t) => t.id}>
               {(term) => (
-                <View class="flex-row items-center justify-between gap-2 rounded-(--radius-lg) bg-surface-soft px-2.5 py-2">
+                <View class="flex-row items-center justify-between gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2.5">
                   <View class="min-w-0 flex-1 gap-0.5">
-                    <Text class="font-mono text-[11.5px] font-semibold leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                    <Text class="font-mono text-[12px] font-semibold leading-4 text-foreground tabular-nums" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {term().id} · {term().name}
                     </Text>
-                    <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                    <Text class="font-mono text-[12px] leading-4 text-muted-foreground tabular-nums" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {term().machine === "local" ? "本机" : term().machine} · {term().state === "live" ? "在线" : term().state === "exited" ? "已退出" : term().state}
                     </Text>
                   </View>
@@ -312,15 +318,15 @@ export function AgentsTab() {
 
       <If when={workItems().length > 0}>
         <View class="gap-2">
-          <Text class="text-[11px] font-semibold leading-4 text-foreground">
+          <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
             超级代理任务 ({workItems().length})
           </Text>
-          <View class="gap-1.5">
+          <View class="gap-2">
             <Each of={workItems()} key={(w) => w.id}>
               {(item) => (
-                <View class="gap-1.5 rounded-(--radius-lg) bg-surface-soft p-2.5">
+                <View class="gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft p-3">
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="min-w-0 flex-1 text-[12px] font-semibold leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                    <Text class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {item().title}
                     </Text>
                     <Badge
@@ -329,7 +335,7 @@ export function AgentsTab() {
                     />
                   </View>
                   <If when={Boolean(item().progress)}>
-                    <Text class="text-[11px] leading-4 text-muted-foreground" style={{ numberOfLines: 2 }}>
+                    <Text class="text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 2 }}>
                       {item().progress}
                     </Text>
                   </If>

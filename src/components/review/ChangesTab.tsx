@@ -364,9 +364,19 @@ export function ChangesTab() {
     return items;
   };
 
+  const activeFileStageBadge = () => {
+    const file = activeFile();
+    if (!isGit() || changesSourceMode() !== "working" || !file || selectedCheckpointId()) return undefined;
+    return fileStageBadgeZh({
+      staged: file.staged,
+      unstaged: file.unstaged,
+      untracked: file.untracked,
+    });
+  };
+
   return (
-    <View class="min-h-0 flex-1 gap-2.5 px-3 py-3">
-      <View class="flex-row items-center justify-between gap-1.5">
+    <View class="min-h-0 flex-1 gap-3 px-4 py-4">
+      <View class="flex-row items-center justify-between gap-2">
         <Scroll horizontal class="min-w-0 flex-1" contentClass="flex-row items-center">
           <SegmentedControl
             size="xs"
@@ -395,35 +405,22 @@ export function ChangesTab() {
 
         <View class="shrink-0 flex-row items-center gap-1">
           <If when={canSplitDiff()}>
-            <BaseButton
+            <Button
+              variant="ghost"
+              size="xs"
+              label={diffLayoutMode() === "unified" ? "单栏" : "分栏"}
               onPress={() => diffLayoutMode.set(diffLayoutMode() === "unified" ? "split" : "unified")}
               accessibilityLabel="切换统一或分栏 Diff"
-              class={`items-center justify-center rounded-(--radius) border border-border-subtle bg-background px-2.5 py-1 ${
-                isRegular() ? "min-h-8" : "min-h-9"
-              } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-            >
-              <Text class="text-[12px] font-medium leading-4 text-muted-foreground">
-                {diffLayoutMode() === "unified" ? "单栏" : "分栏"}
-              </Text>
-            </BaseButton>
+            />
           </If>
-          <BaseButton
-            selected={diffSoftWrap()}
+          <Button
+            variant={diffSoftWrap() ? "secondary" : "ghost"}
+            size="xs"
+            label={diffSoftWrap() ? "折行" : "滚动"}
             onPress={() => diffSoftWrap.update((v) => !v)}
             accessibilityLabel="切换代码差异自动换行"
             tooltip={diffSoftWrap() ? "已开启自动换行，点击切换为横向滚动" : "已关闭自动换行，点击开启自动换行"}
-            class={`items-center justify-center rounded-(--radius) border px-2.5 py-1 ${
-              isRegular() ? "min-h-8" : "min-h-9"
-            } ${
-              diffSoftWrap()
-                ? "border-border bg-surface-raised text-foreground"
-                : "border-border-subtle bg-background text-muted-foreground hover:bg-surface-hover"
-            } ${motionClasses.color} ${focusRingClass}`}
-          >
-            <Text class={`text-[12px] font-medium leading-4 ${diffSoftWrap() ? "text-foreground" : "text-muted-foreground"}`}>
-              {diffSoftWrap() ? "折行" : "滚动"}
-            </Text>
-          </BaseButton>
+          />
           <Button
             variant="ghost"
             size="icon"
@@ -442,13 +439,13 @@ export function ChangesTab() {
       </View>
 
       <If when={pendingOutbox().length > 0}>
-        <View class="gap-1.5 rounded-(--radius-lg) bg-warning-soft p-2.5">
-          <Text class="text-[11px] font-semibold leading-4 text-foreground">
+        <View class="gap-2 rounded-(--radius-lg) border border-border-subtle bg-warning-soft p-3">
+          <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
             待审批外发操作 ({pendingOutbox().length})
           </Text>
           <Each of={pendingOutbox()} key={(item) => item.id}>
             {(item) => (
-              <View class="gap-1">
+              <View class="gap-1.5">
                 <View class="flex-row items-center justify-between gap-2">
                   <Badge tone="warning" label={outboxKindLabel(item().kind)} />
                   <View class="flex-row items-center gap-1">
@@ -468,7 +465,7 @@ export function ChangesTab() {
                     />
                   </View>
                 </View>
-                <Text class="text-[11px] leading-4 text-foreground" style={{ numberOfLines: 2 }}>
+                <Text class="text-[12px] leading-4 text-foreground" style={{ numberOfLines: 2 }}>
                   {outboxSummary(item())}
                 </Text>
               </View>
@@ -478,7 +475,7 @@ export function ChangesTab() {
       </If>
 
       <If when={(changesSourceMode() === "working" || changesSourceMode() === "branch") && fileList().length > 0}>
-        <Scroll style={{ maxHeight: 132 }} contentClass="gap-0.5">
+        <Scroll style={{ maxHeight: 140 }} contentClass="gap-0.5">
           <Each of={fileList()} key={(file) => file.path}>
             {(file) => {
               const selected = () => !selectedCheckpointId() && activeFile()?.path === file().path;
@@ -499,13 +496,13 @@ export function ChangesTab() {
                       selected={staged()}
                       onPress={() => toggleStagePath(file().path)}
                       accessibilityLabel={ariaToggleStagePath(file().path)}
-                      class={`${isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"} shrink-0 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      class={`group ${isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"} shrink-0 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
                       <View
-                        class={`size-5 items-center justify-center rounded-(--radius-sm) border-[1.5px] ${motionClasses.color} ${
+                        class={`size-4 items-center justify-center rounded-[4px] border-[1.5px] ${motionClasses.color} ${
                           staged()
                             ? "border-primary bg-primary"
-                            : "border-muted-foreground bg-background hover:border-foreground"
+                            : "border-muted-foreground bg-background group-hover:border-foreground"
                         }`}
                       >
                         <If when={staged()}>
@@ -521,14 +518,14 @@ export function ChangesTab() {
                       selectedDiffPath.set(file().path);
                     }}
                     accessibilityLabel={ariaInspectDiff(file().path)}
-                    class={`min-w-0 flex-1 flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
+                    class={`min-w-0 flex-1 flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1 ${
                       isRegular() ? "min-h-8" : "min-h-9"
                     } ${motionClasses.color} ${focusRingClass} ${
                       selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                     }`}
                   >
                     <Text
-                      class={`min-w-0 flex-1 font-mono text-[11px] leading-4 ${selected() ? "font-semibold text-foreground" : "text-foreground"}`}
+                      class={`min-w-0 flex-1 font-mono text-[12px] leading-4 ${selected() ? "font-semibold text-foreground" : "text-foreground"}`}
                       style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                     >
                       {compactPath(file().path, 28)}
@@ -536,7 +533,7 @@ export function ChangesTab() {
                     <View class="shrink-0 flex-row items-center gap-1.5">
                       <If when={stageBadge() !== undefined}>
                         <View
-                          class={`rounded-(--radius-sm) border px-1.5 py-0.5 ${
+                          class={`rounded-[4px] border px-1.5 py-0.5 ${
                             stageBadge() === "已暂存"
                               ? "border-border-strong bg-surface-raised"
                               : stageBadge() === "未暂存"
@@ -545,7 +542,7 @@ export function ChangesTab() {
                           }`}
                         >
                           <Text
-                            class={`text-[10px] font-medium leading-3 ${
+                            class={`text-[12px] font-medium leading-4 ${
                               stageBadge() === "已暂存" ? "text-foreground" : "text-muted-foreground"
                             }`}
                           >
@@ -554,13 +551,13 @@ export function ChangesTab() {
                         </View>
                       </If>
                       <If when={counts().showAdded}>
-                        <Text class="font-mono text-[10.5px] leading-4 text-success-foreground">{counts().addedText}</Text>
+                        <Text class="font-mono text-[12px] leading-4 text-success-foreground tabular-nums">{counts().addedText}</Text>
                       </If>
                       <If when={counts().showRemoved}>
-                        <Text class="font-mono text-[10.5px] leading-4 text-danger-foreground">{counts().removedText}</Text>
+                        <Text class="font-mono text-[12px] leading-4 text-danger-foreground tabular-nums">{counts().removedText}</Text>
                       </If>
                       <If when={counts().mutedZero}>
-                        <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground">0</Text>
+                        <Text class="font-mono text-[12px] leading-4 text-muted-foreground tabular-nums">0</Text>
                       </If>
                     </View>
                   </BaseButton>
@@ -572,7 +569,7 @@ export function ChangesTab() {
       </If>
 
       <If when={changesSourceMode() === "history" && gitCommitsData().length > 0}>
-        <Scroll style={{ maxHeight: 132 }} contentClass="gap-0.5">
+        <Scroll style={{ maxHeight: 140 }} contentClass="gap-0.5">
           <Each of={gitCommitsData()} key={(c) => c.hash}>
             {(commit) => {
               const selected = () => selectedCommitHash() === commit().hash;
@@ -581,22 +578,22 @@ export function ChangesTab() {
                   selected={selected()}
                   onPress={() => void selectCommitForDiff(commit().hash)}
                   accessibilityLabel={ariaInspectCommit(commit().shortHash, commit().subject)}
-                  class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
+                  class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1 ${
                     isRegular() ? "min-h-8" : "min-h-9"
                   } ${motionClasses.color} ${focusRingClass} ${
                     selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                   }`}
                 >
-                  <Text class="shrink-0 font-mono text-[10.5px] leading-4 text-accent-text">
+                  <Text class="shrink-0 font-mono text-[12px] leading-4 text-accent-text tabular-nums">
                     {commit().shortHash}
                   </Text>
                   <Text
-                    class={`min-w-0 flex-1 text-[11px] leading-4 ${selected() ? "font-semibold text-foreground" : "text-foreground"}`}
+                    class={`min-w-0 flex-1 text-[13px] leading-5 ${selected() ? "font-semibold text-foreground" : "text-foreground"}`}
                     style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                   >
                     {commit().subject}
                   </Text>
-                  <Text class="shrink-0 text-[10px] leading-4 text-muted-foreground">
+                  <Text class="shrink-0 text-[12px] leading-4 text-muted-foreground tabular-nums">
                     {commit().relativeDate}
                   </Text>
                 </BaseButton>
@@ -607,7 +604,7 @@ export function ChangesTab() {
       </If>
 
       <If when={(changesSourceMode() === "checkpoints" || !isGit()) && checkpoints().length > 0}>
-        <Scroll style={{ maxHeight: 132 }} contentClass="gap-0.5">
+        <Scroll style={{ maxHeight: 140 }} contentClass="gap-0.5">
           <Each of={checkpoints()} key={(cp) => cp.id}>
             {(cp) => {
               const selected = () => selectedCheckpointId() === cp().id;
@@ -616,14 +613,14 @@ export function ChangesTab() {
                   selected={selected()}
                   onPress={() => void selectCheckpoint(cp().id)}
                   accessibilityLabel={ariaViewCheckpoint(cp().path)}
-                  class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
+                  class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1 ${
                     isRegular() ? "min-h-8" : "min-h-9"
                   } ${motionClasses.color} ${focusRingClass} ${
                     selected() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
                   }`}
                 >
                   <Text
-                    class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-foreground"
+                    class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
                     style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                   >
                     {compactPath(cp().path, 26)}
@@ -639,9 +636,9 @@ export function ChangesTab() {
         </Scroll>
       </If>
 
-      <If when={selectedCheckpoint() !== undefined}>
-        <View class="flex-row items-center justify-between gap-2">
-          <Text class="min-w-0 flex-1 font-mono text-[11px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+      <If when={selectedCheckpoint() !== undefined && activePatch().trim().length === 0}>
+        <View class="flex-row items-center justify-between gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2">
+          <Text class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
             {selectedCheckpoint()!.path}
           </Text>
           <If when={selectedCheckpoint()!.state === "completed"}>
@@ -686,11 +683,40 @@ export function ChangesTab() {
           />
         )}
       >
-        <View class="min-h-0 flex-1 gap-1.5">
-          <If when={hunkCount() > 1 || activeTargetFilePath() !== undefined}>
-            <View class="flex-row items-center justify-between gap-2">
-              <If when={hunkCount() > 1} else={<View />}>
-                <View class="flex-row items-center gap-1">
+        <View class="min-h-0 flex-1 overflow-hidden rounded-(--radius-xl) border border-code-border bg-code">
+          <View
+            class="flex-row flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-code-border bg-surface-soft px-3 py-1.5"
+            style={{ minHeight: isRegular() ? 36 : 40 }}
+          >
+            <View class="min-w-[120px] flex-1 flex-row items-center gap-2">
+              <Text
+                class="min-w-0 shrink font-mono text-[12px] font-medium leading-4 text-foreground"
+                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+              >
+                {activeTargetFilePath()
+                  ? compactPath(activeTargetFilePath()!, 28)
+                  : (selectedCommitHash() ? `提交 ${selectedCommitHash()!.slice(0, 7)}` : "变更详情")}
+              </Text>
+              <If when={activeFileStageBadge() !== undefined}>
+                <Badge
+                  tone={activeFileStageBadge() === "已暂存" ? "outline" : "neutral"}
+                  label={activeFileStageBadge()!}
+                />
+              </If>
+            </View>
+            <View class="shrink-0 flex-row items-center gap-1">
+              <If when={selectedCheckpoint()?.state === "completed"}>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  label={checkpointBusy() ? "正在恢复…" : "恢复"}
+                  busy={checkpointBusy()}
+                  disabled={checkpointBusy()}
+                  onPress={() => void restoreCheckpoint(selectedCheckpoint()!.id)}
+                />
+              </If>
+              <If when={hunkCount() > 1}>
+                <View class="flex-row items-center gap-0.5">
                   <Button
                     variant="ghost"
                     size="xs"
@@ -698,7 +724,7 @@ export function ChangesTab() {
                     onPress={() => jumpHunk(-1)}
                     accessibilityLabel={ARIA_LABELS.prevHunk}
                   />
-                  <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground">
+                  <Text class="px-1 font-mono text-[12px] leading-4 text-muted-foreground tabular-nums">
                     {(hunkIndex() % Math.max(1, hunkCount())) + 1}/{hunkCount()}
                   </Text>
                   <Button
@@ -710,31 +736,29 @@ export function ChangesTab() {
                   />
                 </View>
               </If>
-              <View class="shrink-0 flex-row items-center gap-1">
-                <If when={activeTargetFilePath() !== undefined && selectedOneBasedRange() === undefined}>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    label="在文件中打开"
-                    onPress={() => openDiffTargetInFiles()}
-                    accessibilityLabel={ariaOpenFileAtLine(activeTargetFilePath()!)}
-                  />
-                </If>
-                <If when={isGit() && changesSourceMode() === "working" && activeFile() !== undefined}>
-                  <Button
-                    variant={confirmDiscardPath() === activeFile()?.path ? "danger" : "ghost"}
-                    size="xs"
-                    label={confirmDiscardPath() === activeFile()?.path ? "确认丢弃" : "丢弃变更"}
-                    disabled={gitActionBusy()}
-                    onPress={() => void handleDiscardSelected()}
-                    accessibilityLabel={ARIA_LABELS.discardFileChanges}
-                  />
-                </If>
-              </View>
+              <If when={activeTargetFilePath() !== undefined && selectedOneBasedRange() === undefined}>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  label="在文件中打开"
+                  onPress={() => openDiffTargetInFiles()}
+                  accessibilityLabel={ariaOpenFileAtLine(activeTargetFilePath()!)}
+                />
+              </If>
+              <If when={isGit() && changesSourceMode() === "working" && activeFile() !== undefined && !selectedCheckpointId()}>
+                <Button
+                  variant={confirmDiscardPath() === activeFile()?.path ? "danger" : "ghost"}
+                  size="xs"
+                  label={confirmDiscardPath() === activeFile()?.path ? "确认丢弃" : "丢弃变更"}
+                  disabled={gitActionBusy()}
+                  onPress={() => void handleDiscardSelected()}
+                  accessibilityLabel={ARIA_LABELS.discardFileChanges}
+                />
+              </If>
             </View>
-          </If>
+          </View>
           <If when={selectedOneBasedRange() !== undefined && activeTargetFilePath() !== undefined}>
-            <View class="flex-row items-center justify-between gap-1.5 rounded-(--radius) border border-border bg-surface-soft px-2 py-1">
+            <View class="flex-row items-center justify-between gap-2 border-b border-code-border bg-surface-soft px-3 py-1.5">
               <Button
                 variant="secondary"
                 size="xs"
@@ -770,7 +794,7 @@ export function ChangesTab() {
               </View>
             </View>
           </If>
-          <View class="min-h-0 flex-1 overflow-hidden rounded-(--radius-lg) bg-code">
+          <View class="min-h-0 flex-1">
             <DiffView
               ref={(ref) => { diffRef = ref; }}
               patch={activePatch()}
@@ -780,8 +804,8 @@ export function ChangesTab() {
               softWrap={diffSoftWrap()}
               classes={MONOCHROME_DIFF_CLASSES}
               styles={monochromeDiffStyles()}
-              fontSize={11}
-              lineHeight={17}
+              fontSize={12}
+              lineHeight={19}
               onLineSelectionChange={(event) => selectedDiffRange.set(event.range)}
               renderAddAnnotation={(range) => {
                 const targetPath = activeTargetFilePath();
@@ -795,9 +819,9 @@ export function ChangesTab() {
                         : ARIA_LABELS.citeDiffSelection
                     }
                     tooltip="引用此行到对话"
-                    class={`size-4 items-center justify-center rounded-(--radius-sm) bg-foreground text-background hover:bg-foreground/85 ${motionClasses.color} ${focusRingClass}`}
+                    class={`size-4 items-center justify-center rounded-[4px] bg-foreground text-background hover:bg-foreground/85 ${motionClasses.color} ${focusRingClass}`}
                   >
-                    <Text class="font-mono text-[11px] font-semibold leading-none text-background">+</Text>
+                    <Text class="font-mono text-[12px] font-semibold leading-none text-background">+</Text>
                   </BaseButton>
                 );
               }}
@@ -808,10 +832,10 @@ export function ChangesTab() {
       </If>
 
       <If when={isGit()}>
-        <View class="gap-2 pt-1">
+        <View class="gap-2.5 border-t border-border-subtle pt-3">
           <If when={prStatusData()?.hasPr === true}>
-            <View class="flex-row items-center justify-between gap-2 rounded-(--radius-lg) bg-surface-soft px-2.5 py-1.5">
-              <View class="min-w-0 flex-1 gap-0.5">
+            <View class="flex-row items-center justify-between gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2">
+              <View class="min-w-0 flex-1 gap-1">
                 <View class="flex-row items-center gap-1.5">
                   <Badge
                     tone={prStatusData()?.state === "OPEN" ? "primary" : prStatusData()?.state === "MERGED" ? "success" : "neutral"}
@@ -830,7 +854,7 @@ export function ChangesTab() {
                     />
                   </If>
                 </View>
-                <Text class="text-[11px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                <Text class="text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                   {prStatusData()?.title ?? ""}
                 </Text>
               </View>
@@ -851,13 +875,13 @@ export function ChangesTab() {
           </If>
 
           <If when={gitActionError() !== undefined}>
-            <Text class="text-[11px] leading-4 text-danger-foreground" role="alert">
+            <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">
               {gitActionError()}
             </Text>
           </If>
           <If when={gitActionMessage() !== undefined}>
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="min-w-0 flex-1 text-[11px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+              <Text class="min-w-0 flex-1 text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                 {gitActionMessage()}
               </Text>
               <If when={lastCreatedPrUrl() !== undefined}>
@@ -876,7 +900,7 @@ export function ChangesTab() {
           </If>
 
           <If when={prFormOpen()}>
-            <View class="gap-2 rounded-(--radius-lg) bg-surface-soft p-3">
+            <View class="gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft p-3">
               <Input
                 value={prTitle()}
                 onChange={(e) => prTitle.set(e.value)}
@@ -920,7 +944,7 @@ export function ChangesTab() {
           </If>
 
           <If when={newBranchOpen()}>
-            <View class="flex-row items-center gap-2 rounded-(--radius-lg) bg-surface-soft p-2.5">
+            <View class="flex-row items-center gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft p-2.5">
               <Input
                 value={newBranchName()}
                 onChange={(e) => newBranchName.set(e.value)}
@@ -947,6 +971,7 @@ export function ChangesTab() {
               placeholder="输入提交信息…"
               accessibilityLabel="提交信息"
               class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[13px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              style={{ minHeight: isRegular() ? 32 : 36 }}
             />
             <Button
               variant="ghost"
@@ -971,7 +996,7 @@ export function ChangesTab() {
 
           <View class="flex-row flex-wrap items-center justify-between gap-2">
             <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-              <Text class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+              <Text class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-muted-foreground tabular-nums" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                 {gitStatusData()?.branch ?? "HEAD"}
                 {(gitStatusData()?.ahead ?? 0) > 0 ? ` · 领先 ${gitStatusData()!.ahead}` : ""}
                 {(gitStatusData()?.behind ?? 0) > 0 ? ` · 落后 ${gitStatusData()!.behind}` : ""}
