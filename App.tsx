@@ -92,11 +92,11 @@ function CenterStage() {
     <View class="relative h-full min-w-0 flex-1 bg-background">
       <CenterHeader />
       <If when={isCompact() && fleetCounts().blocked > 0}>
-        <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-3 py-2">
+        <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-3 py-1">
           <BaseButton
             onPress={() => void jumpToNextBlocked()}
             accessibilityLabel="跳转到下一个待处理事项"
-            class="min-w-0 flex-1 flex-row items-center gap-2"
+            class={`min-h-9 min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) py-1 ${focusRingClass}`}
           >
             <View class="size-2 shrink-0 rounded-full bg-danger" />
             <Text class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
