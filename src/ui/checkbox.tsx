@@ -18,7 +18,7 @@ export function Checkbox(props: UiCheckboxProps) {
       class={`flex-row items-center gap-2 rounded-(--radius) ${
         horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
       } ${motionClasses.color} ${focusRingClass} ${own.class ?? ""}`}
-      indicatorClass="size-4 items-center justify-center rounded-(--radius-sm) border border-input bg-background checked:border-primary checked:bg-primary disabled:border-border-subtle disabled:bg-control-disabled"
+      indicatorClass="size-4 items-center justify-center rounded-(--radius-sm) border-[1.5px] border-muted-foreground bg-background hover:border-foreground checked:border-primary checked:bg-primary disabled:border-border-strong disabled:bg-control-disabled"
       indicator={(
         <If when={props.checked === true}>
           <Icon name="check" size="xs" tone="inverse" />

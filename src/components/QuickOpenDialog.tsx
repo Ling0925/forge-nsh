@@ -1,10 +1,16 @@
-import { effect, horizontalSizeClass, type KeyEvent, Scroll, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, type KeyEvent, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Dialog, Input } from "nsh/base";
-import { gatewaySearchFiles } from "../git-client";
-import { insertFilePathIntoComposer, openWorkspaceFile } from "../review-store";
+import { isAbortError } from "../http-client";
+import {
+  citeFileSelectionIntoComposer,
+  gitDiffData,
+  openWorkspaceFile,
+  searchWorkspaceFilesFast,
+} from "../review-store";
 import {
   activeSnapshot,
   activeThreadMeta,
+  connectInfo,
   openReview,
   quickOpenDialogOpen,
   workspace,
@@ -22,63 +28,97 @@ export function QuickOpenDialog() {
   const totalCount = signal(0);
   const loading = signal(false);
   let searchSeq = 0;
-  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  let searchAbort: AbortController | undefined;
+  let loadingTimer: ReturnType<typeof setTimeout> | undefined;
 
   const activeRoot = () =>
     activeSnapshot()?.workspace ||
     activeThreadMeta()?.worktreePath ||
     activeThreadMeta()?.workspace ||
-    workspace();
+    workspace() ||
+    connectInfo()?.workspace ||
+    "";
+
+  const modifiedPathsSet = () => new Set((gitDiffData()?.files ?? []).map((f) => f.path));
+
+  const clearPendingSearch = () => {
+    if (loadingTimer !== undefined) {
+      clearTimeout(loadingTimer);
+      loadingTimer = undefined;
+    }
+    if (searchAbort) {
+      searchAbort.abort();
+      searchAbort = undefined;
+    }
+  };
 
   const runSearch = async (q: string) => {
+    clearPendingSearch();
     const root = activeRoot();
     if (!root) {
       results.set([]);
       selectedIndex.set(0);
       totalCount.set(0);
+      loading.set(false);
       return;
     }
     const seq = ++searchSeq;
-    loading.set(true);
+    const controller = new AbortController();
+    searchAbort = controller;
+
+    // Avoid loading-indicator flicker on instant (<1ms) client-side fuzzy cache hits.
+    loadingTimer = setTimeout(() => {
+      loadingTimer = undefined;
+      if (seq === searchSeq) loading.set(true);
+    }, 60);
+
     try {
-      const res = await gatewaySearchFiles({ rootPath: root, query: q, limit: 40 });
+      const res = await searchWorkspaceFilesFast(root, q, {
+        limit: 40,
+        signal: controller.signal,
+      });
       if (seq !== searchSeq) return;
       results.set(res.files);
       selectedIndex.set(0);
       totalCount.set(res.total);
-    } catch {
+    } catch (error) {
+      if (isAbortError(error)) return;
       if (seq === searchSeq) {
         results.set([]);
         selectedIndex.set(0);
       }
     } finally {
+      if (loadingTimer !== undefined) {
+        clearTimeout(loadingTimer);
+        loadingTimer = undefined;
+      }
       if (seq === searchSeq) loading.set(false);
     }
   };
 
-  effect(() => {
-    if (searchTimer !== undefined) {
-      clearTimeout(searchTimer);
-      searchTimer = undefined;
-    }
-    if (!quickOpenDialogOpen()) return;
-    const q = query();
-    const delay = q.trim() === "" ? 0 : 100;
-    searchTimer = setTimeout(() => {
-      searchTimer = undefined;
-      void runSearch(q);
-    }, delay);
-  });
-
   const close = () => {
-    if (searchTimer !== undefined) {
-      clearTimeout(searchTimer);
-      searchTimer = undefined;
-    }
+    clearPendingSearch();
     quickOpenDialogOpen.set(false);
     query.set("");
     selectedIndex.set(0);
+    loading.set(false);
   };
+
+  // Instant (0ms debounce) client fuzzy search backed by searchWorkspaceFilesFast SWR cache.
+  effect(() => {
+    if (!quickOpenDialogOpen()) {
+      clearPendingSearch();
+      return;
+    }
+    const q = query();
+    void runSearch(q);
+  });
+
+  // Single Escape always closes QuickOpenDialog even while <Input autoFocus /> holds keyboard focus.
+  effect(() => {
+    if (!quickOpenDialogOpen()) return;
+    return keymap.bind("escape", () => close(), { when: "always", overFocused: true });
+  });
 
   const openFile = (relPath: string) => {
     close();
@@ -87,7 +127,7 @@ export function QuickOpenDialog() {
   };
 
   const citeFile = (relPath: string) => {
-    insertFilePathIntoComposer(relPath);
+    citeFileSelectionIntoComposer(relPath);
     close();
     showToast(`已引用 @${relPath}`);
   };
@@ -117,7 +157,9 @@ export function QuickOpenDialog() {
     <Dialog
       open={quickOpenDialogOpen()}
       animation="fade"
+      closeOnEscape
       accessibilityLabel="快速打开文件"
+      onCancel={close}
       onOpenChange={(event) => {
         if (!event.open) close();
       }}
@@ -125,7 +167,7 @@ export function QuickOpenDialog() {
       class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-20 px-4" : "mt-6 px-2.5"}`}
     >
       <View
-        captureKeys={["up", "down", "shift+enter"]}
+        captureKeys={["up", "down", "shift+enter", "escape"]}
         onKeyDown={handleKeyDown}
         class="overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
         style={{ boxShadow: elevatedShadow() }}
@@ -167,6 +209,7 @@ export function QuickOpenDialog() {
             <Each of={results()} key={(path) => path}>
               {(relPath, index) => {
                 const active = () => selectedIndex() === index();
+                const isModified = () => modifiedPathsSet().has(relPath());
                 return (
                   <View
                     onMouseEnter={() => selectedIndex.set(index())}
@@ -189,6 +232,12 @@ export function QuickOpenDialog() {
                       >
                         {relPath()}
                       </Text>
+                      <If when={isModified()}>
+                        <View class="shrink-0 flex-row items-center gap-1 rounded-(--radius-sm) border border-border bg-surface-soft px-1.5 py-0.5">
+                          <View class="size-1.5 rounded-full bg-primary" />
+                          <Text class="text-[10px] font-medium leading-3 text-muted-foreground">已修改</Text>
+                        </View>
+                      </If>
                     </BaseButton>
                     <View class={isRegular() && !active() ? intentRevealClass : ""}>
                       <Button

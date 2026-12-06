@@ -1,19 +1,29 @@
 import { Clipboard, colorScheme, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, token, View } from "nsh";
-import { Button as BaseButton, DiffView, type DiffViewClasses, type DiffViewRef, type DiffViewStyles, Input } from "nsh/base";
+import { Button as BaseButton, DiffView, type DiffLineRange, type DiffViewClasses, type DiffViewRef, type DiffViewStyles, Input } from "nsh/base";
 import {
   ARIA_LABELS,
+  ariaCiteLines,
   ariaInspectCommit,
   ariaInspectDiff,
+  ariaOpenFileAtLine,
   ariaToggleStagePath,
   ariaViewCheckpoint,
+  fileStageBadgeZh,
 } from "../../copy";
 import { compactPath, formatTime, oneLine } from "../../format";
+import {
+  diffLineRangeToOneBased,
+  formatCitationLabel,
+  formatDiffLineCounts,
+  trimCitationSnippet,
+} from "../../review-citation";
 import {
   changesSourceMode,
   checkpointBusy,
   checkpointDiffText,
   checkpoints,
   checkpointsLoading,
+  citeFileSelectionIntoComposer,
   commitActiveGit,
   commitAndPushActiveGit,
   createActiveGitBranch,
@@ -29,6 +39,7 @@ import {
   gitLoading,
   gitStatusData,
   lastCreatedPrUrl,
+  openWorkspaceFileAtLine,
   prStatusData,
   pullActiveGit,
   pushActiveGit,
@@ -123,6 +134,9 @@ export function ChangesTab() {
   const newBranchName = signal("");
   const hunkIndex = signal(0);
   const confirmDiscardPath = signal<string | undefined>();
+  const selectedDiffRange = signal<DiffLineRange | null>(null);
+  let lastGitFetchKey = "";
+  let lastCheckpointSessionId = "";
 
   // 切换文件、提交或检查点时重置局部状态，避免旧编号或确认态残留
   effect(() => {
@@ -133,18 +147,34 @@ export function ChangesTab() {
     changesSourceMode();
     hunkIndex.set(0);
     confirmDiscardPath.set(undefined);
+    selectedDiffRange.set(null);
   });
 
   effect(() => {
-    const id = activeSessionId();
+    const open = inspectorOpen();
+    const tab = reviewTab();
+    const id = activeSessionId() ?? "";
     const mode = changesSourceMode();
-    if (inspectorOpen() && reviewTab() === "changes" && id) {
-      if (mode === "checkpoints") {
-        void refreshCheckpoints(id);
-      } else {
-        void refreshGitForActive();
+    if (!open || tab !== "changes") {
+      lastGitFetchKey = "";
+      return;
+    }
+    if (mode === "checkpoints") {
+      if (id && lastCheckpointSessionId !== id) {
+        lastCheckpointSessionId = id;
         void refreshCheckpoints(id);
       }
+      return;
+    }
+    const diffMode = mode === "branch" ? "branch" : "working";
+    const gitKey = `${id}:${diffMode}`;
+    if (gitKey !== lastGitFetchKey) {
+      lastGitFetchKey = gitKey;
+      void refreshGitForActive({ includeDeferred: true });
+    }
+    if (id && lastCheckpointSessionId !== id) {
+      lastCheckpointSessionId = id;
+      void refreshCheckpoints(id);
     }
   });
 
@@ -168,9 +198,17 @@ export function ChangesTab() {
         added: f.added,
         removed: f.removed,
         patchText: f.patch,
+        staged: f.staged,
+        unstaged: f.unstaged,
+        untracked: f.untracked,
       }));
     }
-    return activeDiff().files;
+    return activeDiff().files.map((f) => ({
+      ...f,
+      staged: undefined as boolean | undefined,
+      unstaged: undefined as boolean | undefined,
+      untracked: undefined as boolean | undefined,
+    }));
   };
 
   const activeFile = () => {
@@ -199,6 +237,36 @@ export function ChangesTab() {
     changesSourceMode() === "history"
       ? null
       : (selectedCheckpoint()?.path ?? activeFile()?.path ?? null);
+
+  const activeTargetFilePath = () =>
+    changesSourceMode() === "history"
+      ? undefined
+      : (selectedCheckpoint()?.path ?? activeFile()?.path);
+
+  const selectedOneBasedRange = () => diffLineRangeToOneBased(selectedDiffRange());
+
+  const citeDiffLines = async (range?: DiffLineRange | null) => {
+    const targetPath = activeTargetFilePath();
+    if (!targetPath) return;
+    const oneBased = diffLineRangeToOneBased(range);
+    let snippet: string | undefined;
+    if (range && diffRef) {
+      const raw = await diffRef.selectedText().catch(() => "");
+      snippet = trimCitationSnippet(raw);
+    }
+    citeFileSelectionIntoComposer(
+      targetPath,
+      oneBased ? { startLine: oneBased.startLine, endLine: oneBased.endLine } : undefined,
+      snippet,
+    );
+    showToast(`已引用 ${formatCitationLabel(targetPath, oneBased)}`);
+  };
+
+  const openDiffTargetInFiles = (line?: number) => {
+    const targetPath = activeTargetFilePath();
+    if (!targetPath) return;
+    void openWorkspaceFileAtLine(targetPath, line);
+  };
 
   const hunkCount = () => {
     const patch = activePatch();
@@ -415,6 +483,15 @@ export function ChangesTab() {
             {(file) => {
               const selected = () => !selectedCheckpointId() && activeFile()?.path === file().path;
               const staged = () => selectedStagePaths().includes(file().path);
+              const stageBadge = () =>
+                changesSourceMode() === "working"
+                  ? fileStageBadgeZh({
+                      staged: file().staged,
+                      unstaged: file().unstaged,
+                      untracked: file().untracked,
+                    })
+                  : undefined;
+              const counts = () => formatDiffLineCounts(file().added, file().removed);
               return (
                 <View class="flex-row items-center gap-1">
                   <If when={isGit() && changesSourceMode() === "working"}>
@@ -422,15 +499,17 @@ export function ChangesTab() {
                       selected={staged()}
                       onPress={() => toggleStagePath(file().path)}
                       accessibilityLabel={ariaToggleStagePath(file().path)}
-                      class={`${isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"} shrink-0 items-center justify-center rounded-(--radius-sm) ${focusRingClass}`}
+                      class={`${isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"} shrink-0 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
                       <View
-                        class={`size-5 items-center justify-center rounded-(--radius-sm) ${motionClasses.color} ${
-                          staged() ? "bg-primary-soft" : "bg-surface-soft"
+                        class={`size-5 items-center justify-center rounded-(--radius-sm) border-[1.5px] ${motionClasses.color} ${
+                          staged()
+                            ? "border-primary bg-primary"
+                            : "border-muted-foreground bg-background hover:border-foreground"
                         }`}
                       >
                         <If when={staged()}>
-                          <Icon name="check" size="xs" tone="accent" />
+                          <Icon name="check" size="xs" tone="inverse" />
                         </If>
                       </View>
                     </BaseButton>
@@ -452,11 +531,37 @@ export function ChangesTab() {
                       class={`min-w-0 flex-1 font-mono text-[11px] leading-4 ${selected() ? "font-semibold text-foreground" : "text-foreground"}`}
                       style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                     >
-                      {compactPath(file().path, 30)}
+                      {compactPath(file().path, 28)}
                     </Text>
-                    <View class="flex-row items-center gap-1.5">
-                      <Text class="font-mono text-[10.5px] leading-4 text-success-foreground">+{file().added}</Text>
-                      <Text class="font-mono text-[10.5px] leading-4 text-danger-foreground">-{file().removed}</Text>
+                    <View class="shrink-0 flex-row items-center gap-1.5">
+                      <If when={stageBadge() !== undefined}>
+                        <View
+                          class={`rounded-(--radius-sm) border px-1.5 py-0.5 ${
+                            stageBadge() === "已暂存"
+                              ? "border-border-strong bg-surface-raised"
+                              : stageBadge() === "未暂存"
+                                ? "border-border bg-surface-soft"
+                                : "border-border bg-background"
+                          }`}
+                        >
+                          <Text
+                            class={`text-[10px] font-medium leading-3 ${
+                              stageBadge() === "已暂存" ? "text-foreground" : "text-muted-foreground"
+                            }`}
+                          >
+                            {stageBadge()}
+                          </Text>
+                        </View>
+                      </If>
+                      <If when={counts().showAdded}>
+                        <Text class="font-mono text-[10.5px] leading-4 text-success-foreground">{counts().addedText}</Text>
+                      </If>
+                      <If when={counts().showRemoved}>
+                        <Text class="font-mono text-[10.5px] leading-4 text-danger-foreground">{counts().removedText}</Text>
+                      </If>
+                      <If when={counts().mutedZero}>
+                        <Text class="font-mono text-[10.5px] leading-4 text-muted-foreground">0</Text>
+                      </If>
                     </View>
                   </BaseButton>
                 </View>
@@ -582,7 +687,7 @@ export function ChangesTab() {
         )}
       >
         <View class="min-h-0 flex-1 gap-1.5">
-          <If when={hunkCount() > 1 || (isGit() && changesSourceMode() === "working" && activeFile() !== undefined)}>
+          <If when={hunkCount() > 1 || activeTargetFilePath() !== undefined}>
             <View class="flex-row items-center justify-between gap-2">
               <If when={hunkCount() > 1} else={<View />}>
                 <View class="flex-row items-center gap-1">
@@ -605,16 +710,64 @@ export function ChangesTab() {
                   />
                 </View>
               </If>
-              <If when={isGit() && changesSourceMode() === "working" && activeFile() !== undefined}>
+              <View class="shrink-0 flex-row items-center gap-1">
+                <If when={activeTargetFilePath() !== undefined && selectedOneBasedRange() === undefined}>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    label="在文件中打开"
+                    onPress={() => openDiffTargetInFiles()}
+                    accessibilityLabel={ariaOpenFileAtLine(activeTargetFilePath()!)}
+                  />
+                </If>
+                <If when={isGit() && changesSourceMode() === "working" && activeFile() !== undefined}>
+                  <Button
+                    variant={confirmDiscardPath() === activeFile()?.path ? "danger" : "ghost"}
+                    size="xs"
+                    label={confirmDiscardPath() === activeFile()?.path ? "确认丢弃" : "丢弃变更"}
+                    disabled={gitActionBusy()}
+                    onPress={() => void handleDiscardSelected()}
+                    accessibilityLabel={ARIA_LABELS.discardFileChanges}
+                  />
+                </If>
+              </View>
+            </View>
+          </If>
+          <If when={selectedOneBasedRange() !== undefined && activeTargetFilePath() !== undefined}>
+            <View class="flex-row items-center justify-between gap-1.5 rounded-(--radius) border border-border bg-surface-soft px-2 py-1">
+              <Button
+                variant="secondary"
+                size="xs"
+                class="min-w-0 shrink"
+                label={`引用到对话 (${formatCitationLabel(compactPath(activeTargetFilePath()!, 20), selectedOneBasedRange())})`}
+                onPress={() => void citeDiffLines(selectedDiffRange())}
+                accessibilityLabel={ariaCiteLines(
+                  activeTargetFilePath()!,
+                  selectedOneBasedRange()?.startLine,
+                  selectedOneBasedRange()?.endLine,
+                )}
+              />
+              <View class="shrink-0 flex-row items-center gap-1">
                 <Button
-                  variant={confirmDiscardPath() === activeFile()?.path ? "danger" : "ghost"}
+                  variant="ghost"
                   size="xs"
-                  label={confirmDiscardPath() === activeFile()?.path ? "确认丢弃" : "丢弃变更"}
-                  disabled={gitActionBusy()}
-                  onPress={() => void handleDiscardSelected()}
-                  accessibilityLabel={ARIA_LABELS.discardFileChanges}
+                  label="在文件中打开"
+                  onPress={() => openDiffTargetInFiles(selectedOneBasedRange()?.startLine)}
+                  accessibilityLabel={ariaOpenFileAtLine(activeTargetFilePath()!, selectedOneBasedRange()?.startLine)}
                 />
-              </If>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onPress={() => {
+                    diffRef?.setSelectedLines(null);
+                    selectedDiffRange.set(null);
+                  }}
+                  accessibilityLabel="取消选区"
+                  tooltip="取消选区"
+                >
+                  <Icon name="close" size="xs" tone="muted" />
+                </Button>
+              </View>
             </View>
           </If>
           <View class="min-h-0 flex-1 overflow-hidden rounded-(--radius-lg) bg-code">
@@ -629,6 +782,25 @@ export function ChangesTab() {
               styles={monochromeDiffStyles()}
               fontSize={11}
               lineHeight={17}
+              onLineSelectionChange={(event) => selectedDiffRange.set(event.range)}
+              renderAddAnnotation={(range) => {
+                const targetPath = activeTargetFilePath();
+                const oneBased = diffLineRangeToOneBased(range);
+                return (
+                  <BaseButton
+                    onPress={() => void citeDiffLines(range)}
+                    accessibilityLabel={
+                      targetPath
+                        ? ariaCiteLines(targetPath, oneBased?.startLine, oneBased?.endLine)
+                        : ARIA_LABELS.citeDiffSelection
+                    }
+                    tooltip="引用此行到对话"
+                    class={`size-4 items-center justify-center rounded-(--radius-sm) bg-foreground text-background hover:bg-foreground/85 ${motionClasses.color} ${focusRingClass}`}
+                  >
+                    <Text class="font-mono text-[11px] font-semibold leading-none text-background">+</Text>
+                  </BaseButton>
+                );
+              }}
               class="h-full w-full"
             />
           </View>
