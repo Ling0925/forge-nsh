@@ -1,4 +1,4 @@
-import { horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
+import { colorScheme, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ariaQuickSettleThread } from "../copy";
 import { aggregateSessionChanges, attentionDotClass, workspaceDisplayName } from "../fleet";
@@ -58,7 +58,7 @@ import {
   workspaceBrowserOpen,
   workspaceCards,
 } from "../store";
-import { focusRingClass, intentRevealClass, motionClasses } from "../theme";
+import { cardShadow, focusRingClass, intentRevealClass, motionClasses, subtleShadow, textClasses } from "../theme";
 import {
   filterSidebarThreadGroups,
   formatCompactDiffStat,
@@ -162,7 +162,7 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
       items={sessionMenuItems(props.session)}
       trigger={(
         <View
-          class={`group relative flex-row items-center gap-1 rounded-(--radius) ${
+          class={`group relative flex-row items-center rounded-(--radius) ${
             selected() ? "bg-sidebar-accent" : "hover:bg-surface-hover"
           } ${motionClasses.color}`}
         >
@@ -176,12 +176,12 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
           >
             <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(attention().state)}`} />
             <View class="min-w-0 flex-1 gap-0.5">
-              <View class="min-w-0 flex-row items-center gap-1">
+              <View class="min-w-0 flex-row items-center gap-1.5">
                 <If when={isPinned()}>
                   <Icon name="pin" size="xs" tone="muted" />
                 </If>
                 <Text
-                  class={`min-w-0 flex-1 text-[13px] leading-5 ${
+                  class={`min-w-0 flex-1 truncate text-[13px] leading-5 ${
                     props.session.archived
                       ? "font-normal text-muted-foreground"
                       : selected()
@@ -193,14 +193,14 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
                   {titleText()}
                 </Text>
                 <If when={hasDraft()}>
-                  <Text class="shrink-0 rounded-(--radius-sm) bg-surface-soft px-1 text-[10px] font-medium leading-4 text-muted-foreground">
+                  <Text class="shrink-0 rounded-(--radius-sm) border border-border-subtle bg-surface-soft px-1.5 text-[12px] font-medium leading-4 tabular-nums text-muted-foreground">
                     草稿
                   </Text>
                 </If>
               </View>
               <If when={showLiveCue()}>
                 <Text
-                  class="min-w-0 text-[11px] leading-4 text-muted-foreground"
+                  class="min-w-0 truncate text-[12px] leading-4 text-muted-foreground"
                   style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                 >
                   {attention().reason}
@@ -209,26 +209,24 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
             </View>
             <View
               class={`shrink-0 flex-row items-center gap-1.5 ${
-                isRegular()
-                  ? "group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity duration-150 motion-reduce:transition-none"
-                  : ""
+                isRegular() ? "group-hover:hidden group-focus-within:hidden" : ""
               }`}
             >
               <If when={diffLabels() !== undefined}>
                 <View class="shrink-0 flex-row items-center gap-1">
                   <If when={diffLabels()?.addedLabel !== undefined}>
-                    <Text class="font-mono text-[10px] leading-4 text-muted-foreground">
+                    <Text class={`${textClasses.stat} text-muted-foreground`}>
                       {diffLabels()!.addedLabel}
                     </Text>
                   </If>
                   <If when={diffLabels()?.removedLabel !== undefined}>
-                    <Text class="font-mono text-[10px] leading-4 text-danger-foreground">
+                    <Text class={`${textClasses.stat} text-danger-foreground`}>
                       {diffLabels()!.removedLabel}
                     </Text>
                   </If>
                 </View>
               </If>
-              <Text class="shrink-0 font-mono text-[11px] leading-4 text-dim-foreground">
+              <Text class={`shrink-0 ${textClasses.stat} text-dim-foreground`}>
                 {formatSidebarTime(props.session.updatedAt)}
               </Text>
             </View>
@@ -236,7 +234,7 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
           <View
             class={
               isRegular()
-                ? `absolute right-1 flex-row items-center gap-0.5 ${intentRevealClass}`
+                ? `shrink-0 flex-row items-center gap-0.5 w-0 overflow-hidden opacity-0 pointer-events-none group-hover:w-auto group-hover:overflow-visible group-hover:opacity-100 group-hover:pointer-events-auto group-hover:pr-1 group-focus-within:w-auto group-focus-within:overflow-visible group-focus-within:opacity-100 group-focus-within:pointer-events-auto group-focus-within:pr-1 ${motionClasses.opacity}`
                 : "shrink-0 pr-1 flex-row items-center"
             }
           >
@@ -292,6 +290,11 @@ export function Sidebar(props: { compact?: boolean }) {
   const filterMode = signal<SidebarQuickFilterMode>("all");
   const canMultiWorkspace = () => connectInfo()?.restrictWorkspace === false;
   const isRegular = () => !props.compact && horizontalSizeClass() === "regular";
+  const isDark = () => colorScheme() === "dark";
+  const activeSegmentClass = (active: boolean) =>
+    active
+      ? (isDark() ? "border border-border-subtle bg-surface-raised" : "border border-border-subtle bg-background")
+      : "border border-transparent bg-transparent hover:bg-surface-hover";
 
   const activeMode = (): SidebarMode => {
     if (stageMode() === "terminal" || isPtyThread(activeSessionId())) return "terminal";
@@ -470,7 +473,7 @@ export function Sidebar(props: { compact?: boolean }) {
       accessibilityLabel="工作区与会话导航"
     >
       {/* 44px 极简顶部图标栏 */}
-      <View class="h-11 shrink-0 flex-row items-center justify-between gap-1 px-2">
+      <View class="h-11 shrink-0 flex-row items-center justify-between gap-1 px-3">
         <View class="flex-row items-center gap-0.5">
           <Button
             variant="ghost"
@@ -535,8 +538,8 @@ export function Sidebar(props: { compact?: boolean }) {
       </View>
 
       {/* 节点头 + 单行 3 态模式切换 + 单行待处理/看板入口 */}
-      <View class="shrink-0 gap-1 px-2 pb-2">
-        <View class="flex-row items-center justify-between gap-2 px-1">
+      <View class="shrink-0 gap-1.5 px-3 pb-2.5">
+        <View class="flex-row items-center justify-between gap-2">
           <Text
             class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground"
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
@@ -554,23 +557,24 @@ export function Sidebar(props: { compact?: boolean }) {
           />
         </View>
 
-        <View class="w-full flex-row items-center gap-1" role="tablist" accessibilityLabel="主舞台模式切换">
+        <View
+          class="w-full flex-row items-center gap-1 rounded-(--radius-lg) border border-border-subtle/70 bg-surface-inset p-1"
+          role="tablist"
+          accessibilityLabel="主舞台模式切换"
+        >
           <BaseButton
             role="tab"
             selected={activeMode() === "workbench"}
             onPress={switchToWorkbench}
             accessibilityLabel="工作台模式"
-            class={`min-w-0 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
+            class={`min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
               props.compact ? "min-h-9" : "min-h-8"
-            } ${motionClasses.color} ${focusRingClass} ${
-              activeMode() === "workbench"
-                ? "bg-surface-raised"
-                : "bg-transparent hover:bg-surface-hover"
-            }`}
+            } ${motionClasses.color} ${focusRingClass} ${activeSegmentClass(activeMode() === "workbench")}`}
+            style={activeMode() === "workbench" ? { boxShadow: subtleShadow() } : undefined}
           >
             <Icon name="sparkles" size="xs" tone={activeMode() === "workbench" ? "default" : "muted"} />
             <Text
-              class={`text-[11.5px] leading-4 ${
+              class={`text-[12px] leading-4 ${
                 activeMode() === "workbench" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
               }`}
               style={{ numberOfLines: 1 }}
@@ -584,17 +588,14 @@ export function Sidebar(props: { compact?: boolean }) {
             selected={activeMode() === "terminal"}
             onPress={switchToTerminal}
             accessibilityLabel="终端模式"
-            class={`min-w-0 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
+            class={`min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
               props.compact ? "min-h-9" : "min-h-8"
-            } ${motionClasses.color} ${focusRingClass} ${
-              activeMode() === "terminal"
-                ? "bg-surface-raised"
-                : "bg-transparent hover:bg-surface-hover"
-            }`}
+            } ${motionClasses.color} ${focusRingClass} ${activeSegmentClass(activeMode() === "terminal")}`}
+            style={activeMode() === "terminal" ? { boxShadow: subtleShadow() } : undefined}
           >
             <Icon name="terminal" size="xs" tone={activeMode() === "terminal" ? "default" : "muted"} />
             <Text
-              class={`text-[11.5px] leading-4 ${
+              class={`text-[12px] leading-4 ${
                 activeMode() === "terminal" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
               }`}
               style={{ numberOfLines: 1 }}
@@ -609,13 +610,10 @@ export function Sidebar(props: { compact?: boolean }) {
             disabled={botOpening() || connectionState() !== "online"}
             onPress={switchToDispatcher}
             accessibilityLabel="调度中心模式"
-            class={`min-w-0 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
+            class={`min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
               props.compact ? "min-h-9" : "min-h-8"
-            } ${motionClasses.color} ${focusRingClass} ${
-              activeMode() === "dispatcher"
-                ? "bg-surface-raised"
-                : "bg-transparent hover:bg-surface-hover"
-            } disabled:opacity-50`}
+            } ${motionClasses.color} ${focusRingClass} ${activeSegmentClass(activeMode() === "dispatcher")} disabled:opacity-50`}
+            style={activeMode() === "dispatcher" ? { boxShadow: subtleShadow() } : undefined}
           >
             <View class="relative shrink-0">
               <Icon name="bot" size="xs" tone={activeMode() === "dispatcher" ? "default" : "muted"} />
@@ -624,7 +622,7 @@ export function Sidebar(props: { compact?: boolean }) {
               </If>
             </View>
             <Text
-              class={`text-[11.5px] leading-4 ${
+              class={`text-[12px] leading-4 ${
                 activeMode() === "dispatcher" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
               }`}
               style={{ numberOfLines: 1 }}
@@ -652,7 +650,7 @@ export function Sidebar(props: { compact?: boolean }) {
               <If when={fleetCounts().blocked > 0}>
                 <View class="size-1.5 rounded-full bg-danger" />
               </If>
-              <Text class="font-mono text-[11px] leading-4 text-muted-foreground">
+              <Text class={`${textClasses.stat} text-muted-foreground`}>
                 {fleetCounts().total}
               </Text>
             </View>
@@ -661,7 +659,7 @@ export function Sidebar(props: { compact?: boolean }) {
       </View>
 
       {/* 工作区卡片（多工作区时显示叠层轮播，单工作区时精简为单卡片） */}
-      <View class="shrink-0 px-3 pb-2">
+      <View class="shrink-0 px-3 pb-2.5">
         <View class="flex-row items-center justify-between gap-2 pb-1.5">
           <Text class="text-[12px] font-medium leading-4 text-muted-foreground">工作区</Text>
           <View class="flex-row items-center gap-0.5">
@@ -682,13 +680,20 @@ export function Sidebar(props: { compact?: boolean }) {
         <If
           when={currentCard() !== undefined}
           else={(
-            <View class="rounded-(--radius-lg) border border-border bg-card px-3 py-2.5">
+            <View class="rounded-(--radius-lg) border border-border-subtle bg-card px-3 py-2.5">
               <Text class="text-[13px] font-medium leading-5 text-muted-foreground">暂无工作区</Text>
             </View>
           )}
         >
           <View>
-            <View class="rounded-(--radius-lg) border border-border bg-card px-3 py-2.5">
+            <View
+              class={
+                cards().length > 1
+                  ? "rounded-(--radius-xl) border border-border bg-card p-3.5"
+                  : "rounded-(--radius-lg) border border-border-subtle bg-card px-3 py-2.5"
+              }
+              style={cards().length > 1 ? { boxShadow: cardShadow() } : undefined}
+            >
               <View class="flex-row items-center justify-between gap-1.5">
                 <Text
                   class="min-w-0 flex-1 text-[14px] font-semibold leading-5 text-foreground"
@@ -705,7 +710,7 @@ export function Sidebar(props: { compact?: boolean }) {
                     >
                       <Icon name="chevron-left" size="md" tone="inherit" />
                     </BaseButton>
-                    <Text class="font-mono text-[11px] leading-4 text-dim-foreground">
+                    <Text class={`${textClasses.stat} text-dim-foreground`}>
                       {currentCard()!.indexLabel}
                     </Text>
                     <BaseButton
@@ -719,23 +724,23 @@ export function Sidebar(props: { compact?: boolean }) {
                 </If>
               </View>
 
-              <View class="flex-row items-center justify-between gap-2 pt-1.5">
+              <View class={`flex-row items-center justify-between gap-2 ${cards().length > 1 ? "pt-2" : "pt-1"}`}>
                 <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
                   <If when={currentCard()!.attention !== "idle"}>
                     <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(currentCard()!.attention)}`} />
                   </If>
-                  <Text class="shrink-0 text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
+                  <Text class="shrink-0 text-[12px] leading-4 tabular-nums text-muted-foreground" style={{ numberOfLines: 1 }}>
                     {currentCard()!.subtitle}
                   </Text>
                   <If when={cardDiffLabels() !== undefined}>
                     <View class="shrink-0 flex-row items-center gap-1 rounded-(--radius-sm) bg-surface-soft px-1.5 py-0.5">
                       <If when={cardDiffLabels()?.addedLabel !== undefined}>
-                        <Text class="font-mono text-[10.5px] leading-3.5 text-muted-foreground">
+                        <Text class={`${textClasses.stat} text-muted-foreground`}>
                           {cardDiffLabels()!.addedLabel}
                         </Text>
                       </If>
                       <If when={cardDiffLabels()?.removedLabel !== undefined}>
-                        <Text class="font-mono text-[10.5px] leading-3.5 text-danger-foreground">
+                        <Text class={`${textClasses.stat} text-danger-foreground`}>
                           {cardDiffLabels()!.removedLabel}
                         </Text>
                       </If>
@@ -802,11 +807,11 @@ export function Sidebar(props: { compact?: boolean }) {
       </View>
 
       {/* 行内快速筛选（搜索 + 全部/待处理/草稿） */}
-      <View class="shrink-0 gap-1.5 px-3 pb-2">
+      <View class="shrink-0 gap-1.5 px-3 pb-2.5">
         <View
-          class={`flex-row items-center gap-1.5 rounded-(--radius) border border-border-subtle bg-surface-soft px-2 ${
-            props.compact ? "min-h-9" : "min-h-8"
-          }`}
+          class={`flex-row items-center gap-1.5 rounded-(--radius) border border-border-subtle ${
+            isDark() ? "bg-surface-inset" : "bg-background"
+          } px-2.5 ${props.compact ? "min-h-9" : "min-h-8"}`}
         >
           <Icon name="search" size="xs" tone="muted" />
           <Input
@@ -827,21 +832,18 @@ export function Sidebar(props: { compact?: boolean }) {
           </If>
         </View>
 
-        <View class="flex-row items-center gap-1">
+        <View class="flex-row items-center gap-1 rounded-(--radius-lg) border border-border-subtle/70 bg-surface-inset p-1">
           <BaseButton
             selected={filterMode() === "all"}
             onPress={() => filterMode.set("all")}
             accessibilityLabel={ARIA_LABELS.sidebarFilterAll}
             class={`flex-1 items-center justify-center rounded-(--radius) px-1.5 ${
               props.compact ? "min-h-9" : "min-h-8"
-            } ${motionClasses.color} ${focusRingClass} ${
-              filterMode() === "all"
-                ? "bg-surface-raised"
-                : "bg-transparent hover:bg-surface-hover"
-            }`}
+            } ${motionClasses.color} ${focusRingClass} ${activeSegmentClass(filterMode() === "all")}`}
+            style={filterMode() === "all" ? { boxShadow: subtleShadow() } : undefined}
           >
             <Text
-              class={`text-[11.5px] leading-4 ${
+              class={`text-[12px] leading-4 ${
                 filterMode() === "all" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
               }`}
             >
@@ -854,21 +856,18 @@ export function Sidebar(props: { compact?: boolean }) {
             accessibilityLabel={ARIA_LABELS.sidebarFilterPending}
             class={`flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1.5 ${
               props.compact ? "min-h-9" : "min-h-8"
-            } ${motionClasses.color} ${focusRingClass} ${
-              filterMode() === "pending"
-                ? "bg-surface-raised"
-                : "bg-transparent hover:bg-surface-hover"
-            }`}
+            } ${motionClasses.color} ${focusRingClass} ${activeSegmentClass(filterMode() === "pending")}`}
+            style={filterMode() === "pending" ? { boxShadow: subtleShadow() } : undefined}
           >
             <Text
-              class={`text-[11.5px] leading-4 ${
+              class={`text-[12px] leading-4 ${
                 filterMode() === "pending" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
               }`}
             >
               待处理
             </Text>
             <If when={filteredGroups().pendingCount > 0}>
-              <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">
+              <Text class={`${textClasses.stat} text-dim-foreground`}>
                 {filteredGroups().pendingCount}
               </Text>
             </If>
@@ -879,21 +878,18 @@ export function Sidebar(props: { compact?: boolean }) {
             accessibilityLabel={ARIA_LABELS.sidebarFilterDraft}
             class={`flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1.5 ${
               props.compact ? "min-h-9" : "min-h-8"
-            } ${motionClasses.color} ${focusRingClass} ${
-              filterMode() === "draft"
-                ? "bg-surface-raised"
-                : "bg-transparent hover:bg-surface-hover"
-            }`}
+            } ${motionClasses.color} ${focusRingClass} ${activeSegmentClass(filterMode() === "draft")}`}
+            style={filterMode() === "draft" ? { boxShadow: subtleShadow() } : undefined}
           >
             <Text
-              class={`text-[11.5px] leading-4 ${
+              class={`text-[12px] leading-4 ${
                 filterMode() === "draft" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
               }`}
             >
               草稿
             </Text>
             <If when={filteredGroups().draftCount > 0}>
-              <Text class="font-mono text-[10.5px] leading-4 text-dim-foreground">
+              <Text class={`${textClasses.stat} text-dim-foreground`}>
                 {filteredGroups().draftCount}
               </Text>
             </If>
@@ -902,7 +898,7 @@ export function Sidebar(props: { compact?: boolean }) {
       </View>
 
       {/* 平铺单行 3 段线程列表 */}
-      <Scroll class="min-h-0 flex-1" contentClass="gap-3 px-2 pb-4">
+      <Scroll class="min-h-0 flex-1" contentClass="gap-3 px-3 pb-4">
         <If when={filteredGroups().active.length > 0}>
           <View class="gap-0.5">
             <Text class="px-2 py-0.5 text-[12px] font-medium leading-4 text-muted-foreground">进行中</Text>
@@ -950,7 +946,7 @@ export function Sidebar(props: { compact?: boolean }) {
                 />
                 <Text class="text-[12px] font-medium leading-4 text-muted-foreground">以往的对话</Text>
               </View>
-              <Text class="shrink-0 font-mono text-[11px] leading-4 text-dim-foreground">
+              <Text class={`shrink-0 ${textClasses.stat} text-dim-foreground`}>
                 {filteredGroups().older.length}
               </Text>
             </BaseButton>
@@ -990,7 +986,7 @@ export function Sidebar(props: { compact?: boolean }) {
                     <Text class="min-w-0 flex-1 text-[13px] leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {pane().title}
                     </Text>
-                    <Text class="shrink-0 font-mono text-[10px] leading-4 text-dim-foreground">
+                    <Text class={`shrink-0 ${textClasses.stat} text-dim-foreground`}>
                       {workspaceDisplayName(pane().cwd)}
                     </Text>
                   </BaseButton>

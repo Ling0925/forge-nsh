@@ -1,7 +1,7 @@
 import { Clipboard, effect, horizontalSizeClass, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS } from "../copy";
-import { attentionDotClass, workspaceDisplayName } from "../fleet";
+import { type AttentionState, workspaceDisplayName } from "../fleet";
 import { hasUncommittedWorktreeChanges, headerStageActionLabel, nextHeaderStageMode } from "../header-model";
 import { paneAttentionForThread, panesForThread, setStageMode, spawnThreadPane, stageMode } from "../pty-store";
 import { checkoutGitBranch, gitDiffData, gitRepoData, gitStatusData, refreshGitForActive } from "../review-store";
@@ -43,7 +43,7 @@ import {
   togglePinSession,
   workspace,
 } from "../store";
-import { focusRingClass, intentRevealClass, motionClasses } from "../theme";
+import { focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
 import { formatCompactDiffStat } from "../triage-model";
 import { Button, CascadeMenu, type CascadeMenuItem, Icon } from "../ui";
 
@@ -74,15 +74,29 @@ export function CenterHeader() {
   const attention = () => activeAttention();
   const meta = () => activeThreadMeta();
 
-  const iconBtnClass = () =>
-    isRegular()
-      ? "relative size-8 min-h-8 items-center justify-center rounded-(--radius)"
-      : "relative size-9 min-h-9 items-center justify-center rounded-(--radius)";
+  const headerDotClass = (state: AttentionState) => {
+    switch (state) {
+      case "blocked":
+        return "bg-danger";
+      case "working":
+        return "bg-primary animate-pulse motion-reduce:animate-none";
+      case "done":
+      case "idle":
+        return "bg-muted-foreground";
+    }
+  };
+
+  const iconBtnClass = (active = false) =>
+    `${
+      isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"
+    } relative items-center justify-center rounded-(--radius) border border-transparent ${
+      active
+        ? "bg-surface-raised text-foreground"
+        : "bg-transparent hover:bg-surface-hover active:bg-surface-pressed"
+    }`;
 
   const cascadeTriggerClass = (active = false) =>
-    `${iconBtnClass()} border border-transparent ${
-      active ? "bg-secondary text-foreground" : "bg-transparent hover:bg-surface-hover active:bg-surface-pressed"
-    } ${motionClasses.color} ${focusRingClass}`;
+    `${iconBtnClass(active)} ${motionClasses.color} ${focusRingClass}`;
 
   const diffTotals = () => {
     const gitDiff = gitDiffData();
@@ -387,14 +401,14 @@ export function CenterHeader() {
         </If>
 
         <If when={!isRegular() && activeSnapshot() !== undefined && attention()?.state !== "idle"}>
-          <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(attention()?.state ?? "idle")}`} />
+          <View class={`size-1.5 shrink-0 rounded-full ${headerDotClass(attention()?.state ?? "idle")}`} />
         </If>
 
         <If
           when={activeSnapshot() !== undefined}
           else={(
             <Text
-              class="min-w-0 flex-1 text-[13.5px] font-semibold leading-5 text-foreground"
+              class="min-w-0 flex-1 truncate text-[14px] font-semibold leading-5 tracking-[-0.01em] text-foreground"
               style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
             >
               Forge NSH
@@ -411,7 +425,7 @@ export function CenterHeader() {
                       when={activeProject() !== undefined}
                       else={(
                         <Text
-                          class="min-w-0 max-w-[180px] shrink text-[13px] font-medium leading-5 text-muted-foreground"
+                          class="min-w-0 max-w-[180px] shrink truncate text-[13px] font-medium leading-5 text-muted-foreground"
                           style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                         >
                           {workspaceLabel()}
@@ -452,7 +466,11 @@ export function CenterHeader() {
             <If when={!isBotSessionActive() || !isRegular() || (activeSnapshot()?.title !== undefined && activeSnapshot()!.title !== "Bot")}>
               <View class={isRegular() ? "group min-w-[140px] flex-1 flex-row items-center gap-1" : "min-w-0 flex-1 flex-row items-center gap-1"}>
                 <Text
-                  class={isRegular() ? "min-w-[120px] flex-1 text-[13.5px] font-semibold leading-5 text-foreground" : "min-w-0 flex-1 text-[13.5px] font-semibold leading-5 text-foreground"}
+                  class={
+                    isRegular()
+                      ? "min-w-[120px] flex-1 truncate text-[14px] font-semibold leading-5 tracking-[-0.01em] text-foreground"
+                      : "min-w-0 flex-1 truncate text-[14px] font-semibold leading-5 tracking-[-0.01em] text-foreground"
+                  }
                   style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                 >
                   {activeSnapshot()?.title ?? "未命名线程"}
@@ -480,7 +498,7 @@ export function CenterHeader() {
         </If>
       </View>
 
-      <View class={isRegular() ? "shrink-0 flex-row items-center gap-1" : "max-w-[212px] shrink-0 flex-row items-center gap-0"}>
+      <View class={isRegular() ? "shrink-0 flex-row items-center gap-1.5" : "max-w-[212px] shrink-0 flex-row items-center gap-0.5"}>
         <If when={isRegular() || hasBranchMenu()}>
           <If
             when={hasBranchMenu()}
@@ -505,16 +523,16 @@ export function CenterHeader() {
               accessibilityLabel={branchLabel() ? `切换 Git 分支（当前：${branchLabel()}）` : "切换 Git 分支"}
               triggerClass={
                 isRegular() && branchLabel()
-                  ? `min-h-8 max-w-[148px] flex-row items-center gap-1.5 rounded-(--radius) border border-border-subtle bg-surface-soft px-2 py-1 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`
+                  ? `min-h-8 max-w-[156px] shrink overflow-hidden flex-row items-center gap-1.5 rounded-(--radius) border border-transparent bg-transparent px-2 py-1 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`
                   : cascadeTriggerClass(false)
               }
               trigger={
                 isRegular() && branchLabel()
                   ? (
-                    <View class="min-w-0 flex-row items-center gap-1">
+                    <View class="min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden">
                       <Icon name="git-branch" size="xs" tone="muted" />
                       <Text
-                        class="min-w-0 font-mono text-[11.5px] leading-4 text-muted-foreground"
+                        class={`min-w-0 flex-1 truncate ${textClasses.stat} text-muted-foreground`}
                         style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                       >
                         {branchLabel()}
@@ -530,12 +548,14 @@ export function CenterHeader() {
         {/* Desktop shows compact Changes chip (+A -R, hiding +0/-0); Mobile folds Changes into the single Review Drawer trigger */}
         <If when={isRegular()}>
           <Button
-            variant={inspectorOpen() && reviewTab() === "changes" ? "secondary" : "ghost"}
+            variant="ghost"
             size={compactDiff() ? "xs" : "icon"}
             class={
               compactDiff()
-                ? "relative min-h-8 flex-row items-center gap-1 rounded-(--radius) px-2"
-                : iconBtnClass()
+                ? `relative min-h-8 flex-row items-center gap-1.5 rounded-(--radius) border border-transparent px-2 ${
+                    inspectorOpen() && reviewTab() === "changes" ? "bg-surface-raised text-foreground" : ""
+                  }`
+                : iconBtnClass(inspectorOpen() && reviewTab() === "changes")
             }
             onPress={() => openReview("changes")}
             accessibilityLabel={
@@ -549,16 +569,16 @@ export function CenterHeader() {
                 : "代码变更 (⌘⇧R)"
             }
           >
-            <Icon name="diff" size="md" tone={hasDirtyChanges() ? "default" : "inherit"} />
+            <Icon name="diff" size="md" tone={hasDirtyChanges() || (inspectorOpen() && reviewTab() === "changes") ? "default" : "inherit"} />
             <If when={compactDiff() !== undefined}>
               <View class="shrink-0 flex-row items-center gap-1">
                 <If when={compactDiff()?.addedLabel !== undefined}>
-                  <Text class="font-mono text-[11px] leading-4 text-muted-foreground">
+                  <Text class={`${textClasses.stat} text-muted-foreground`}>
                     {compactDiff()!.addedLabel}
                   </Text>
                 </If>
                 <If when={compactDiff()?.removedLabel !== undefined}>
-                  <Text class="font-mono text-[11px] leading-4 text-danger-foreground">
+                  <Text class={`${textClasses.stat} text-danger-foreground`}>
                     {compactDiff()!.removedLabel}
                   </Text>
                 </If>
@@ -571,9 +591,9 @@ export function CenterHeader() {
         </If>
 
         <Button
-          variant={terminalActive() ? "secondary" : "ghost"}
+          variant="ghost"
           size="icon"
-          class={iconBtnClass()}
+          class={iconBtnClass(terminalActive())}
           disabled={isPtyThread(activeSessionId())}
           onPress={toggleTerminalStage}
           accessibilityLabel={
@@ -595,15 +615,15 @@ export function CenterHeader() {
             tone={isPtyThread(activeSessionId()) ? "disabled" : terminalActive() ? "default" : "muted"}
           />
           <If when={ptyAttention() !== "idle" && panesForThread(activeSessionId()).length > 0}>
-            <View class={`pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full ${attentionDotClass(ptyAttention())}`} />
+            <View class={`pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full ${headerDotClass(ptyAttention())}`} />
           </If>
         </Button>
 
         <If when={isRegular()}>
           <Button
-            variant={inspectorOpen() && reviewTab() === "files" ? "secondary" : "ghost"}
+            variant="ghost"
             size="icon"
-            class={iconBtnClass()}
+            class={iconBtnClass(inspectorOpen() && reviewTab() === "files")}
             onPress={() => {
               if (inspectorOpen() && reviewTab() === "files") {
                 inspectorOpen.set(false);
@@ -619,9 +639,9 @@ export function CenterHeader() {
         </If>
 
         <Button
-          variant={inspectorOpen() ? "secondary" : "ghost"}
+          variant="ghost"
           size="icon"
-          class={iconBtnClass()}
+          class={iconBtnClass(inspectorOpen())}
           onPress={toggleInspector}
           accessibilityLabel={
             inspectorOpen()

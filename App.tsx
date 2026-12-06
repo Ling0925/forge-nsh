@@ -74,7 +74,7 @@ import {
   visibleSessions,
   workspace,
 } from "./src/store";
-import { focusRingClass, motionClasses } from "./src/theme";
+import { focusRingClass, modalScrimClass, motionClasses } from "./src/theme";
 import { Button } from "./src/ui/button";
 
 function CenterStage() {
@@ -417,7 +417,7 @@ function Workbench() {
         <View class="absolute inset-0 z-20 flex-row">
           <Sidebar compact />
           <BaseButton
-            class="flex-1 bg-black/40"
+            class={`flex-1 ${modalScrimClass}`}
             accessibilityLabel="关闭侧边栏"
             onPress={() => sidebarOpen.set(false)}
           />
@@ -427,7 +427,7 @@ function Workbench() {
       <If when={!isRegular() && inspectorOpen()}>
         <View class="absolute inset-0 z-20 flex-row">
           <BaseButton
-            class="flex-1 bg-black/40"
+            class={`flex-1 ${modalScrimClass}`}
             accessibilityLabel="关闭审阅抽屉"
             onPress={() => inspectorOpen.set(false)}
           />
