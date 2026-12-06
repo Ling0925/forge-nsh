@@ -1,0 +1,332 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      context.parentURL?.includes("/src/") &&
+      specifier.startsWith(".") &&
+      !specifier.endsWith(".ts") &&
+      !specifier.endsWith(".tsx") &&
+      !specifier.endsWith(".js") &&
+      !specifier.endsWith(".mjs")
+    ) {
+      return nextResolve(`${specifier}.ts`, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const model = await import("../src/composer-model.ts");
+
+describe("composer-model: inline-argument slash command parser", () => {
+  it("parses commands with and without inline arguments cleanly", () => {
+    const planWithArg = model.parseSlashCommand("/plan 重构认证模块并补充单测");
+    assert.ok(planWithArg);
+    assert.equal(planWithArg.cmd, "/plan");
+    assert.equal(planWithArg.name, "plan");
+    assert.equal(planWithArg.arg, "重构认证模块并补充单测");
+    assert.equal(planWithArg.hasTrailingSpace, true);
+    assert.equal(planWithArg.spec?.name, "plan");
+
+    const buildMultiline = model.parseSlashCommand("/build 第一行\n第二行");
+    assert.ok(buildMultiline);
+    assert.equal(buildMultiline.cmd, "/build");
+    assert.equal(buildMultiline.arg, "第一行\n第二行");
+    assert.equal(buildMultiline.spec?.name, "build");
+
+    const modelCmd = model.parseSlashCommand("  /MODEL   claude-sonnet-4  ");
+    assert.ok(modelCmd);
+    assert.equal(modelCmd.cmd, "/model");
+    assert.equal(modelCmd.arg, "claude-sonnet-4");
+    assert.equal(modelCmd.spec?.name, "model");
+
+    const bareClear = model.parseSlashCommand("/clear");
+    assert.ok(bareClear);
+    assert.equal(bareClear.cmd, "/clear");
+    assert.equal(bareClear.arg, "");
+    assert.equal(bareClear.hasTrailingSpace, false);
+    assert.equal(bareClear.spec?.name, "clear");
+
+    const copyCmd = model.parseSlashCommand("/copy");
+    assert.equal(copyCmd?.spec?.name, "copy");
+
+    const findCmd = model.parseSlashCommand("/find 报错日志");
+    assert.equal(findCmd?.spec?.name, "find");
+    assert.equal(findCmd?.arg, "报错日志");
+
+    const effortCmd = model.parseSlashCommand("/effort high");
+    assert.equal(effortCmd?.spec?.name, "effort");
+    assert.equal(effortCmd?.arg, "high");
+
+    const permCmd = model.parseSlashCommand("/perm readonly");
+    assert.equal(permCmd?.spec?.name, "perm");
+    assert.equal(permCmd?.arg, "readonly");
+  });
+
+  it("ignores normal messages and Unix file paths starting with /", () => {
+    assert.equal(model.parseSlashCommand("hello world"), undefined);
+    assert.equal(model.parseSlashCommand("/usr/local/bin/node"), undefined);
+    assert.equal(model.parseSlashCommand("/etc/hosts check"), undefined);
+    assert.equal(model.parseSlashCommand(""), undefined);
+  });
+
+  it("filters slash autocomplete matches and hides tray once inline args begin", () => {
+    const allMatches = model.matchSlashCommands("/");
+    assert.equal(allMatches.length, model.SLASH_COMMAND_SPECS.length);
+    for (const cmd of ["/plan", "/build", "/model", "/effort", "/perm", "/clear", "/copy", "/find", "/new", "/compact", "/history"]) {
+      assert.ok(allMatches.some((item) => item.cmd === cmd), `Expected ${cmd} in slash catalog`);
+    }
+
+    const pMatches = model.matchSlashCommands("/p");
+    assert.deepEqual(pMatches.map((m) => m.cmd), ["/plan", "/perm"]);
+
+    // Once space is typed after command, autocomplete tray closes so user can type inline args freely.
+    assert.deepEqual(model.matchSlashCommands("/plan "), []);
+    assert.deepEqual(model.matchSlashCommands("/plan implement feature"), []);
+  });
+
+  it("resolves model queries, effort aliases, and permission aliases", () => {
+    const models = [
+      "anthropic/claude-sonnet-4",
+      "openai/gpt-5.2",
+      "google/gemini-2.5-pro",
+    ];
+    assert.equal(model.resolveModelQuery("openai/gpt-5.2", models), "openai/gpt-5.2");
+    assert.equal(model.resolveModelQuery("claude-sonnet-4", models), "anthropic/claude-sonnet-4");
+    assert.equal(model.resolveModelQuery("gemini", models), "google/gemini-2.5-pro");
+    assert.equal(model.resolveModelQuery("sonnet", models), "anthropic/claude-sonnet-4");
+    assert.equal(model.resolveModelQuery("g52", models), "openai/gpt-5.2");
+    assert.equal(model.resolveModelQuery("nonexistent-xyz", models), undefined);
+
+    assert.equal(model.parseEffortArg("default"), "default");
+    assert.equal(model.parseEffortArg("低"), "low");
+    assert.equal(model.parseEffortArg("med"), "medium");
+    assert.equal(model.parseEffortArg("HIGH"), "high");
+    assert.equal(model.parseEffortArg("极高"), "max");
+    assert.equal(model.parseEffortArg("ultra"), undefined);
+
+    assert.equal(model.parsePermissionArg("readonly"), "readonly");
+    assert.equal(model.parsePermissionArg("只读"), "readonly");
+    assert.equal(model.parsePermissionArg("workspace"), "workspace");
+    assert.equal(model.parsePermissionArg("询问"), "workspace");
+    assert.equal(model.parsePermissionArg("unrestricted"), "unrestricted");
+    assert.equal(model.parsePermissionArg("auto"), "unrestricted");
+    assert.equal(model.parsePermissionArg("自动"), "unrestricted");
+    assert.equal(model.parsePermissionArg("invalid"), undefined);
+  });
+});
+
+describe("composer-model: shell-style prompt history recall & captureKeys", () => {
+  it("steps through recentPrompts on ArrowUp/ArrowDown and restores draft", () => {
+    const recent = ["最新提示", "第二条提示", "最早提示"];
+
+    // Non-empty draft should NOT hijack ArrowUp (preserves multiline caret movement).
+    const ignored = model.stepPromptHistory(model.INITIAL_PROMPT_HISTORY_STATE, "up", "正在编辑的草稿", recent);
+    assert.equal(ignored.handled, false);
+
+    // Empty draft enters history recall at index 0.
+    const up1 = model.stepPromptHistory(model.INITIAL_PROMPT_HISTORY_STATE, "up", "", recent);
+    assert.equal(up1.handled, true);
+    assert.equal(up1.nextState.index, 0);
+    assert.equal(up1.nextText, "最新提示");
+
+    const up2 = model.stepPromptHistory(up1.nextState, "up", up1.nextText, recent);
+    assert.equal(up2.handled, true);
+    assert.equal(up2.nextState.index, 1);
+    assert.equal(up2.nextText, "第二条提示");
+
+    const up3 = model.stepPromptHistory(up2.nextState, "up", up2.nextText, recent);
+    assert.equal(up3.handled, true);
+    assert.equal(up3.nextState.index, 2);
+    assert.equal(up3.nextText, "最早提示");
+
+    // Clamps at oldest entry.
+    const up4 = model.stepPromptHistory(up3.nextState, "up", up3.nextText, recent);
+    assert.equal(up4.handled, true);
+    assert.equal(up4.nextState.index, 2);
+    assert.equal(up4.nextText, "最早提示");
+
+    // Step back down to newer prompts and finally restore saved draft.
+    const down1 = model.stepPromptHistory(up4.nextState, "down", up4.nextText, recent);
+    assert.equal(down1.handled, true);
+    assert.equal(down1.nextState.index, 1);
+    assert.equal(down1.nextText, "第二条提示");
+
+    const down2 = model.stepPromptHistory(down1.nextState, "down", down1.nextText, recent);
+    assert.equal(down2.handled, true);
+    assert.equal(down2.nextState.index, 0);
+    assert.equal(down2.nextText, "最新提示");
+
+    const down3 = model.stepPromptHistory(down2.nextState, "down", down2.nextText, recent);
+    assert.equal(down3.handled, true);
+    assert.equal(down3.nextState.index, -1);
+    assert.equal(down3.nextText, "");
+
+    // ArrowDown when not cycling is ignored.
+    const downIdle = model.stepPromptHistory(down3.nextState, "down", "", recent);
+    assert.equal(downIdle.handled, false);
+  });
+
+  it("computes captureKeys dynamically for Shift+Tab, history recall, and trays", () => {
+    const idleWithText = model.resolveComposerCaptureKeys({
+      hasActiveTray: false,
+      historyPopupOpen: false,
+      promptHistoryIndex: -1,
+      composerTextLength: 10,
+      recentPromptCount: 3,
+    });
+    assert.deepEqual(idleWithText, ["shift+tab"]);
+
+    const emptyWithRecent = model.resolveComposerCaptureKeys({
+      hasActiveTray: false,
+      historyPopupOpen: false,
+      promptHistoryIndex: -1,
+      composerTextLength: 0,
+      recentPromptCount: 3,
+    });
+    assert.deepEqual(emptyWithRecent, ["shift+tab", "up"]);
+
+    const cyclingHistory = model.resolveComposerCaptureKeys({
+      hasActiveTray: false,
+      historyPopupOpen: false,
+      promptHistoryIndex: 1,
+      composerTextLength: 12,
+      recentPromptCount: 3,
+    });
+    assert.deepEqual(cyclingHistory, ["shift+tab", "up", "down", "escape"]);
+
+    const trayOpen = model.resolveComposerCaptureKeys({
+      hasActiveTray: true,
+      historyPopupOpen: false,
+      promptHistoryIndex: -1,
+      composerTextLength: 4,
+      recentPromptCount: 0,
+    });
+    assert.deepEqual(trayOpen, ["shift+tab", "up", "down", "tab", "escape"]);
+  });
+});
+
+describe("composer-model: context >= 80% threshold, unconfigured CTA & paste validation", () => {
+  it("shows proactive context compact pill strictly when hasSession && ctxPercent >= 80", () => {
+    assert.equal(model.shouldShowContextCompactPill(undefined, true), false);
+    assert.equal(model.shouldShowContextCompactPill(Number.NaN, true), false);
+    assert.equal(model.shouldShowContextCompactPill(0, true), false);
+    assert.equal(model.shouldShowContextCompactPill(79, true), false);
+    assert.equal(model.shouldShowContextCompactPill(79.9, true), false);
+    assert.equal(model.shouldShowContextCompactPill(80, false), false);
+    assert.equal(model.shouldShowContextCompactPill(80, true), true);
+    assert.equal(model.shouldShowContextCompactPill(92.4, true), true);
+    assert.equal(model.formatContextCompactPillLabel(80), "上下文 80% · 压缩");
+    assert.equal(model.formatContextCompactPillLabel(92.6), "上下文 93% · 压缩");
+    assert.equal(model.formatContextCompactPillLabel(120), "上下文 100% · 压缩");
+  });
+
+  it("gates unconfigured provider CTA only when coreSettings is loaded and isConfigured === false", () => {
+    assert.equal(model.shouldShowUnconfiguredProviderCta(undefined), false);
+    assert.equal(model.shouldShowUnconfiguredProviderCta({ isConfigured: true }), false);
+    assert.equal(model.shouldShowUnconfiguredProviderCta({ isConfigured: false }), true);
+  });
+
+  it("validates pasted screenshots, file size limits, count caps, and file URI citations", () => {
+    const plan = model.planPasteAttachments({
+      files: [
+        { name: "shot-1.png", type: "image/png", size: 500_000 },
+        { name: "shot-2.webp", type: "image/webp", size: 300_000 },
+        { name: "shot-3.jpg", type: "image/jpeg", size: 100_000 },
+        { name: "huge.png", type: "image/png", size: model.MAX_COMPOSER_IMAGE_BYTES + 1 },
+        { name: "vector.svg", type: "image/svg+xml", size: 2_048 },
+        { name: "notes.md", type: "text/markdown", size: 1_024 },
+      ],
+      tooLarge: [{ name: "native-oversized.png", type: "image/png", size: 5 * 1024 * 1024 }],
+      existingImageCount: 2,
+      workspaceRoot: "/repo/app",
+    });
+
+    assert.deepEqual(plan.acceptedImageIndices, [0, 1]);
+    assert.equal(plan.skippedLimitCount, 1);
+    assert.deepEqual(plan.tooLargeNames, ["native-oversized.png", "huge.png"]);
+    assert.deepEqual(plan.unsupportedImageNames, ["vector.svg"]);
+    assert.deepEqual(plan.citedPaths, ["notes.md"]);
+
+    const uriPlan = model.planPasteAttachments({
+      files: [],
+      uris: ["file:///repo/app/src/components/Composer.tsx", "file:///tmp/other%20file.txt"],
+      existingImageCount: 0,
+      workspaceRoot: "/repo/app",
+    });
+    assert.deepEqual(uriPlan.citedPaths, ["src/components/Composer.tsx", "/tmp/other file.txt"]);
+  });
+
+  it("extracts and replaces @mention queries cleanly", () => {
+    assert.equal(model.extractMentionQuery("check @comp"), "comp");
+    assert.equal(model.extractMentionQuery("@"), "");
+    assert.equal(model.extractMentionQuery("email test@example.com"), undefined);
+    assert.equal(
+      model.applyMentionReplacement("请看 @comp", "src/components/Composer.tsx"),
+      "请看 @src/components/Composer.tsx ",
+    );
+  });
+});
+
+describe("Composer & ShortcutsDialog Phase 2B wiring & design compliance", () => {
+  it("keeps src/composer-model.ts free of nsh imports and bare text-primary", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/composer-model.ts"), "utf8");
+    assert.doesNotMatch(src, /from\s+["']nsh(?:\/[^"']*)?["']/);
+    assert.doesNotMatch(src, /\btext-primary(?!-foreground)\b/);
+  });
+
+  it("wires paste, history recall, Shift+Tab, composerFocusTick, fast @mention, empty send, Ctx>=80% pill, offline reconnect, and ApprovalCard Kbd hints in Composer.tsx", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+    assert.match(src, /onPaste=\{\(event\) => void handleComposerPaste\(event\)\}/);
+    assert.match(src, /pasteMaxSize=\{MAX_COMPOSER_IMAGE_BYTES\}/);
+    assert.match(src, /composerFocusTick\(\)/);
+    assert.match(src, /inputRef\.focus\(\)/);
+    assert.match(src, /stepPromptHistory\(/);
+    assert.match(src, /event\.key === "Tab"[\s\S]*event\.modifiers\.shift/);
+    assert.match(src, /searchWorkspaceFilesFast\(/);
+    assert.doesNotMatch(src, /gatewaySearchFiles/);
+    assert.match(src, /sendOrCreateThread\(/);
+    assert.doesNotMatch(src, /readonly=\{!hasSession\(\)\}/);
+    assert.match(src, /未配置模型 · 去设置/);
+    assert.match(src, /openSettings\("provider"\)/);
+    assert.match(src, /shouldShowContextCompactPill\(/);
+    assert.match(src, /formatContextCompactPillLabel\(/);
+    assert.match(src, /立即重连/);
+    assert.match(src, /reconnectNow\(/);
+    assert.match(src, /<Kbd>⌘⇧Y<\/Kbd>/);
+    assert.match(src, /<Kbd>⌘⇧N<\/Kbd>/);
+    assert.match(src, /transcriptSearchOpen\.set\(true\)/);
+    assert.match(src, /exportActiveSessionMarkdown\(\)/);
+    assert.doesNotMatch(src, /\btext-primary(?!-foreground)\b/);
+  });
+
+  it("documents all Phase 2A/2B shortcuts in ShortcutsDialog.tsx in Chinese", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/ShortcutsDialog.tsx"), "utf8");
+    for (const token of [
+      "⌘/Ctrl L",
+      "⌘/Ctrl ⇧ F",
+      "Alt [ / ]",
+      "⌘/Ctrl ⇧ P",
+      "⌘/Ctrl ⇧ Y / N",
+      "Shift+Tab",
+      "↑ / ↓",
+      "⌘/Ctrl V",
+      "聚焦输入框",
+      "对话内搜索",
+      "打开待处理看板",
+      "切换构建 / 规划模式",
+      "回溯历史提示",
+      "粘贴截图",
+    ]) {
+      assert.ok(src.includes(token), `Expected ShortcutsDialog.tsx to include "${token}"`);
+    }
+    assert.doesNotMatch(src, /\btext-primary(?!-foreground)\b/);
+  });
+});

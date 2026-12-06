@@ -1,9 +1,45 @@
-import { effect, horizontalSizeClass, Image, type KeyEvent, Overlay, Picker, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import {
+  Clipboard,
+  effect,
+  horizontalSizeClass,
+  Image,
+  type InputRef,
+  type KeyEvent,
+  Overlay,
+  type PasteEvent,
+  Picker,
+  Scroll,
+  signal,
+  Text,
+  View,
+  type ViewRef,
+} from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
+import {
+  applyMentionReplacement,
+  extractMentionQuery,
+  formatContextCompactPillLabel,
+  INITIAL_PROMPT_HISTORY_STATE,
+  MAX_COMPOSER_IMAGE_BYTES,
+  MAX_COMPOSER_IMAGES,
+  matchSlashCommands,
+  parseEffortArg,
+  parsePermissionArg,
+  parseSlashCommand,
+  planPasteAttachments,
+  type PromptHistoryState,
+  resolveComposerCaptureKeys,
+  resolveModelQuery,
+  shouldShowContextCompactPill,
+  shouldShowUnconfiguredProviderCta,
+  type SlashCommandSpec,
+  stepPromptHistory,
+} from "../composer-model";
+import { ARIA_LABELS, permissionLabelZh, REASONING_OPTIONS_ZH } from "../copy";
 import { clampText, errorText, oneLine } from "../format";
-import { gatewaySearchFiles } from "../git-client";
 import type { ImageAttachment, PermissionPreference, ReasoningEffort } from "../protocol";
 import { setStageMode, stageMode } from "../pty-store";
+import { searchWorkspaceFilesFast } from "../review-store";
 import {
   activeAdvisorRequests,
   activeQueue,
@@ -19,6 +55,7 @@ import {
   cancelActive,
   cancelQueuedInput,
   compactSession,
+  composerFocusTick,
   composerImages,
   composerModelOverride,
   composerRunMode,
@@ -27,6 +64,7 @@ import {
   coreSettings,
   effectivePermission,
   enableAutoAndApprove,
+  exportActiveSessionMarkdown,
   forkSession,
   isBusy,
   isWorkingStatus,
@@ -36,20 +74,22 @@ import {
   openSettings,
   quickOpenDialogOpen,
   recentPrompts,
+  reconnectNow,
   removeComposerImage,
   runningSubmitMode,
   saveSettings,
   selectableModels,
-  sendPrompt,
+  sendOrCreateThread,
   setPermissionMode,
   showLiveWorking,
   socketState,
   toggleInputQueuePause,
+  transcriptSearchOpen,
   workspace,
 } from "../store";
 import { cardShadow, elevatedShadow, focusRingClass, motionClasses } from "../theme";
 import { showToast } from "../toast";
-import { Button, Icon, type IconName, ProgressBar, SegmentedControl, Surface } from "../ui";
+import { Button, Icon, type IconName, Kbd, ProgressBar, SegmentedControl, Surface } from "../ui";
 
 const PERMISSION_MODES: readonly {
   value: PermissionPreference;
@@ -70,6 +110,10 @@ const EFFORT_OPTIONS: readonly { value: ReasoningEffort; label: string }[] = [
   { value: "max", label: "极高" },
 ];
 
+// Track the highest composerFocusTick already acted on so focusComposer() works even when
+// Composer mounts right after switching out of full-screen terminal stage.
+let handledFocusTick = 0;
+
 async function fileToDataUrl(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let binary = "";
@@ -82,7 +126,7 @@ async function fileToDataUrl(file: File): Promise<string> {
 }
 
 async function pickImages(): Promise<void> {
-  const remaining = Math.max(0, 4 - composerImages().length);
+  const remaining = Math.max(0, MAX_COMPOSER_IMAGES - composerImages().length);
   if (remaining <= 0) return;
   try {
     const picked = await Picker.pickImages({
@@ -95,7 +139,7 @@ async function pickImages(): Promise<void> {
     if (!picked.length) return;
     const attachments: ImageAttachment[] = [];
     for (const item of picked) {
-      if (item.file.size > 2 * 1024 * 1024) {
+      if (item.file.size > MAX_COMPOSER_IMAGE_BYTES) {
         showToast(`图片 ${item.file.name} 超过 2 MiB 上限`, { tone: "danger" });
         continue;
       }
@@ -108,11 +152,21 @@ async function pickImages(): Promise<void> {
   }
 }
 
-function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => boolean }) {
+interface ConfigOpenRequest {
+  readonly tick: number;
+  readonly openModels?: boolean;
+}
+
+function ComposerConfigTrigger(props: {
+  canSend: () => boolean;
+  running: () => boolean;
+  openRequest?: () => ConfigOpenRequest;
+}) {
   const isRegular = () => horizontalSizeClass() === "regular";
   const configOpen = signal(false);
   const modelListOpen = signal(false);
   let triggerRef: ViewRef | undefined;
+  let handledOpenTick = 0;
 
   const closeConfig = () => {
     configOpen.set(false);
@@ -123,6 +177,16 @@ function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => b
   const models = () => selectableModels();
   const activeModel = () =>
     composerModelOverride() || activeRun().model || activeSnapshot()?.model || coreSettings()?.model || models()[0];
+
+  effect(() => {
+    const req = props.openRequest?.();
+    if (!req || req.tick <= handledOpenTick) return;
+    handledOpenTick = req.tick;
+    configOpen.set(true);
+    if (req.openModels && models().length > 1) {
+      modelListOpen.set(true);
+    }
+  });
 
   const shortModel = () => {
     const full = activeModel();
@@ -137,7 +201,9 @@ function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => b
   const setEffort = async (effort: ReasoningEffort) => {
     try {
       await saveSettings({ settings: { reasoningEffort: effort } });
-      const label = EFFORT_OPTIONS.find((o) => o.value === effort)?.label ?? effort;
+      const label = EFFORT_OPTIONS.find((o) => o.value === effort)?.label
+        ?? REASONING_OPTIONS_ZH.find((o) => o.value === effort)?.title
+        ?? effort;
       showToast(`推理强度已切换为：${label}`);
     } catch (err) {
       showToast(errorText(err), { tone: "danger" });
@@ -200,7 +266,7 @@ function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => b
         }}
         accessibilityLabel={`运行配置：${triggerSummary()}`}
         tooltip="模型、推理强度、权限与运行模式"
-        class={`group ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} min-w-0 max-w-full flex-row items-center gap-1.5 rounded-(--radius) px-2.5 hover:bg-surface-hover active:bg-surface-pressed ${
+        class={`group ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} min-w-0 max-w-full flex-row items-center gap-2 rounded-(--radius) px-2 hover:bg-surface-hover active:bg-surface-pressed ${
           configOpen() ? "bg-surface-raised text-foreground" : "bg-transparent text-muted-foreground"
         } ${motionClasses.color} ${focusRingClass}`}
       >
@@ -236,7 +302,7 @@ function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => b
             style={{ boxShadow: elevatedShadow() }}
           >
             <Scroll style={{ maxHeight: 420 }} contentClass="gap-3">
-              <View class="gap-1.5">
+              <View class="gap-2">
                 <View class="flex-row items-center justify-between gap-2">
                   <Text class="text-[12px] font-medium leading-4 text-muted-foreground">模型</Text>
                   <If
@@ -248,7 +314,7 @@ function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => b
                           openSettings("provider");
                         }}
                         accessibilityLabel={`配置模型与来源（当前：${activeModel() ?? "未配置"}）`}
-                        class={`min-h-8 max-w-[220px] flex-row items-center gap-1.5 rounded-(--radius) px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                        class={`min-h-8 max-w-[220px] flex-row items-center gap-2 rounded-(--radius) px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                       >
                         <Text
                           class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
@@ -263,7 +329,7 @@ function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => b
                     <BaseButton
                       onPress={() => modelListOpen.update((v) => !v)}
                       accessibilityLabel={`选择模型（当前：${activeModel() ?? "未配置"}）`}
-                      class={`min-h-8 max-w-[232px] flex-row items-center gap-1.5 rounded-(--radius) bg-surface-soft px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      class={`min-h-8 max-w-[232px] flex-row items-center gap-2 rounded-(--radius) bg-surface-soft px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
                       <Text
                         class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
@@ -278,7 +344,7 @@ function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => b
 
                 <If when={modelListOpen() && models().length > 1}>
                   <View class="rounded-(--radius) border border-border-subtle bg-surface-soft p-1">
-                    <Scroll style={{ maxHeight: 144 }} contentClass="gap-0.5">
+                    <Scroll style={{ maxHeight: 144 }} contentClass="gap-1">
                       <Each of={models().slice(0, 24)} key={(m) => m}>
                         {(m) => (
                           <BaseButton
@@ -402,7 +468,7 @@ function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => b
                 variant="secondary"
                 size="sm"
                 label="后台发送并新建 (⌘↵)"
-                disabled={!props.canSend() || isBusy("create")}
+                disabled={!props.canSend() || activeSessionId() === undefined || isBusy("create")}
                 onPress={() => {
                   closeConfig();
                   void backgroundSubmitAndNew();
@@ -418,6 +484,7 @@ function ComposerConfigTrigger(props: { canSend: () => boolean; running: () => b
 }
 
 function ApprovalCard() {
+  const isRegular = () => horizontalSizeClass() === "regular";
   const approval = () => activeRun().pendingApproval;
   const busy = () => isBusy("approval") || isBusy("permission");
   return (
@@ -444,18 +511,32 @@ function ApprovalCard() {
             <Button
               variant="outline"
               size="sm"
-              label="拒绝"
+              accessibilityLabel={ARIA_LABELS.rejectShortcut}
               onPress={() => void answerApproval(false)}
               disabled={busy()}
-            />
+            >
+              <Text class="text-[13px] font-medium leading-4 text-foreground group-disabled:text-control-disabled-foreground">
+                拒绝
+              </Text>
+              <If when={isRegular()}>
+                <Kbd>⌘⇧N</Kbd>
+              </If>
+            </Button>
             <Button
               variant="secondary"
               size="sm"
-              label="允许一次"
+              accessibilityLabel={ARIA_LABELS.approveOnceShortcut}
               busy={isBusy("approval")}
               onPress={() => void answerApproval(true)}
               disabled={busy()}
-            />
+            >
+              <Text class="text-[13px] font-medium leading-4 text-secondary-foreground group-disabled:text-control-disabled-foreground">
+                允许本次
+              </Text>
+              <If when={isRegular()}>
+                <Kbd>⌘⇧Y</Kbd>
+              </If>
+            </Button>
             <Button
               variant="monochrome"
               size="sm"
@@ -562,7 +643,11 @@ const statusDotClasses: Record<StatusTone, string> = {
 
 function StatusLine() {
   const run = () => activeRun();
+  const reconnecting = signal(false);
+  const isOffline = () => connectionState() !== "online";
+
   const text = () => {
+    if (connectionState() === "offline") return "连接已断开";
     if (connectionState() !== "online") return "正在重连…";
     if (socketState() !== "live") return "正在连接事件流…";
     if (run().error) return run().error ?? "";
@@ -573,97 +658,90 @@ function StatusLine() {
     if (run().currentTool) return run().currentTool ?? "";
     return "";
   };
-  const tone = (): StatusTone => run().error || lastError()
+  const tone = (): StatusTone => run().error || lastError() || connectionState() === "offline"
     ? "danger"
     : connectionState() !== "online" || socketState() !== "live"
       ? "neutral"
       : run().activity || run().currentTool
         ? "accent"
         : "neutral";
+
   return (
-    <If when={text().length > 0}>
-      <View class="min-h-4 flex-row items-center gap-1.5 px-1">
-        <View
-          class={`size-1.5 rounded-full ${statusDotClasses[tone()]} ${isWorkingStatus(run().status) ? "animate-pulse motion-reduce:animate-none" : ""}`}
-        />
-        <Text
-          class={`text-[11px] leading-4 ${statusTextClasses[tone()]}`}
-          style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-        >
-          {text()}
-        </Text>
+    <If when={text().length > 0 || isOffline()}>
+      <View class="min-h-8 flex-row items-center justify-between gap-2 px-1">
+        <View class="min-w-0 flex-1 flex-row items-center gap-2">
+          <View
+            class={`size-1.5 shrink-0 rounded-full ${statusDotClasses[tone()]} ${isWorkingStatus(run().status) ? "animate-pulse motion-reduce:animate-none" : ""}`}
+          />
+          <Text
+            class={`min-w-0 flex-1 text-[12px] leading-4 ${statusTextClasses[tone()]}`}
+            style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+          >
+            {text()}
+          </Text>
+        </View>
+        <If when={isOffline()}>
+          <Button
+            variant="outline"
+            size="xs"
+            icon="refresh"
+            label={reconnecting() ? "重连中…" : "立即重连"}
+            disabled={reconnecting()}
+            accessibilityLabel={ARIA_LABELS.reconnectNow}
+            onPress={() => {
+              if (reconnecting()) return;
+              reconnecting.set(true);
+              void reconnectNow()
+                .then((ok) => {
+                  if (ok) showToast("已重新连接", { tone: "primary" });
+                  else showToast("重连失败，请检查网络或服务状态", { tone: "danger" });
+                })
+                .finally(() => {
+                  reconnecting.set(false);
+                });
+            }}
+          />
+        </If>
       </View>
     </If>
   );
 }
 
-interface SlashCommandDef {
-  cmd: string;
-  label: string;
-  run: () => void | Promise<void>;
-}
-
-function getSlashCommands(openHistory: () => void): readonly SlashCommandDef[] {
-  return [
-    { cmd: "/plan", label: "切换到规划模式", run: () => composerRunMode.set("plan") },
-    { cmd: "/build", label: "切换到构建模式", run: () => composerRunMode.set("build") },
-    { cmd: "/history", label: "插入近期发送过的指令", run: openHistory },
-    { cmd: "/open", label: "快速打开文件 (⌘P)", run: () => quickOpenDialogOpen.set(true) },
-    {
-      cmd: "/compact",
-      label: "压缩当前会话上下文",
-      run: () => {
-        const id = activeSessionId();
-        if (id) void compactSession(id);
-      },
-    },
-    {
-      cmd: "/fork",
-      label: "从当前线程创建分支",
-      run: () => {
-        const id = activeSessionId();
-        if (id) void forkSession(id);
-      },
-    },
-    { cmd: "/review", label: "打开代码变更与 Diff 抽屉", run: () => openReview("changes") },
-    { cmd: "/files", label: "打开工作区文件抽屉", run: () => openReview("files") },
-    { cmd: "/agents", label: "打开代理与终端抽屉", run: () => openReview("agents") },
-    {
-      cmd: "/term",
-      label: "切换底部终端视图",
-      run: () => setStageMode(stageMode() === "chat" ? "split" : "chat"),
-    },
-    { cmd: "/new", label: "新建线程…", run: () => openNewThreadDialog() },
-  ];
-}
-
 function SlashCommandTray(props: {
-  matches: () => readonly SlashCommandDef[];
+  matches: () => readonly SlashCommandSpec[];
   activeIndex: () => number;
   onHighlight: (index: number) => void;
-  onPick: (item: SlashCommandDef) => void;
+  onPick: (item: SlashCommandSpec) => void;
 }) {
+  const isRegular = () => horizontalSizeClass() === "regular";
   return (
     <If when={props.matches().length > 0}>
-      <View class="mx-auto mb-1.5 w-full max-w-[780px] gap-0.5 rounded-(--radius-lg) border border-border bg-popover p-1" style={{ boxShadow: elevatedShadow() }}>
-        <Each of={props.matches()} key={(item) => item.cmd}>
-          {(item, index) => (
-            <BaseButton
-              onMouseEnter={() => props.onHighlight(index())}
-              onPress={() => props.onPick(item())}
-              selected={props.activeIndex() === index()}
-              accessibilityLabel={`${item().cmd}: ${item().label}`}
-              class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass} ${
-                props.activeIndex() === index() ? "bg-surface-hover" : "bg-transparent"
-              }`}
-            >
-              <Text class="font-mono text-[12px] font-semibold leading-4 text-accent-text">{item().cmd}</Text>
-              <Text class="min-w-0 flex-1 text-right text-[11.5px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-                {item().label}
-              </Text>
-            </BaseButton>
-          )}
-        </Each>
+      <View class="mx-auto mb-2 w-full max-w-[780px] rounded-(--radius-lg) border border-border bg-popover p-1" style={{ boxShadow: elevatedShadow() }}>
+        <Scroll style={{ maxHeight: 240 }} contentClass="gap-1">
+          <Each of={props.matches()} key={(item) => item.cmd}>
+            {(item, index) => (
+              <BaseButton
+                onMouseEnter={() => props.onHighlight(index())}
+                onPress={() => props.onPick(item())}
+                selected={props.activeIndex() === index()}
+                accessibilityLabel={`${item().cmd}: ${item().label}`}
+                class={`${isRegular() ? "min-h-8" : "min-h-9"} w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-3 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass} ${
+                  props.activeIndex() === index() ? "bg-surface-hover" : "bg-transparent"
+                }`}
+              >
+                <View class="shrink-0 flex-row items-center gap-2">
+                  <Text class="font-mono text-[12px] font-semibold leading-4 text-accent-text">{item().cmd}</Text>
+                  <If when={item().argHint !== undefined}>
+                    <Text class="font-mono text-[11px] leading-4 text-dim-foreground">{item().argHint}</Text>
+                  </If>
+                </View>
+                <Text class="min-w-0 flex-1 text-right text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                  {item().label}
+                </Text>
+              </BaseButton>
+            )}
+          </Each>
+        </Scroll>
       </View>
     </If>
   );
@@ -675,9 +753,10 @@ function FileMentionTray(props: {
   onHighlight: (index: number) => void;
   onPick: (rel: string) => void;
 }) {
+  const isRegular = () => horizontalSizeClass() === "regular";
   return (
     <If when={props.results().length > 0}>
-      <View class="mx-auto mb-1.5 w-full max-w-[780px] gap-0.5 rounded-(--radius-lg) border border-border bg-popover p-1" style={{ boxShadow: elevatedShadow() }}>
+      <View class="mx-auto mb-2 w-full max-w-[780px] gap-1 rounded-(--radius-lg) border border-border bg-popover p-1" style={{ boxShadow: elevatedShadow() }}>
         <Each of={props.results()} key={(rel) => rel}>
           {(rel, index) => (
             <BaseButton
@@ -685,12 +764,12 @@ function FileMentionTray(props: {
               onPress={() => props.onPick(rel())}
               selected={props.activeIndex() === index()}
               accessibilityLabel={`引用文件 ${rel()}`}
-              class={`w-full flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass} ${
+              class={`${isRegular() ? "min-h-8" : "min-h-9"} w-full flex-row items-center gap-2 rounded-(--radius) px-3 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass} ${
                 props.activeIndex() === index() ? "bg-surface-hover" : "bg-transparent"
               }`}
             >
               <Icon name="file" size="xs" tone="muted" />
-              <Text class="min-w-0 flex-1 font-mono text-[11.5px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+              <Text class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                 {rel()}
               </Text>
             </BaseButton>
@@ -709,39 +788,62 @@ export function Composer() {
   const slashIndex = signal(0);
   const mentionIndex = signal(0);
   const dismissedForText = signal<string | undefined>(undefined);
-  let mentionTimer: ReturnType<typeof setTimeout> | undefined;
+  const promptHistory = signal<PromptHistoryState>(INITIAL_PROMPT_HISTORY_STATE);
+  const configOpenRequest = signal<ConfigOpenRequest>({ tick: 0 });
+  let inputRef: InputRef | undefined;
+  let mentionAbort: AbortController | undefined;
   let mentionSeq = 0;
 
   const hasSession = () => activeSessionId() !== undefined;
   const running = () => activeWorking();
   const busySubmit = () => isBusy("send") || isBusy("steer") || isBusy("queue");
   const hasDraft = () => composerText().trim().length > 0 || composerImages().length > 0;
-  const canSend = () => hasSession()
-    && hasDraft()
+  const showUnconfiguredCta = () => shouldShowUnconfiguredProviderCta(coreSettings());
+  const ctxPercent = () => activeRun().contextPercent;
+  const showContextCompactPill = () => shouldShowContextCompactPill(ctxPercent(), hasSession());
+
+  const canSend = () => hasDraft()
     && !busySubmit()
+    && !isBusy("create")
     && connectionState() === "online";
 
   const isTrayDismissed = () => dismissedForText() === composerText();
 
-  const slashMatches = () => {
+  const slashMatches = (): readonly SlashCommandSpec[] => {
     if (isTrayDismissed()) return [];
-    const raw = composerText().trim();
-    if (!/^\/[a-z]*$/i.test(raw)) return [];
-    const q = raw.toLowerCase();
-    return getSlashCommands(() => historyOpen.set(true)).filter((item) => item.cmd.startsWith(q));
+    return matchSlashCommands(composerText());
   };
 
   const mentionQuery = () => {
     if (isTrayDismissed()) return undefined;
-    const match = composerText().match(/(?:^|\s)@([^\s@]*)$/);
-    return match ? match[1] : undefined;
+    return extractMentionQuery(composerText());
   };
 
+  // Auto-focus composer input whenever ⌘L, starter cards, or quote/cite/send-to-chat actions fire.
+  effect(() => {
+    const tick = composerFocusTick();
+    if (tick <= handledFocusTick) return;
+    handledFocusTick = tick;
+    queueMicrotask(() => {
+      if (!inputRef) return;
+      inputRef.focus();
+      const len = composerText().length;
+      inputRef.setSelection(len, len);
+    });
+  });
+
+  // Reset history recall pointer when switching active sessions.
+  effect(() => {
+    activeSessionId();
+    promptHistory.set(INITIAL_PROMPT_HISTORY_STATE);
+  });
+
+  // Instant <1ms @mention fuzzy search backed by SWR file index + modified-file boost.
   effect(() => {
     const q = mentionQuery();
-    if (mentionTimer !== undefined) {
-      clearTimeout(mentionTimer);
-      mentionTimer = undefined;
+    if (mentionAbort) {
+      mentionAbort.abort();
+      mentionAbort = undefined;
     }
     if (q === undefined) {
       mentionResults.set([]);
@@ -754,18 +856,18 @@ export function Composer() {
       return;
     }
     const req = ++mentionSeq;
-    mentionTimer = setTimeout(() => {
-      void gatewaySearchFiles({ rootPath: root, query: q, limit: 8 })
-        .then((res) => {
-          if (req === mentionSeq) {
-            mentionResults.set(res.files);
-            mentionIndex.set(0);
-          }
-        })
-        .catch(() => {
-          if (req === mentionSeq) mentionResults.set([]);
-        });
-    }, 60);
+    const controller = new AbortController();
+    mentionAbort = controller;
+    void searchWorkspaceFilesFast(root, q, { limit: 8, signal: controller.signal })
+      .then((res) => {
+        if (req === mentionSeq) {
+          mentionResults.set(res.files);
+          mentionIndex.set(0);
+        }
+      })
+      .catch(() => {
+        if (req === mentionSeq) mentionResults.set([]);
+      });
   });
 
   effect(() => {
@@ -777,15 +879,182 @@ export function Composer() {
   const activeMentionResults = () => (isTrayDismissed() ? [] : mentionResults());
   const hasActiveTray = () => activeMentionResults().length > 0 || slashMatches().length > 0;
 
-  const pickSlashCommand = (item: SlashCommandDef) => {
-    composerText.set("");
+  const requestOpenConfig = (openModels = false) => {
+    configOpenRequest.update((prev) => ({ tick: prev.tick + 1, openModels }));
+  };
+
+  const executeSlashCommand = async (spec: SlashCommandSpec, arg: string) => {
     dismissedForText.set(undefined);
     slashIndex.set(0);
-    void item.run();
+    promptHistory.set(INITIAL_PROMPT_HISTORY_STATE);
+
+    switch (spec.name) {
+      case "plan": {
+        composerRunMode.set("plan");
+        if (arg) {
+          composerText.set(arg);
+          await sendOrCreateThread({ prompt: arg });
+        } else {
+          composerText.set("");
+          showToast("已切换为规划模式");
+        }
+        return;
+      }
+      case "build": {
+        composerRunMode.set("build");
+        if (arg) {
+          composerText.set(arg);
+          await sendOrCreateThread({ prompt: arg });
+        } else {
+          composerText.set("");
+          showToast("已切换为构建模式");
+        }
+        return;
+      }
+      case "model": {
+        composerText.set("");
+        if (!arg) {
+          if (selectableModels().length > 1) requestOpenConfig(true);
+          else openSettings("provider");
+          return;
+        }
+        const matched = resolveModelQuery(arg, selectableModels());
+        if (matched) {
+          composerModelOverride.set(matched);
+          showToast(`已切换模型：${matched}`);
+        } else {
+          showToast(`未找到匹配模型：${arg}`, { tone: "danger" });
+        }
+        return;
+      }
+      case "effort": {
+        composerText.set("");
+        if (!arg) {
+          requestOpenConfig(false);
+          return;
+        }
+        const level = parseEffortArg(arg);
+        if (!level) {
+          showToast("可选推理强度：default / low / medium / high / max", { tone: "danger" });
+          return;
+        }
+        try {
+          await saveSettings({ settings: { reasoningEffort: level } });
+          const label = EFFORT_OPTIONS.find((o) => o.value === level)?.label
+            ?? REASONING_OPTIONS_ZH.find((o) => o.value === level)?.title
+            ?? level;
+          showToast(`推理强度已切换为：${label}`);
+        } catch (err) {
+          showToast(errorText(err), { tone: "danger" });
+        }
+        return;
+      }
+      case "perm": {
+        composerText.set("");
+        if (!arg) {
+          requestOpenConfig(false);
+          return;
+        }
+        const mode = parsePermissionArg(arg);
+        if (!mode) {
+          showToast("可选执行权限：readonly / workspace / unrestricted", { tone: "danger" });
+          return;
+        }
+        await setPermissionMode(mode);
+        showToast(`执行权限已切换为：${permissionLabelZh(mode)}`);
+        return;
+      }
+      case "clear": {
+        composerText.set("");
+        composerImages.set([]);
+        showToast("已清空当前输入");
+        return;
+      }
+      case "copy": {
+        composerText.set("");
+        const markdown = exportActiveSessionMarkdown();
+        if (!markdown) {
+          showToast("当前没有可复制的对话内容", { tone: "danger" });
+          return;
+        }
+        try {
+          const result = await Clipboard.writeText(markdown);
+          if (result === "failed") {
+            showToast("复制对话失败", { tone: "danger" });
+          } else {
+            showToast("已复制当前对话 Markdown", { tone: "primary" });
+          }
+        } catch {
+          showToast("复制对话失败", { tone: "danger" });
+        }
+        return;
+      }
+      case "find": {
+        composerText.set("");
+        transcriptSearchOpen.set(true);
+        if (arg) {
+          showToast(`已打开对话搜索：${arg}`);
+        }
+        return;
+      }
+      case "history": {
+        composerText.set("");
+        historyOpen.set(true);
+        return;
+      }
+      case "open": {
+        composerText.set("");
+        quickOpenDialogOpen.set(true);
+        return;
+      }
+      case "compact": {
+        composerText.set("");
+        const id = activeSessionId();
+        if (id) await compactSession(id);
+        else showToast("当前没有可压缩的活跃会话", { tone: "danger" });
+        return;
+      }
+      case "fork": {
+        composerText.set("");
+        const id = activeSessionId();
+        if (id) await forkSession(id);
+        else showToast("当前没有可分支的活跃会话", { tone: "danger" });
+        return;
+      }
+      case "review": {
+        composerText.set("");
+        openReview("changes");
+        return;
+      }
+      case "files": {
+        composerText.set("");
+        openReview("files");
+        return;
+      }
+      case "agents": {
+        composerText.set("");
+        openReview("agents");
+        return;
+      }
+      case "term": {
+        composerText.set("");
+        setStageMode(stageMode() === "chat" ? "split" : "chat");
+        return;
+      }
+      case "new": {
+        composerText.set("");
+        openNewThreadDialog();
+        return;
+      }
+    }
+  };
+
+  const pickSlashCommand = (item: SlashCommandSpec) => {
+    void executeSlashCommand(item, "");
   };
 
   const pickMentionFile = (rel: string) => {
-    const updated = composerText().replace(/(^|\s)@[^\s@]*$/, `$1@${rel} `);
+    const updated = applyMentionReplacement(composerText(), rel);
     composerText.set(updated);
     mentionResults.set([]);
     mentionIndex.set(0);
@@ -793,6 +1062,20 @@ export function Composer() {
   };
 
   const handleComposerKeyDown = (event: KeyEvent) => {
+    // Shift+Tab inside Composer toggles Build <-> Plan mode cleanly.
+    if (
+      event.key === "Tab"
+      && event.modifiers.shift
+      && !event.modifiers.control
+      && !event.modifiers.alt
+      && !event.modifiers.platform
+    ) {
+      const next = composerRunMode() === "plan" ? "build" : "plan";
+      composerRunMode.set(next);
+      showToast(next === "plan" ? "已切换为规划模式" : "已切换为构建模式");
+      return;
+    }
+
     const mentions = activeMentionResults();
     if (mentions.length > 0) {
       if (event.key === "ArrowDown") {
@@ -803,7 +1086,7 @@ export function Composer() {
         mentionIndex.set((mentionIndex() - 1 + mentions.length) % mentions.length);
         return;
       }
-      if (event.key === "Tab") {
+      if (event.key === "Tab" && !event.modifiers.shift) {
         const chosen = mentions[mentionIndex()] ?? mentions[0];
         if (chosen) pickMentionFile(chosen);
         return;
@@ -825,7 +1108,7 @@ export function Composer() {
         slashIndex.set((slashIndex() - 1 + slashes.length) % slashes.length);
         return;
       }
-      if (event.key === "Tab") {
+      if (event.key === "Tab" && !event.modifiers.shift) {
         const chosen = slashes[slashIndex()] ?? slashes[0];
         if (chosen) pickSlashCommand(chosen);
         return;
@@ -838,6 +1121,40 @@ export function Composer() {
 
     if (event.key === "Escape" && historyOpen()) {
       historyOpen.set(false);
+      return;
+    }
+
+    // Shell-style prompt history recall (ArrowUp/ArrowDown when empty or currently cycling).
+    if (
+      (event.key === "ArrowUp" || event.key === "ArrowDown")
+      && !event.modifiers.shift
+      && !event.modifiers.control
+      && !event.modifiers.alt
+      && !event.modifiers.platform
+    ) {
+      const step = stepPromptHistory(
+        promptHistory(),
+        event.key === "ArrowUp" ? "up" : "down",
+        composerText(),
+        recentPrompts(),
+      );
+      if (step.handled) {
+        promptHistory.set(step.nextState);
+        if (step.nextText !== undefined) {
+          composerText.set(step.nextText);
+          queueMicrotask(() => {
+            const len = composerText().length;
+            inputRef?.setSelection(len, len);
+          });
+        }
+        return;
+      }
+    }
+
+    if (event.key === "Escape" && promptHistory().index >= 0) {
+      const restored = promptHistory().savedDraft;
+      promptHistory.set(INITIAL_PROMPT_HISTORY_STATE);
+      composerText.set(restored);
     }
   };
 
@@ -858,15 +1175,63 @@ export function Composer() {
         return;
       }
     }
-    const trimmed = composerText().trim();
-    if (/^\/[a-z]+$/i.test(trimmed)) {
-      const match = getSlashCommands(() => historyOpen.set(true)).find((item) => item.cmd === trimmed.toLowerCase());
-      if (match) {
-        pickSlashCommand(match);
-        return;
+    const parsedSlash = parseSlashCommand(composerText());
+    if (parsedSlash?.spec) {
+      void executeSlashCommand(parsedSlash.spec, parsedSlash.arg);
+      return;
+    }
+    if (canSend()) {
+      promptHistory.set(INITIAL_PROMPT_HISTORY_STATE);
+      void sendOrCreateThread();
+    }
+  };
+
+  const handleComposerPaste = async (event: PasteEvent) => {
+    if (event.files.length === 0 && event.tooLarge.length === 0 && event.uris.length === 0) {
+      return;
+    }
+    const root = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || activeThreadMeta()?.workspace || workspace();
+    const plan = planPasteAttachments({
+      files: event.files.map((file) => ({ name: file.name, type: file.type, size: file.size })),
+      tooLarge: event.tooLarge,
+      uris: event.uris,
+      existingImageCount: composerImages().length,
+      maxImages: MAX_COMPOSER_IMAGES,
+      maxBytes: MAX_COMPOSER_IMAGE_BYTES,
+      workspaceRoot: root,
+    });
+
+    const images: ImageAttachment[] = [];
+    for (const idx of plan.acceptedImageIndices) {
+      const file = event.files[idx];
+      if (!file) continue;
+      try {
+        const dataUrl = await fileToDataUrl(file);
+        images.push({ name: file.name || `screenshot-${Date.now()}.png`, dataUrl });
+      } catch (err) {
+        showToast(errorText(err), { tone: "danger" });
       }
     }
-    if (canSend()) void sendPrompt();
+
+    if (images.length > 0) {
+      addComposerImages(images);
+      showToast(`已粘贴 ${images.length} 张图片`, { tone: "primary" });
+    }
+    if (plan.tooLargeNames.length > 0) {
+      showToast(`图片 ${plan.tooLargeNames[0]} 超过 2 MiB 上限`, { tone: "danger" });
+    }
+    if (plan.skippedLimitCount > 0) {
+      showToast(`最多可添加 ${MAX_COMPOSER_IMAGES} 张图片，已跳过 ${plan.skippedLimitCount} 张`, { tone: "danger" });
+    }
+    if (plan.unsupportedImageNames.length > 0) {
+      showToast(`暂不支持该图片格式：${plan.unsupportedImageNames[0]}`, { tone: "danger" });
+    }
+    if (plan.citedPaths.length > 0) {
+      const refs = plan.citedPaths.map((p) => `@${p}`).join(" ");
+      const cur = composerText();
+      composerText.set(cur.trim() ? `${cur.trimEnd()} ${refs} ` : `${refs} `);
+      showToast(`已引用 ${plan.citedPaths.length} 个文件`);
+    }
   };
 
   const handleFileDrop = async (event: {
@@ -884,7 +1249,11 @@ export function Composer() {
         continue;
       }
       if (item.file && /^image\/(png|jpeg|webp|gif)$/i.test(item.type || item.file.type)) {
-        if (item.size <= 2 * 1024 * 1024) {
+        if (item.size <= MAX_COMPOSER_IMAGE_BYTES) {
+          if (composerImages().length + images.length >= MAX_COMPOSER_IMAGES) {
+            showToast(`最多可添加 ${MAX_COMPOSER_IMAGES} 张图片`, { tone: "danger" });
+            continue;
+          }
           const dataUrl = await fileToDataUrl(item.file);
           images.push({ name: item.name || "dropped.png", dataUrl });
         } else {
@@ -916,10 +1285,18 @@ export function Composer() {
   };
 
   const submitLabel = () => {
-    if (busySubmit()) return "发送中…";
+    if (busySubmit() || isBusy("create")) return "发送中…";
     if (running()) return runningSubmitMode() === "steer" ? "即时插话" : "排队发送";
     return composerRunMode() === "plan" ? "提交规划" : "发送消息";
   };
+
+  const captureKeys = () => resolveComposerCaptureKeys({
+    hasActiveTray: hasActiveTray(),
+    historyPopupOpen: historyOpen(),
+    promptHistoryIndex: promptHistory().index,
+    composerTextLength: composerText().length,
+    recentPromptCount: recentPrompts().length,
+  });
 
   const actionCircleSizeClass = () => (isRegular() ? "size-8 min-h-8" : "size-9 min-h-9");
 
@@ -929,9 +1306,9 @@ export function Composer() {
       <AdvisorAlertBar />
       <InputQueueBar />
       <If when={historyOpen() && recentPrompts().length > 0}>
-        <View class="mx-auto mb-1.5 w-full max-w-[780px] gap-1 rounded-(--radius-lg) border border-border bg-popover p-1.5" style={{ boxShadow: elevatedShadow() }}>
-          <View class="flex-row items-center justify-between px-1.5">
-            <Text class="text-[11px] font-semibold leading-4 text-muted-foreground">近期提示词</Text>
+        <View class="mx-auto mb-2 w-full max-w-[780px] gap-1 rounded-(--radius-lg) border border-border bg-popover p-2" style={{ boxShadow: elevatedShadow() }}>
+          <View class="flex-row items-center justify-between px-2">
+            <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">近期提示词</Text>
             <Button variant="ghost" size="icon" onPress={() => historyOpen.set(false)} accessibilityLabel="关闭历史">
               <Icon name="close" size="xs" tone="muted" />
             </Button>
@@ -941,11 +1318,12 @@ export function Composer() {
               <BaseButton
                 onPress={() => {
                   composerText.set(prompt());
+                  promptHistory.set(INITIAL_PROMPT_HISTORY_STATE);
                   historyOpen.set(false);
                 }}
-                class={`w-full rounded-(--radius) px-2 py-1 text-left hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                class={`${isRegular() ? "min-h-8" : "min-h-9"} w-full rounded-(--radius) px-2 py-1 text-left hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
               >
-                <Text class="text-[11.5px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                <Text class="text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                   {oneLine(prompt(), 120)}
                 </Text>
               </BaseButton>
@@ -966,8 +1344,8 @@ export function Composer() {
         onPick={pickMentionFile}
       />
       <View
-        class="mx-auto w-full max-w-[780px] gap-1.5"
-        captureKeys={hasActiveTray() ? ["up", "down", "tab", "escape"] : historyOpen() ? ["escape"] : "none"}
+        class="mx-auto w-full max-w-[780px] gap-2"
+        captureKeys={captureKeys()}
         onKeyDown={handleComposerKeyDown}
       >
         <StatusLine />
@@ -985,7 +1363,7 @@ export function Composer() {
               <View class="flex-row flex-wrap gap-2 px-1">
                 <Each of={composerImages()} key={(img, idx) => `${idx}-${img.name}`}>
                   {(img, idx) => (
-                    <View class="group relative flex-row items-center gap-2 rounded-(--radius-lg) bg-surface-raised p-1.5 pr-2">
+                    <View class="group relative flex-row items-center gap-2 rounded-(--radius-lg) bg-surface-raised p-1 pr-2">
                       <Image
                         src={img().dataUrl}
                         style={{ width: 40, height: 40, borderRadius: 8 }}
@@ -1008,13 +1386,20 @@ export function Composer() {
             </If>
 
             <Input
+              ref={(ref) => { inputRef = ref; }}
               multiline
               value={composerText()}
-              onChange={(event) => composerText.set(event.value)}
+              onChange={(event) => {
+                if (promptHistory().index >= 0) {
+                  promptHistory.set(INITIAL_PROMPT_HISTORY_STATE);
+                }
+                composerText.set(event.value);
+              }}
+              onPaste={(event) => void handleComposerPaste(event)}
+              pasteMaxSize={MAX_COMPOSER_IMAGE_BYTES}
               onSubmit={handleSubmit}
               submitBehavior="submit"
-              readonly={!hasSession()}
-              accessibilityLabel={hasSession() ? `给 ${activeSnapshot()?.title ?? "Forge"} 发消息` : "输入消息"}
+              accessibilityLabel={hasSession() ? `给 ${activeSnapshot()?.title ?? "Forge"} 发消息` : ARIA_LABELS.composerFocus}
               placeholder={hasSession()
                 ? running()
                   ? runningSubmitMode() === "steer"
@@ -1023,21 +1408,23 @@ export function Composer() {
                   : composerRunMode() === "plan"
                     ? "描述要规划的需求（支持 /命令 和 @文件）…"
                     : `给 ${activeSnapshot()?.title ?? "Forge"} 发消息`
-                : "先新建或选择一个线程…"}
+                : showUnconfiguredCta()
+                  ? "请先配置模型来源后开始对话…"
+                  : "输入消息，自动新建线程并开始对话（支持 /命令 和 @文件）…"}
               class="rounded-(--radius) border-0 bg-transparent px-1 py-1 text-[14px] leading-6 text-foreground caret-primary placeholder:text-dim-foreground selection:bg-selection focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
               style={{ minHeight: 40, maxHeight: isRegular() ? 160 : 120 }}
             />
 
             <View class="flex-row items-center justify-between gap-2">
-              <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+              <View class="min-w-0 flex-1 flex-row items-center gap-2">
                 <Button
                   variant="ghost"
                   size="icon"
                   class={`shrink-0 rounded-full ${actionCircleSizeClass()}`}
-                  disabled={!hasSession() || composerImages().length >= 4}
+                  disabled={composerImages().length >= MAX_COMPOSER_IMAGES}
                   onPress={() => void pickImages()}
                   accessibilityLabel="添加图片附件"
-                  tooltip="添加图片（最多 4 张）"
+                  tooltip={`添加图片（最多 ${MAX_COMPOSER_IMAGES} 张，支持 ⌘V 粘贴截图）`}
                 >
                   <Icon
                     name="paperclip"
@@ -1046,10 +1433,45 @@ export function Composer() {
                   />
                 </Button>
 
-                <ComposerConfigTrigger canSend={canSend} running={running} />
+                <ComposerConfigTrigger
+                  canSend={canSend}
+                  running={running}
+                  openRequest={configOpenRequest}
+                />
+
+                <If when={showContextCompactPill()}>
+                  <BaseButton
+                    disabled={isBusy("sessionOp") || connectionState() !== "online"}
+                    onPress={() => {
+                      const id = activeSessionId();
+                      if (id) void compactSession(id);
+                    }}
+                    accessibilityLabel={ARIA_LABELS.compactContextNow}
+                    tooltip="上下文占用较高，点击压缩当前会话"
+                    class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center rounded-(--radius) border border-border bg-surface-raised px-2 hover:bg-surface-hover active:bg-surface-pressed disabled:opacity-50 ${motionClasses.color} ${focusRingClass}`}
+                  >
+                    <Text class="font-mono text-[12px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1 }}>
+                      {formatContextCompactPillLabel(ctxPercent() ?? 80)}
+                    </Text>
+                  </BaseButton>
+                </If>
+
+                <If when={showUnconfiguredCta()}>
+                  <BaseButton
+                    onPress={() => openSettings("provider")}
+                    accessibilityLabel={ARIA_LABELS.configureProviderNow}
+                    tooltip="前往配置模型来源与密钥"
+                    class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center gap-1 rounded-(--radius) border border-border bg-surface-raised px-2 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
+                  >
+                    <Icon name="settings" size="xs" tone="default" />
+                    <Text class="text-[12px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1 }}>
+                      未配置模型 · 去设置
+                    </Text>
+                  </BaseButton>
+                </If>
               </View>
 
-              <View class="shrink-0 flex-row items-center gap-1.5">
+              <View class="shrink-0 flex-row items-center gap-2">
                 <If when={running()}>
                   <BaseButton
                     disabled={isBusy("cancel")}
@@ -1075,7 +1497,7 @@ export function Composer() {
                     disabled={!canSend()}
                     onPress={handleSubmit}
                     accessibilityLabel={submitLabel()}
-                    tooltip={canSend() ? submitLabel() : "输入消息后发送"}
+                    tooltip={canSend() ? submitLabel() : showUnconfiguredCta() ? "请先配置模型来源" : "输入消息后发送"}
                     class={`${actionCircleSizeClass()} shrink-0 items-center justify-center rounded-full ${motionClasses.color} ${focusRingClass} ${
                       canSend()
                         ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80"

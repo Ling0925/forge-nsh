@@ -13,20 +13,33 @@ const SHORTCUT_GROUPS: readonly {
     items: [
       { keys: "⌘/Ctrl K", label: "打开全局命令面板" },
       { keys: "⌘/Ctrl P", label: "快速搜索并打开文件" },
+      { keys: "⌘/Ctrl ⇧ P", label: "打开待处理看板" },
+      { keys: "⌘/Ctrl ⇧ F", label: "对话内搜索" },
       { keys: "⌘/Ctrl J", label: "跳转到下一个待处理事项" },
       { keys: "⌘/Ctrl [ / ]", label: "切换上一条 / 下一条线程" },
+      { keys: "Alt [ / ]", label: "浏览历史后退 / 前进" },
       { keys: "⌘/Ctrl B", label: "展开或收起侧边栏" },
       { keys: "⌘/Ctrl ⇧ R", label: "展开或收起右侧审阅抽屉" },
       { keys: "⌘/Ctrl /", label: "查看快捷键列表" },
     ],
   },
   {
-    title: "线程与输入",
+    title: "输入与线程",
     items: [
+      { keys: "⌘/Ctrl L", label: "聚焦输入框" },
       { keys: "⌘/Ctrl N", label: "新建线程（工作树 / 终端 / 临时）" },
       { keys: "⌘/Ctrl ↵", label: "后台提交并开启新草稿" },
-      { keys: "/命令", label: "触发斜杠命令面板（↑↓ 选择，Tab/Enter 执行）" },
+      { keys: "Shift+Tab", label: "切换构建 / 规划模式" },
+      { keys: "↑ / ↓", label: "回溯历史提示" },
+      { keys: "⌘/Ctrl V", label: "粘贴截图或图片附件" },
+      { keys: "/命令", label: "斜杠命令（支持 /plan 消息、/model、/effort 等行内参数）" },
       { keys: "@文件", label: "模糊检索并引用工作区文件" },
+    ],
+  },
+  {
+    title: "快捷审批",
+    items: [
+      { keys: "⌘/Ctrl ⇧ Y / N", label: "快捷允许本次 / 拒绝当前审批" },
     ],
   },
   {
@@ -53,7 +66,7 @@ export function ShortcutsDialog() {
         if (!event.open) close();
       }}
       backdropClass="bg-black/35"
-      class={`mx-auto w-full max-w-[500px] ${isRegular() ? "mt-16 px-4" : "mt-6 px-3"}`}
+      class={`mx-auto w-full max-w-[520px] ${isRegular() ? "mt-16 px-4" : "mt-6 px-3"}`}
     >
       <View
         class="gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay p-6"
@@ -66,7 +79,7 @@ export function ShortcutsDialog() {
           </Button>
         </View>
 
-        <Scroll style={{ maxHeight: 440 }} contentClass="gap-5">
+        <Scroll style={{ maxHeight: 460 }} contentClass="gap-5">
           {SHORTCUT_GROUPS.map((group) => (
             <View class="gap-2">
               <Text class="text-[13px] font-semibold leading-5 text-muted-foreground">
@@ -75,7 +88,7 @@ export function ShortcutsDialog() {
               <View class="gap-1">
                 {group.items.map((item) => (
                   <View class="flex-row items-center justify-between gap-4 rounded-(--radius) px-2 py-2">
-                    <Text class={textClasses.bodySm}>{item.label}</Text>
+                    <Text class={`min-w-0 flex-1 ${textClasses.bodySm}`}>{item.label}</Text>
                     <Kbd>{item.keys}</Kbd>
                   </View>
                 ))}
