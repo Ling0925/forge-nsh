@@ -297,6 +297,52 @@ describe("Phase 2B Track D: triage-model pure-TS contracts", () => {
     assert.equal(mod.resolveThemeToggleTarget("dark"), "light");
     assert.equal(mod.resolveThemeToggleTarget("light"), "dark");
   });
+
+  it("filters command palette queries while keeping every item strictly inside its true category section", async () => {
+    const mod = await import("../src/triage-model.ts");
+
+    const palette = [
+      { id: "action:toggle-theme", label: "切换浅色/深色主题 · 转为深色", group: "常用操作", keywords: ["theme", "dark"] },
+      { id: "action:settle-all", label: "一键标记全部已完成", group: "常用操作", disabled: true },
+      { id: "action:toggle-review", label: "打开右侧审阅抽屉", group: "视图", keywords: ["diff", "inspector"] },
+      { id: "action:settings", label: "打开系统设置", group: "视图", keywords: ["theme", "settings"] },
+      { id: "theme:light", label: "外观主题：浅色", group: "偏好设置", keywords: ["theme", "light"] },
+      { id: "theme:dark", label: "外观主题：深色", group: "偏好设置", keywords: ["theme", "dark"] },
+    ];
+
+    const filteredTheme = mod.filterAndGroupCommandPaletteItems(palette, "theme");
+    assert.deepEqual(
+      filteredTheme.sections.map((s) => ({ group: s.group, ids: s.items.map((i) => i.id) })),
+      [
+        { group: "常用操作", ids: ["action:toggle-theme"] },
+        { group: "视图", ids: ["action:settings"] },
+        { group: "偏好设置", ids: ["theme:light", "theme:dark"] },
+      ],
+    );
+    assert.deepEqual(filteredTheme.enabledIds, [
+      "action:toggle-theme",
+      "action:settings",
+      "theme:light",
+      "theme:dark",
+    ]);
+
+    // Clearing query back to "" preserves exact sections & omits disabled IDs from enabledIds
+    const cleared = mod.filterAndGroupCommandPaletteItems(palette, "");
+    assert.deepEqual(
+      cleared.sections.map((s) => ({ group: s.group, ids: s.items.map((i) => i.id) })),
+      [
+        { group: "常用操作", ids: ["action:toggle-theme", "action:settle-all"] },
+        { group: "视图", ids: ["action:toggle-review", "action:settings"] },
+        { group: "偏好设置", ids: ["theme:light", "theme:dark"] },
+      ],
+    );
+    assert.equal(cleared.enabledIds.includes("action:settle-all"), false);
+
+    // Shortcut formatting
+    assert.equal(mod.formatCommandShortcut("mod+shift+p"), "⌘⇧P");
+    assert.equal(mod.formatCommandShortcut("mod+/"), "⌘/");
+    assert.equal(mod.formatCommandShortcut(undefined), undefined);
+  });
 });
 
 describe("Phase 2B Track D: component wiring & design guardrails", () => {
@@ -331,9 +377,12 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
     assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false);
   });
 
-  it("removes CenterHeader updatedAt refresh storm, adds desktop Git pill & diff chip + rename, and deduplicates mobile drawer trigger", async () => {
+  it("removes CenterHeader updatedAt refresh storm, deduplicates & defers Git refresh outside effect, adds desktop Git pill & diff chip + rename, and deduplicates mobile drawer trigger", async () => {
     const src = await readFile(join(REPO_ROOT, "src/components/CenterHeader.tsx"), "utf8");
     assert.doesNotMatch(src, /activeSnapshot\(\)\?\.updatedAt/);
+    assert.match(src, /let lastGitRefreshKey = ""/);
+    assert.match(src, /if \(nextKey === lastGitRefreshKey\) return;/);
+    assert.match(src, /queueMicrotask\(\(\) => \{\s*void refreshGitForActive\(\);/);
     assert.match(src, /refreshGitForActive\(\{\s*includeDeferred:\s*true\s*\}\)/);
     assert.match(src, /formatCompactDiffStat/);
     assert.match(src, /ARIA_LABELS\.renameActiveThread/);
@@ -345,9 +394,12 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
     assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false);
   });
 
-  it("wires CommandPalette grouped categories, recent threads, instant theme toggle, model/reasoning switchers, and Escape handling", async () => {
+  it("wires CommandPalette self-grouped sections, recent threads, instant theme toggle, model/reasoning switchers, and single-Escape close", async () => {
     const src = await readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8");
-    assert.match(src, /groupCommandPaletteItems/);
+    assert.doesNotMatch(src, /<Command\b/, "CommandPalette must not use NSH <Command> which intercepts Escape and scrambles filtered group headers");
+    assert.match(src, /filterAndGroupCommandPaletteItems/);
+    assert.match(src, /<Each of=\{filtered\(\)\.sections\} key=\{\(section\) => section\.group\}>/);
+    assert.match(src, /<Each of=\{section\(\)\.items\} key=\{\(item\) => item\.id\}>/);
     assert.match(src, /selectRecentThreadIds/);
     assert.match(src, /navHistory\(\)/);
     assert.match(src, /切换浅色\/深色主题/);
@@ -355,8 +407,9 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
     assert.match(src, /transcriptSearchOpen\.set\(true\)/);
     assert.match(src, /selectableModels\(\)/);
     assert.match(src, /REASONING_OPTIONS_ZH/);
-    assert.match(src, /captureKeys=\{\["escape"\]\}/);
+    assert.match(src, /captureKeys=\{\["up", "down", "home", "end", "escape"\]\}/);
     assert.match(src, /keymap\.bind\("escape",\s*close,\s*\{\s*when:\s*"always",\s*overFocused:\s*true\s*\}\)/);
+    assert.match(src, /closeOnEscape/);
     assert.match(src, /onCancel=\{close\}/);
     assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false);
   });

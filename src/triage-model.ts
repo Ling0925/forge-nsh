@@ -450,3 +450,98 @@ export function selectRecentThreadIds(
 export function resolveThemeToggleTarget(currentScheme: "light" | "dark"): "light" | "dark" {
   return currentScheme === "dark" ? "light" : "dark";
 }
+
+export interface CommandPaletteItemLike {
+  readonly id: string;
+  readonly label: string;
+  readonly group?: string | null;
+  readonly keywords?: readonly string[];
+  readonly shortcut?: string;
+  readonly disabled?: boolean;
+  readonly checked?: boolean;
+}
+
+export interface CommandPaletteSection<T extends CommandPaletteItemLike> {
+  readonly group: string;
+  readonly items: readonly T[];
+}
+
+export interface FilteredCommandPaletteResult<T extends CommandPaletteItemLike> {
+  readonly sections: readonly CommandPaletteSection<T>[];
+  readonly flatItems: readonly T[];
+  readonly enabledIds: readonly string[];
+}
+
+/**
+ * Filters command palette items by multi-token query (matching label, group, or
+ * keywords case-insensitively) and groups the surviving items into strictly
+ * unique category sections so headers never scramble or duplicate during search.
+ */
+export function filterAndGroupCommandPaletteItems<T extends CommandPaletteItemLike>(
+  items: readonly T[],
+  query: string,
+  preferredGroupOrder: readonly string[] = DEFAULT_COMMAND_GROUP_ORDER,
+): FilteredCommandPaletteResult<T> {
+  const ordered = groupCommandPaletteItems(items, preferredGroupOrder);
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const matched = tokens.length === 0
+    ? ordered
+    : ordered.filter((item) => {
+        const haystack = [
+          item.label,
+          item.group ?? "",
+          ...(item.keywords ?? []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        return tokens.every((tok) => haystack.includes(tok));
+      });
+
+  const sections: CommandPaletteSection<T>[] = [];
+  const sectionByGroup = new Map<string, T[]>();
+  const flatItems: T[] = [];
+  const enabledIds: string[] = [];
+
+  for (const item of matched) {
+    const groupName = item.group?.trim() || "其他";
+    let list = sectionByGroup.get(groupName);
+    if (!list) {
+      list = [];
+      sectionByGroup.set(groupName, list);
+      sections.push({ group: groupName, items: list });
+    }
+    list.push(item);
+    flatItems.push(item);
+    if (!item.disabled) {
+      enabledIds.push(item.id);
+    }
+  }
+
+  return { sections, flatItems, enabledIds };
+}
+
+/**
+ * Formats a keymap shortcut spec (e.g. `mod+shift+p`) into a compact badge label.
+ */
+export function formatCommandShortcut(shortcut: string | undefined): string | undefined {
+  if (!shortcut) return undefined;
+  const parts = shortcut.split("+").filter(Boolean);
+  if (parts.length === 0) return undefined;
+  return parts
+    .map((part) => {
+      const lower = part.toLowerCase();
+      if (lower === "mod") return "⌘";
+      if (lower === "shift") return "⇧";
+      if (lower === "alt" || lower === "option") return "⌥";
+      if (lower === "ctrl" || lower === "control") return "⌃";
+      if (lower === "enter") return "↵";
+      if (lower === "escape") return "Esc";
+      return part.length === 1 ? part.toUpperCase() : part;
+    })
+    .join("");
+}

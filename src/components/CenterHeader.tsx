@@ -48,13 +48,24 @@ import { formatCompactDiffStat } from "../triage-model";
 import { Button, CascadeMenu, type CascadeMenuItem, Icon } from "../ui";
 
 export function CenterHeader() {
-  // Trigger fast-tier Git refresh ONLY on session/workspace switch or reconnect — never on streaming updatedAt ticks.
+  // Trigger fast-tier Git refresh ONLY on session/workspace/connection key transitions,
+  // deferred outside effect tracking so reading gitStatusData/changesSourceMode inside
+  // refreshGitForActive never creates a reactive feedback storm.
+  let lastGitRefreshKey = "";
   effect(() => {
-    const id = activeSessionId();
-    const ws = activeThreadMeta()?.worktreePath || workspace();
-    if ((id || ws) && connectionState() === "online") {
-      void refreshGitForActive();
+    const id = activeSessionId() ?? "";
+    const ws = activeThreadMeta()?.worktreePath || workspace() || "";
+    const conn = connectionState();
+    if (conn !== "online" || (!id && !ws)) {
+      lastGitRefreshKey = "";
+      return;
     }
+    const nextKey = `${id}:${ws}:${conn}`;
+    if (nextKey === lastGitRefreshKey) return;
+    lastGitRefreshKey = nextKey;
+    queueMicrotask(() => {
+      void refreshGitForActive();
+    });
   });
 
   const isRegular = () => horizontalSizeClass() === "regular";

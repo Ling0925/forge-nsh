@@ -1,5 +1,5 @@
-import { Clipboard, colorScheme, effect, horizontalSizeClass, type KeyEvent, keymap, signal, Text, View } from "nsh";
-import { Command, type CommandItem, Dialog } from "nsh/base";
+import { Clipboard, colorScheme, effect, horizontalSizeClass, type KeyEvent, keymap, Scroll, signal, Text, View } from "nsh";
+import { Button as BaseButton, Dialog, Input } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh, REASONING_OPTIONS_ZH } from "../copy";
 import { attentionLabel, workspaceDisplayName } from "../fleet";
 import type { ReasoningEffort } from "../protocol";
@@ -53,21 +53,25 @@ import {
   workspace,
   workspaceBrowserOpen,
 } from "../store";
-import { elevatedShadow, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
 import {
-  groupCommandPaletteItems,
+  type CommandPaletteItemLike,
+  filterAndGroupCommandPaletteItems,
+  formatCommandShortcut,
   resolveThemeToggleTarget,
   selectRecentThreadIds,
 } from "../triage-model";
-import { Icon, Kbd } from "../ui";
+import { Button, Icon, Kbd } from "../ui";
 
 export function CommandPalette() {
   const query = signal("");
+  const highlightedId = signal<string | undefined>(undefined);
 
   const close = () => {
     commandPaletteOpen.set(false);
     query.set("");
+    highlightedId.set(undefined);
   };
 
   effect(() => {
@@ -75,13 +79,7 @@ export function CommandPalette() {
     return keymap.bind("escape", close, { when: "always", overFocused: true });
   });
 
-  const handleKeyDown = (event: KeyEvent) => {
-    if (event.key === "Escape" || event.key === "escape") {
-      close();
-    }
-  };
-
-  const items = (): CommandItem[] => {
+  const rawItems = (): CommandPaletteItemLike[] => {
     const activeId = activeSessionId();
     const currentScheme = colorScheme();
     const nextToggleScheme = resolveThemeToggleTarget(currentScheme);
@@ -92,7 +90,7 @@ export function CommandPalette() {
     const recentIds = selectRecentThreadIds(navHistory(), activeId, new Set(sessionById.keys()), 5);
     const recentIdSet = new Set(recentIds);
 
-    const raw: CommandItem[] = [];
+    const raw: CommandPaletteItemLike[] = [];
 
     // 最近线程（来自导航历史）
     for (const sid of recentIds) {
@@ -474,7 +472,17 @@ export function CommandPalette() {
       });
     }
 
-    return groupCommandPaletteItems(raw);
+    return raw;
+  };
+
+  const filtered = () => filterAndGroupCommandPaletteItems(rawItems(), query());
+
+  const activeHighlightId = () => {
+    const enabled = filtered().enabledIds;
+    if (enabled.length === 0) return undefined;
+    const current = highlightedId();
+    if (current && enabled.includes(current)) return current;
+    return enabled[0];
   };
 
   const handleSelect = (id: string) => {
@@ -602,6 +610,37 @@ export function CommandPalette() {
     }
   };
 
+  const submitHighlighted = () => {
+    const target = activeHighlightId();
+    if (target) handleSelect(target);
+  };
+
+  const handleKeyDown = (event: KeyEvent) => {
+    if (event.key === "Escape" || event.key === "escape") {
+      close();
+      return;
+    }
+    const enabled = filtered().enabledIds;
+    if (enabled.length === 0) return;
+    const current = activeHighlightId();
+    const currentIdx = current ? enabled.indexOf(current) : 0;
+    if (event.key === "ArrowDown") {
+      highlightedId.set(enabled[(currentIdx + 1) % enabled.length]);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      highlightedId.set(enabled[(currentIdx - 1 + enabled.length) % enabled.length]);
+      return;
+    }
+    if (event.key === "Home") {
+      highlightedId.set(enabled[0]);
+      return;
+    }
+    if (event.key === "End") {
+      highlightedId.set(enabled[enabled.length - 1]);
+    }
+  };
+
   const isRegular = () => horizontalSizeClass() === "regular";
 
   return (
@@ -618,46 +657,106 @@ export function CommandPalette() {
       class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-20 px-4" : "mt-6 px-2.5"}`}
     >
       <View
-        captureKeys={["escape"]}
+        captureKeys={["up", "down", "home", "end", "escape"]}
         onKeyDown={handleKeyDown}
         class="overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
         style={{ boxShadow: elevatedShadow() }}
       >
-        <Command
-          items={items()}
-          query={query()}
-          autoFocus
-          placeholder="跳转到线程、工作区或执行操作…"
+        <View class="flex-row items-center gap-2 border-b border-border-subtle px-3 py-2.5">
+          <Icon name="search" size="sm" tone="muted" />
+          <Input
+            autoFocus
+            value={query()}
+            onChange={(event) => {
+              query.set(event.value);
+              highlightedId.set(undefined);
+            }}
+            onSubmit={submitHighlighted}
+            placeholder="跳转到线程、工作区或执行操作…"
+            accessibilityLabel={ARIA_LABELS.commandPalette}
+            class="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-dim-foreground"
+          />
+          <Button
+            variant="ghost"
+            size="icon"
+            class={isRegular() ? "size-8 min-h-8 shrink-0" : "size-9 min-h-9 shrink-0"}
+            onPress={close}
+            accessibilityLabel="关闭命令面板"
+          >
+            <Icon name="close" size="xs" tone="muted" />
+          </Button>
+        </View>
+
+        <Scroll
+          role="listbox"
           accessibilityLabel={ARIA_LABELS.commandPalette}
-          searchBarClass="flex-row items-center gap-2 border-b border-border-subtle px-3 py-2.5"
-          searchClass="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-dim-foreground"
-          searchPrefix={<Icon name="search" size="sm" tone="muted" />}
-          listClass={isRegular() ? "max-h-[360px] p-1.5" : "max-h-[280px] p-1.5"}
-          groupClass="px-2 pb-1 pt-2 text-[11px] font-semibold leading-4 text-muted-foreground"
-          itemClass="w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-2 focus:bg-surface-hover hover:bg-surface-hover"
-          separatorClass="my-1 h-px bg-border-subtle"
-          onQueryChange={(event) => query.set(event.query)}
-          onSelect={(event) => handleSelect(event.id)}
-          onCancel={close}
-          renderItem={(entry) => (
-            <View class="w-full flex-row items-center justify-between gap-2">
-              <Text
-                class={`min-w-0 flex-1 text-[12px] leading-4 ${entry.checked ? "font-semibold text-accent-text" : "text-foreground"}`}
-                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-              >
-                {entry.label}
-              </Text>
-              <If when={Boolean(entry.shortcutLabel)}>
-                <Kbd>{entry.shortcutLabel!}</Kbd>
-              </If>
-            </View>
-          )}
-          empty={(
-            <View class="items-center justify-center py-8">
-              <Text class={textClasses.secondary}>未找到匹配的线程或操作</Text>
-            </View>
-          )}
-        />
+          style={{ maxHeight: isRegular() ? 360 : 280 }}
+          contentClass="gap-2 p-1.5"
+        >
+          <If
+            when={filtered().sections.length > 0}
+            else={(
+              <View class="items-center justify-center py-8">
+                <Text class={textClasses.secondary}>未找到匹配的线程或操作</Text>
+              </View>
+            )}
+          >
+            <Each of={filtered().sections} key={(section) => section.group}>
+              {(section, sectionIdx) => (
+                <View class="gap-0.5">
+                  <If when={sectionIdx() > 0}>
+                    <View class="my-1 h-px bg-border-subtle" />
+                  </If>
+                  <Text class="px-2 pb-1 pt-1 text-[11px] font-semibold leading-4 text-muted-foreground">
+                    {section().group}
+                  </Text>
+                  <Each of={section().items} key={(item) => item.id}>
+                    {(item) => {
+                      const isHighlighted = () => !item().disabled && activeHighlightId() === item().id;
+                      const shortcutLabel = () => formatCommandShortcut(item().shortcut);
+                      return (
+                        <BaseButton
+                          role="option"
+                          disabled={item().disabled}
+                          selected={isHighlighted()}
+                          onMouseEnter={() => {
+                            if (!item().disabled) highlightedId.set(item().id);
+                          }}
+                          onPress={() => {
+                            if (!item().disabled) handleSelect(item().id);
+                          }}
+                          accessibilityLabel={item().label}
+                          class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 ${
+                            isRegular() ? "min-h-8" : "min-h-9"
+                          } ${motionClasses.color} ${focusRingClass} ${
+                            isHighlighted() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
+                          } disabled:opacity-45`}
+                        >
+                          <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                            <Text
+                              class={`min-w-0 flex-1 text-[12px] leading-4 ${
+                                item().checked ? "font-semibold text-accent-text" : "text-foreground"
+                              }`}
+                              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                            >
+                              {item().label}
+                            </Text>
+                            <If when={item().checked === true}>
+                              <Icon name="check" size="xs" tone="accent" />
+                            </If>
+                          </View>
+                          <If when={shortcutLabel() !== undefined}>
+                            <Kbd>{shortcutLabel()!}</Kbd>
+                          </If>
+                        </BaseButton>
+                      );
+                    }}
+                  </Each>
+                </View>
+              )}
+            </Each>
+          </If>
+        </Scroll>
       </View>
     </Dialog>
   );
