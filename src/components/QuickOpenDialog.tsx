@@ -178,6 +178,9 @@ export function QuickOpenDialog() {
             autoFocus
             value={query()}
             onChange={(e) => query.set(e.value)}
+            onKeyPress={(event) => {
+              if (event.key === "Escape") close();
+            }}
             onSubmit={() => {
               const list = results();
               const chosen = list[selectedIndex()] ?? list[0];
@@ -195,65 +198,65 @@ export function QuickOpenDialog() {
           </Button>
         </View>
 
-        <Scroll style={{ maxHeight: isRegular() ? 352 : 272 }} contentClass="gap-1 p-2 pb-3">
-          <If
-            when={results().length > 0}
-            else={(
-              <View class="items-center justify-center py-8">
-                <Text class={textClasses.secondary}>
-                  {loading() ? "正在搜索文件…" : "未找到匹配文件"}
-                </Text>
-              </View>
-            )}
-          >
-            <Each of={results()} key={(path) => path}>
-              {(relPath, index) => {
-                const active = () => selectedIndex() === index();
-                const isModified = () => modifiedPathsSet().has(relPath());
-                return (
-                  <View
-                    onMouseEnter={() => selectedIndex.set(index())}
-                    class={`group flex-row items-center gap-1 rounded-(--radius) ${
-                      active() ? "bg-surface-hover" : "bg-transparent"
-                    } ${motionClasses.color}`}
-                  >
-                    <BaseButton
-                      selected={active()}
-                      onPress={() => openFile(relPath())}
-                      accessibilityLabel={`打开 ${relPath()}`}
-                      class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 ${
-                        isRegular() ? "min-h-8" : "min-h-9"
-                      } ${motionClasses.color} ${focusRingClass}`}
+        <View class="p-2">
+          <Scroll style={{ maxHeight: isRegular() ? 316 : 244 }} contentClass="gap-1">
+            <If
+              when={results().length > 0}
+              else={(
+                <View class="items-center justify-center py-8">
+                  <Text class={textClasses.secondary}>
+                    {loading() ? "正在搜索文件…" : "未找到匹配文件"}
+                  </Text>
+                </View>
+              )}
+            >
+              <Each of={results()} key={(path) => path}>
+                {(relPath, index) => {
+                  const active = () => selectedIndex() === index();
+                  const isModified = () => modifiedPathsSet().has(relPath());
+                  return (
+                    <View
+                      onMouseEnter={() => selectedIndex.set(index())}
+                      class={`group flex-row items-center gap-1 rounded-(--radius) ${
+                        active() ? "bg-surface-hover" : "bg-transparent"
+                      } ${motionClasses.color}`}
                     >
-                      <Icon name="file" size="xs" tone={active() ? "accent" : "muted"} />
-                      <Text
-                        class="min-w-0 flex-1 font-mono text-[13px] leading-5 text-foreground"
-                        style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                      <BaseButton
+                        selected={active()}
+                        onPress={() => openFile(relPath())}
+                        accessibilityLabel={`打开 ${relPath()}`}
+                        class={`h-9 min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) px-2.5 ${motionClasses.color} ${focusRingClass}`}
                       >
-                        {relPath()}
-                      </Text>
-                      <If when={isModified()}>
-                        <View class="shrink-0 flex-row items-center gap-1.5 rounded-(--radius-sm) border border-border bg-surface-soft px-2 py-0.5">
-                          <View class="size-1.5 rounded-full bg-primary" />
-                          <Text class="text-[12px] font-medium leading-4 text-muted-foreground">已修改</Text>
-                        </View>
-                      </If>
-                    </BaseButton>
-                    <View class={isRegular() && !active() ? intentRevealClass : ""}>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        label="@ 引用"
-                        onPress={() => citeFile(relPath())}
-                        accessibilityLabel={`在输入框引用 ${relPath()}`}
-                      />
+                        <Icon name="file" size="xs" tone={active() ? "accent" : "muted"} />
+                        <Text
+                          class="min-w-0 flex-1 font-mono text-[13px] leading-5 text-foreground"
+                          style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                        >
+                          {relPath()}
+                        </Text>
+                        <If when={isModified()}>
+                          <View class="shrink-0 flex-row items-center gap-1.5 rounded-(--radius-sm) border border-border bg-surface-soft px-2 py-0.5">
+                            <View class="size-1.5 rounded-full bg-primary" />
+                            <Text class="text-[12px] font-medium leading-4 text-muted-foreground">已修改</Text>
+                          </View>
+                        </If>
+                      </BaseButton>
+                      <View class={isRegular() && !active() ? intentRevealClass : ""}>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          label="@ 引用"
+                          onPress={() => citeFile(relPath())}
+                          accessibilityLabel={`在输入框引用 ${relPath()}`}
+                        />
+                      </View>
                     </View>
-                  </View>
-                );
-              }}
-            </Each>
-          </If>
-        </Scroll>
+                  );
+                }}
+              </Each>
+            </If>
+          </Scroll>
+        </View>
       </View>
     </Dialog>
   );

@@ -671,6 +671,9 @@ export function CommandPalette() {
               query.set(event.value);
               highlightedId.set(undefined);
             }}
+            onKeyPress={(event) => {
+              if (event.key === "Escape") close();
+            }}
             onSubmit={submitHighlighted}
             placeholder="跳转到线程、工作区或执行操作…"
             accessibilityLabel={ARIA_LABELS.commandPalette}
@@ -687,76 +690,78 @@ export function CommandPalette() {
           </Button>
         </View>
 
-        <Scroll
-          role="listbox"
-          accessibilityLabel={ARIA_LABELS.commandPalette}
-          style={{ maxHeight: isRegular() ? 368 : 288 }}
-          contentClass="gap-2 p-2 pb-3"
-        >
-          <If
-            when={filtered().sections.length > 0}
-            else={(
-              <View class="items-center justify-center py-8">
-                <Text class={textClasses.secondary}>未找到匹配的线程或操作</Text>
-              </View>
-            )}
+        <View class="p-2">
+          <Scroll
+            role="listbox"
+            accessibilityLabel={ARIA_LABELS.commandPalette}
+            style={{ maxHeight: isRegular() ? 344 : 264 }}
+            contentClass="gap-2"
           >
-            <Each of={filtered().sections} key={(section) => section.group}>
-              {(section, sectionIdx) => (
-                <View class="gap-0.5">
-                  <If when={sectionIdx() > 0}>
-                    <View class="my-1.5 h-px bg-border-subtle" />
-                  </If>
-                  <Text class="px-2.5 pb-1 pt-1.5 text-[12px] font-medium leading-4 text-muted-foreground">
-                    {section().group}
-                  </Text>
-                  <Each of={section().items} key={(item) => item.id}>
-                    {(item) => {
-                      const isHighlighted = () => !item().disabled && activeHighlightId() === item().id;
-                      const shortcutLabel = () => formatCommandShortcut(item().shortcut);
-                      return (
-                        <BaseButton
-                          role="option"
-                          disabled={item().disabled}
-                          selected={isHighlighted()}
-                          onMouseEnter={() => {
-                            if (!item().disabled) highlightedId.set(item().id);
-                          }}
-                          onPress={() => {
-                            if (!item().disabled) handleSelect(item().id);
-                          }}
-                          accessibilityLabel={item().label}
-                          class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-2 ${
-                            isRegular() ? "min-h-8" : "min-h-9"
-                          } ${motionClasses.color} ${focusRingClass} ${
-                            isHighlighted() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
-                          } disabled:opacity-45`}
-                        >
-                          <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                            <Text
-                              class={`min-w-0 flex-1 text-[13px] leading-5 ${
-                                item().checked ? "font-semibold text-accent-text" : "text-foreground"
-                              }`}
-                              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-                            >
-                              {item().label}
-                            </Text>
-                            <If when={item().checked === true}>
-                              <Icon name="check" size="xs" tone="accent" />
-                            </If>
-                          </View>
-                          <If when={shortcutLabel() !== undefined}>
-                            <Kbd>{shortcutLabel()!}</Kbd>
-                          </If>
-                        </BaseButton>
-                      );
-                    }}
-                  </Each>
+            <If
+              when={filtered().sections.length > 0}
+              else={(
+                <View class="items-center justify-center py-8">
+                  <Text class={textClasses.secondary}>未找到匹配的线程或操作</Text>
                 </View>
               )}
-            </Each>
-          </If>
-        </Scroll>
+            >
+              <Each of={filtered().sections} key={(section) => section.group}>
+                {(section, sectionIdx) => (
+                  <View class="gap-1">
+                    <If when={sectionIdx() > 0}>
+                      <View class="my-1 h-px bg-border-subtle" />
+                    </If>
+                    <View class="h-6 justify-center px-2.5">
+                      <Text class="text-[12px] font-medium leading-4 text-muted-foreground">
+                        {section().group}
+                      </Text>
+                    </View>
+                    <Each of={section().items} key={(item) => item.id}>
+                      {(item) => {
+                        const isHighlighted = () => !item().disabled && activeHighlightId() === item().id;
+                        const shortcutLabel = () => formatCommandShortcut(item().shortcut);
+                        return (
+                          <BaseButton
+                            role="option"
+                            disabled={item().disabled}
+                            selected={isHighlighted()}
+                            onMouseEnter={() => {
+                              if (!item().disabled) highlightedId.set(item().id);
+                            }}
+                            onPress={() => {
+                              if (!item().disabled) handleSelect(item().id);
+                            }}
+                            accessibilityLabel={item().label}
+                            class={`h-9 w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 ${motionClasses.color} ${focusRingClass} ${
+                              isHighlighted() ? "bg-surface-hover" : "bg-transparent hover:bg-surface-hover"
+                            } disabled:opacity-45`}
+                          >
+                            <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                              <Text
+                                class={`min-w-0 flex-1 text-[13px] leading-5 ${
+                                  item().checked ? "font-semibold text-accent-text" : "text-foreground"
+                                }`}
+                                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                              >
+                                {item().label}
+                              </Text>
+                              <If when={item().checked === true}>
+                                <Icon name="check" size="xs" tone="accent" />
+                              </If>
+                            </View>
+                            <If when={shortcutLabel() !== undefined}>
+                              <Kbd>{shortcutLabel()!}</Kbd>
+                            </If>
+                          </BaseButton>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                )}
+              </Each>
+            </If>
+          </Scroll>
+        </View>
       </View>
     </Dialog>
   );

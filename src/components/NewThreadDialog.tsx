@@ -168,10 +168,10 @@ export function NewThreadDialog() {
         if (!event.open) close();
       }}
       backdropClass={modalScrimClass}
-      class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-14 px-4" : "mt-4 px-2.5"}`}
+      class={`mx-auto w-full max-w-[540px] ${isRegular() ? "mt-8 px-4" : "mt-4 px-2.5"}`}
     >
       <View
-        class={`gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
+        class={`gap-4 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-6" : "p-4"}`}
         style={{ boxShadow: elevatedShadow() }}
       >
         <View class="flex-row items-center justify-between gap-2">
@@ -181,7 +181,7 @@ export function NewThreadDialog() {
           </Button>
         </View>
 
-        <Scroll style={{ maxHeight: isRegular() ? 520 : 420 }} contentClass="gap-4 px-0.5 pb-2 pt-0.5">
+        <Scroll style={{ maxHeight: isRegular() ? 640 : 480 }} contentClass="gap-3.5 px-0.5 pb-3 pt-0.5">
         <View class="gap-2">
           <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">线程标题（可选）</Text>
           <Input
@@ -421,10 +421,10 @@ export function NewThreadDialog() {
         </If>
 
         <If when={isolation() === "worktree" && canUseWorktree()}>
-          <View class={isRegular() ? "flex-row items-end gap-3" : "flex-col gap-3"}>
-            <View class="min-w-0 flex-1 gap-1.5">
+          <View class="flex-col gap-3">
+            <View class="min-w-0 gap-1.5">
               <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">基线分支</Text>
-              <Scroll horizontal contentClass="flex-row items-center gap-1.5">
+              <View class="flex-row flex-wrap items-center gap-1.5">
                 <Each of={(repoInfo()?.branches ?? []).slice(0, 8)} key={(b) => b}>
                   {(branch) => {
                     const active = () => baseRef() === branch();
@@ -432,7 +432,7 @@ export function NewThreadDialog() {
                       <BaseButton
                         selected={active()}
                         onPress={() => baseRef.set(branch())}
-                        class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
+                        class={`shrink-0 items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
                           active() ? "bg-surface-hover" : "bg-surface-soft hover:bg-surface-hover"
                         }`}
                       >
@@ -443,11 +443,11 @@ export function NewThreadDialog() {
                     );
                   }}
                 </Each>
-              </Scroll>
+              </View>
             </View>
 
             <If when={modelsCount() === 1}>
-              <View class="min-w-0 flex-1 gap-1.5">
+              <View class="min-w-0 gap-1.5">
                 <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">新建分支名（可选）</Text>
                 <Input
                   value={branchName()}
@@ -504,7 +504,7 @@ export function NewThreadDialog() {
               onChange={(event) => initialPrompt.set(event.value)}
               placeholder="输入首条任务指令，创建后立即开始执行…"
               accessibilityLabel={ARIA_LABELS.initialPrompt}
-              class="min-h-[84px] w-full rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              class="mb-0.5 min-h-[84px] w-full rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
               style={{ minHeight: 84, maxHeight: 140 }}
             />
           </View>
