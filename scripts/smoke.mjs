@@ -534,8 +534,8 @@ try {
     ws.addEventListener("error", () => { clearTimeout(timer); rejectPromise(new Error("PTY WS error")); });
   });
 
-  // Verify RingBuffer replay on reconnect
-  const replay = await new Promise((resolvePromise, rejectPromise) => {
+  // Verify RingBuffer snapshot + zero-flicker delta offset reconnect
+  const snapshot = await new Promise((resolvePromise, rejectPromise) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/api/pty/ws?paneId=${encodeURIComponent(pane.id)}`, {
       headers: { Origin: url },
     });
@@ -545,13 +545,65 @@ try {
       if (msg.type === "snapshot") {
         clearTimeout(timer);
         ws.close();
-        resolvePromise(msg.data ?? "");
+        resolvePromise(msg);
       }
     });
     ws.addEventListener("error", () => { clearTimeout(timer); rejectPromise(new Error("PTY replay WS error")); });
   });
-  if (!replay.includes("FORGE_PTY_SMOKE_OK")) {
-    throw new Error(`PTY RingBuffer snapshot missed output (${ptyOutput.length} bytes live)`);
+  if (!String(snapshot.data ?? "").includes("FORGE_PTY_SMOKE_OK") || !Number.isSafeInteger(snapshot.offset)) {
+    throw new Error(`PTY RingBuffer snapshot missed output/offset (${ptyOutput.length} bytes live)`);
+  }
+  const deltaFrame = await new Promise((resolvePromise, rejectPromise) => {
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${port}/api/pty/ws?paneId=${encodeURIComponent(pane.id)}&offset=${snapshot.offset}`,
+      { headers: { Origin: url } },
+    );
+    const timer = setTimeout(() => { ws.close(); rejectPromise(new Error("PTY delta replay timeout")); }, 4000);
+    ws.addEventListener("message", (event) => {
+      const msg = JSON.parse(String(event.data));
+      if (msg.type === "delta") {
+        clearTimeout(timer);
+        ws.close();
+        resolvePromise(msg);
+      }
+    });
+    ws.addEventListener("error", () => { clearTimeout(timer); rejectPromise(new Error("PTY delta WS error")); });
+  });
+  if (deltaFrame.offset < snapshot.offset) {
+    throw new Error(`unexpected PTY delta offset: ${JSON.stringify(deltaFrame)}`);
+  }
+
+  // Verify Fleet WS valid-cursor reconnect emits resumed frame
+  const fleetHello = await new Promise((resolvePromise, rejectPromise) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/fleet/events`, { headers: { Origin: url } });
+    const timer = setTimeout(() => { ws.close(); rejectPromise(new Error("Fleet hello timeout")); }, 4000);
+    ws.addEventListener("message", (event) => {
+      const msg = JSON.parse(String(event.data));
+      if (msg.type === "hello") {
+        clearTimeout(timer);
+        ws.close();
+        resolvePromise(msg);
+      }
+    });
+    ws.addEventListener("error", () => { clearTimeout(timer); rejectPromise(new Error("Fleet hello WS error")); });
+  });
+  const fleetResumed = await new Promise((resolvePromise, rejectPromise) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/fleet/events?cursor=${fleetHello.cursor}`, {
+      headers: { Origin: url },
+    });
+    const timer = setTimeout(() => { ws.close(); rejectPromise(new Error("Fleet resume timeout")); }, 4000);
+    ws.addEventListener("message", (event) => {
+      const msg = JSON.parse(String(event.data));
+      if (msg.type === "resumed") {
+        clearTimeout(timer);
+        ws.close();
+        resolvePromise(msg);
+      }
+    });
+    ws.addEventListener("error", () => { clearTimeout(timer); rejectPromise(new Error("Fleet resume WS error")); });
+  });
+  if (fleetResumed.cursor < fleetHello.cursor) {
+    throw new Error(`unexpected Fleet resumed frame: ${JSON.stringify(fleetResumed)}`);
   }
 
   const restartRes = await fetch(`${url}/api/pty/panes/restart`, {

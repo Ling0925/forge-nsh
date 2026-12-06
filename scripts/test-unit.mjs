@@ -10,13 +10,14 @@ import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
 import { acceptWebSocket } from "../server/ws.mjs";
 import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
 import { createControlSocket } from "../server/control-socket.mjs";
 import { createAllowedRoots, createFleetStore } from "../server/fleet-store.mjs";
 import { createGitService } from "../server/git/service.mjs";
-import { createPaneDetector } from "../server/pty/detector.mjs";
+import { createPaneDetector, stripAnsiForTail } from "../server/pty/detector.mjs";
 import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
 import { createPtyManager } from "../server/pty/manager.mjs";
 
@@ -30,13 +31,20 @@ function cookieRequest(pairing) {
   return { headers: { cookie: pairing.cookie.split(";")[0] } };
 }
 
-async function callControl(handler, path, body, remoteAddress) {
+async function callControl(handler, path, body, remoteAddress, headers = {}) {
   const request = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), {
-    method: body === undefined ? "GET" : "POST", headers: {}, socket: { remoteAddress },
+    method: body === undefined ? "GET" : "POST", headers, socket: { remoteAddress },
   });
   const response = {
-    writeHead(status, headers) { Object.assign(this, { status, headers }); },
-    end(raw) { this.body = JSON.parse(raw); },
+    writeHead(status, resHeaders) { Object.assign(this, { status, headers: resHeaders }); },
+    end(raw) {
+      this.raw = raw;
+      if (this.headers?.["Content-Encoding"] === "gzip") {
+        this.body = JSON.parse(gunzipSync(raw).toString("utf8"));
+      } else {
+        this.body = JSON.parse(typeof raw === "string" ? raw : raw.toString("utf8"));
+      }
+    },
   };
   assert.equal(await handler(request, response, path), true);
   return response;
@@ -86,13 +94,13 @@ describe("Gateway WebSocket", () => {
     const { ws, socket } = websocketFixture(t);
     let closed = 0;
     ws.on("close", () => { closed += 1; });
-    t.mock.timers.tick(25000);
+    t.mock.timers.tick(15000);
     assert.equal(socket.writes.at(-1)[0], 0x89);
-    t.mock.timers.tick(25000);
+    t.mock.timers.tick(15000);
     socket.emit("data", clientFrame(0xa, ""));
-    for (let i = 0; i < 2; i += 1) t.mock.timers.tick(25000);
+    for (let i = 0; i < 2; i += 1) t.mock.timers.tick(15000);
     assert.equal(ws.isOpen(), true);
-    t.mock.timers.tick(25000);
+    t.mock.timers.tick(15000);
     assert.equal(socket.destroyed, true);
     assert.equal(closed, 1);
   });
@@ -252,6 +260,58 @@ describe("PTY 4-state detector", () => {
     const initialCommand = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
     initialCommand.onOutput("Task finished\n❯ ");
     assert.equal(initialCommand.evaluate(Date.now() + 2400).state, "done");
+  });
+
+  it("ignores persistent Claude Code status footers and detects prompts above status bars", () => {
+    const det = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    det.onForeground({ comm: "claude", shell: false });
+    det.onOutput(
+      "Done! Refactored cache layer.\n" +
+      "──────────────────────────────\n" +
+      "❯ \n" +
+      "──────────────────────────────\n" +
+      "⏵⏵ accept edits on (shift+tab to cycle) · esc to cancel · 42%\n",
+    );
+    // Must not false-trigger blocked on persistent footer text after 650ms silence.
+    assert.notEqual(det.evaluate(Date.now() + 900).state, "blocked");
+    // Must recognize the idle prompt above the divider + status bar after 1800ms silence.
+    assert.equal(det.evaluate(Date.now() + 2200).state, "done");
+
+    // Active spinner with esc-to-interrupt hint must remain working, never blocked.
+    const working = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    working.onForeground({ comm: "claude", shell: false });
+    working.onOutput("⠋ Running tests…\nEsc to interrupt\naccept edits on (shift+tab to cycle)");
+    assert.equal(working.evaluate(Date.now() + 1000).state, "working");
+
+    // Normal output lines after an earlier prompt must not trigger done.
+    const midOutput = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    midOutput.onForeground({ comm: "claude", shell: false });
+    midOutput.onOutput("❯ fix tests\nChecking server/git/service.mjs\nRunning unit suite");
+    assert.equal(midOutput.evaluate(Date.now() + 2500).state, "working");
+
+    // Real approval question with Accept edits? or OSC 777 still triggers blocked.
+    const realApprove = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    realApprove.onForeground({ comm: "claude", shell: false });
+    realApprove.onOutput("Accept edits? [y/n]");
+    assert.equal(realApprove.evaluate(Date.now() + 900).state, "blocked");
+
+    const osc777 = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    osc777.onOutput("Paused\x1b]777;notify;Waiting for input\x1b\\");
+    assert.equal(osc777.evaluate(Date.now() + 100).state, "blocked");
+  });
+
+  it("strips ANSI and preserves >4 KiB tail up to 32 KiB", () => {
+    const lines = Array.from({ length: 140 }, (_, i) => `\x1b[32mline-${String(i).padStart(3, "0")}\x1b[0m: ${"x".repeat(60)}`);
+    const tail = stripAnsiForTail(lines.join("\r\n"), { maxLines: 140 });
+    assert.ok(tail.length > 4096);
+    assert.ok(tail.includes("line-000:"));
+    assert.ok(tail.includes("line-139:"));
+    assert.ok(!tail.includes("\x1b["));
+
+    const huge = Array.from({ length: 450 }, (_, i) => `row-${i}: ${"a".repeat(120)}`).join("\n");
+    const capped = stripAnsiForTail(huge, { maxLines: 500 });
+    assert.ok(capped.length <= 32 * 1024);
+    assert.ok(capped.includes("row-449:"));
   });
 });
 
@@ -1013,25 +1073,125 @@ describe("Git large output and literal paths", () => {
     assert.equal((await service.readFilePreview({ rootPath, filePath })).truncated, false);
   });
 
-  it("reuses search results for five seconds and invalidates ancestor/subdirectory entries on writes and discard", async (t) => {
+  it("reuses search results for thirty seconds, exposes indexVersion/truncated, and invalidates on writes and discard", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: 10000 });
     const { launchWorkspace: rootPath, gitService: service } = await workspaceFixture(t, { repo: true });
     const child = join(rootPath, "nested");
     await mkdir(child);
     await writeFile(join(child, "existing.txt"), "");
-    const search = (path) => service.searchFiles({ rootPath: path });
-    assert.deepEqual((await search(child)).files, ["existing.txt"]);
+    const search = (path, extra = {}) => service.searchFiles({ rootPath: path, ...extra });
+    const first = await search(child);
+    assert.deepEqual(first.files, ["existing.txt"]);
+    assert.equal(first.truncated, false);
+    assert.equal(typeof first.indexVersion, "number");
     await search(rootPath);
     await writeFile(join(child, "external.txt"), "");
+    // Still cached within the 30s TTL window (including past the old 5s window).
+    t.mock.timers.tick(15000);
     assert.deepEqual((await search(child)).files, ["existing.txt"]);
-    t.mock.timers.tick(5001);
-    assert.ok((await search(child)).files.includes("external.txt"));
+    t.mock.timers.tick(15001);
+    const refreshed = await search(child);
+    assert.ok(refreshed.files.includes("external.txt"));
+    assert.ok(refreshed.indexVersion > first.indexVersion);
     await search(rootPath);
     await service.writeFileContent({ rootPath, filePath: "nested/new.txt", content: "" });
     assert.ok((await search(child)).files.includes("new.txt"));
     assert.ok((await search(rootPath)).files.includes("nested/new.txt"));
+    const limited = await search(rootPath, { limit: 1 });
+    assert.equal(limited.files.length, 1);
+    assert.equal(limited.truncated, true);
     await service.discardFile({ path: rootPath, filePath: "nested/" });
     assert.ok(!(await search(rootPath)).files.includes("nested/new.txt"));
+  });
+
+  it("expands untracked directories, sets staged/unstaged/untracked flags, coalesces reads, and deduplicates summaryBatch", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 50000 });
+    const { launchWorkspace: path, gitService: service } = await workspaceFixture(t, { repo: true });
+    const utilsDir = join(path, "src", "utils");
+    await mkdir(utilsDir, { recursive: true });
+    await writeFile(join(utilsDir, "debounce.ts"), "export const d = 1;\nexport const e = 2;\n");
+    await writeFile(join(utilsDir, "format.ts"), "export const f = 3;\n");
+    await writeFile(join(path, "staged-only.txt"), "staged\n");
+    git(path, "add", "--", "staged-only.txt");
+    await writeFile(join(path, "tracked.txt"), "staged edit\n");
+    git(path, "add", "--", "tracked.txt");
+    await writeFile(join(path, "tracked.txt"), "staged + unstaged edit\n");
+
+    const [st, repo, df] = await Promise.all([
+      service.status(path),
+      service.repoInfo(path),
+      service.diff({ path }),
+    ]);
+    assert.ok(st.untracked.includes("src/utils/debounce.ts"));
+    assert.ok(st.untracked.includes("src/utils/format.ts"));
+    assert.ok(!st.untracked.includes("src/utils/"));
+    assert.equal(repo.dirtyCount, st.totalChanged);
+
+    const byPath = new Map(df.files.map((f) => [f.path, f]));
+    assert.equal(byPath.get("src/utils/debounce.ts").added, 2);
+    assert.equal(byPath.get("src/utils/debounce.ts").untracked, true);
+    assert.equal(byPath.get("src/utils/debounce.ts").staged, false);
+    assert.equal(byPath.get("src/utils/debounce.ts").unstaged, false);
+    assert.equal(byPath.get("staged-only.txt").staged, true);
+    assert.equal(byPath.get("staged-only.txt").unstaged, false);
+    assert.equal(byPath.get("tracked.txt").staged, true);
+    assert.equal(byPath.get("tracked.txt").unstaged, true);
+
+    // 1.5s TTL cache serves cached status until invalidated or expired.
+    await writeFile(join(utilsDir, "extra.ts"), "export const x = 1;\n");
+    assert.ok(!(await service.status(path)).untracked.includes("src/utils/extra.ts"));
+    service.invalidateCache(path);
+    assert.ok((await service.status(path)).untracked.includes("src/utils/extra.ts"));
+
+    // Cache also expires naturally after 1.5s.
+    await writeFile(join(utilsDir, "later.ts"), "export const y = 2;\n");
+    assert.ok(!(await service.status(path)).untracked.includes("src/utils/later.ts"));
+    t.mock.timers.tick(1501);
+    assert.ok((await service.status(path)).untracked.includes("src/utils/later.ts"));
+
+    // summaryBatch deduplicates multiple subdirectories in the same repoRoot.
+    const batchRes = await service.summaryBatch({ paths: [path, utilsDir] });
+    assert.deepEqual(batchRes.summaries[path], batchRes.summaries[utilsDir]);
+    assert.equal(batchRes.summaries[path].changedFiles, (await service.status(path)).totalChanged);
+  });
+
+  it("gzips large control-plane JSON responses >= 4 KiB only when Accept-Encoding includes gzip", async (t) => {
+    const { launchWorkspace: rootPath, gitService } = await workspaceFixture(t, { repo: true });
+    await writeFile(join(rootPath, "large.txt"), "hello world line\n".repeat(400));
+    await writeFile(join(rootPath, "small.txt"), "tiny\n");
+    const handler = createControlPlaneHandler({ gitService, securityHeaders: () => ({}) });
+
+    const largeGzip = await callControl(
+      handler,
+      "/api/git/files/read",
+      { rootPath, filePath: "large.txt" },
+      undefined,
+      { "accept-encoding": "gzip, deflate, br" },
+    );
+    assert.equal(largeGzip.status, 200);
+    assert.equal(largeGzip.headers["Content-Encoding"], "gzip");
+    assert.match(largeGzip.headers.Vary, /Accept-Encoding/);
+    assert.ok(Buffer.isBuffer(largeGzip.raw));
+    assert.ok(largeGzip.raw.length < 1000);
+    assert.ok(largeGzip.body.content.startsWith("hello world line\n"));
+
+    const largePlain = await callControl(handler, "/api/git/files/read", { rootPath, filePath: "large.txt" });
+    assert.equal(largePlain.headers["Content-Encoding"], undefined);
+
+    const smallGzip = await callControl(
+      handler,
+      "/api/git/files/read",
+      { rootPath, filePath: "small.txt" },
+      undefined,
+      { "accept-encoding": "gzip" },
+    );
+    assert.equal(smallGzip.headers["Content-Encoding"], undefined);
+    assert.equal(smallGzip.body.content, "tiny\n");
+
+    const indexRes = await callControl(handler, "/api/git/files/index", { rootPath });
+    assert.equal(indexRes.status, 200);
+    assert.ok(indexRes.body.files.includes("large.txt"));
+    assert.equal(typeof indexRes.body.indexVersion, "number");
   });
 });
 
@@ -1155,5 +1315,90 @@ describe("PTY bridge lifecycle and terminal bytes", () => {
     client.close();
     t.mock.timers.tick(600);
     assert.deepEqual(pty.listPanes(), []);
+  });
+
+  it("supports zero-flicker delta offset replay, evicted fallback to snapshot, and >4 KiB clean readTail", { timeout: 6000 }, async (t) => {
+    const { launchWorkspace } = await workspaceFixture(t);
+    const pty = createPtyManager({ launchWorkspace });
+    t.after(() => pty.disposeAll());
+    const program = [
+      "import sys",
+      "for i in range(120):",
+      "    print(f'\\x1b[36mchunkA-{i:03d}: ' + 'a'*50 + '\\x1b[0m', flush=True)",
+      "print('CHECKPOINT_1', flush=True)",
+      "sys.stdin.readline()",
+      "print('DELTA_LINE_ONLY', flush=True)",
+      "sys.stdin.readline()",
+      "print('X' * (270 * 1024), flush=True)",
+    ].join("\n");
+    const pane = await pty.spawnPane({ argv: ["python3", "-c", program] });
+
+    const firstClient = new TestPtyClient();
+    pty.attachClient(pane.id, firstClient);
+    assert.equal(firstClient.messages[0].type, "snapshot");
+    assert.equal(typeof firstClient.messages[0].offset, "number");
+
+    let seen = firstClient.messages[0].data;
+    let lastOffset = firstClient.messages[0].offset;
+    await new Promise((resolve) => {
+      if (seen.includes("CHECKPOINT_1")) return resolve();
+      firstClient.on("data", (msg) => {
+        seen += msg.data;
+        lastOffset = msg.offset;
+        if (seen.includes("CHECKPOINT_1")) resolve();
+      });
+    });
+
+    // readTail returns clean ANSI-stripped output > 4 KiB from the 256 KiB ring buffer.
+    const cleanTail = pty.readTail(pane.id, 130);
+    assert.ok(cleanTail.length > 4096);
+    assert.ok(cleanTail.includes("chunkA-000:"));
+    assert.ok(cleanTail.includes("CHECKPOINT_1"));
+    assert.ok(!cleanTail.includes("\x1b["));
+
+    // Disconnect and emit new output while disconnected.
+    firstClient.close();
+    const waitDelta = new TestPtyClient();
+    pty.attachClient(pane.id, waitDelta, { offset: lastOffset });
+    // Reconnecting at exact current offset sends an empty delta (no snapshot reset).
+    assert.equal(waitDelta.messages[0].type, "delta");
+    assert.equal(waitDelta.messages[0].data, "");
+    assert.equal(waitDelta.messages[0].offset, lastOffset);
+    waitDelta.close();
+
+    // Advance output while disconnected, then reconnect with saved offset.
+    const watcher = new TestPtyClient();
+    pty.attachClient(pane.id, watcher, { offset: lastOffset });
+    const gotDeltaLine = new Promise((resolve) => {
+      let acc = "";
+      watcher.on("data", (msg) => {
+        acc += msg.data;
+        if (acc.includes("DELTA_LINE_ONLY")) resolve(msg.offset);
+      });
+    });
+    pty.writeInput(pane.id, "\n");
+    const afterDeltaOffset = await gotDeltaLine;
+    watcher.close();
+
+    const reconnected = new TestPtyClient();
+    pty.attachClient(pane.id, reconnected, { offset: lastOffset });
+    assert.equal(reconnected.messages[0].type, "delta");
+    assert.equal(reconnected.messages[0].offset, afterDeltaOffset);
+    assert.ok(reconnected.messages[0].data.includes("DELTA_LINE_ONLY"));
+    assert.ok(!reconnected.messages[0].data.includes("chunkA-000"));
+    reconnected.close();
+
+    // Overflow the 256 KiB ring buffer so lastOffset is evicted -> falls back to snapshot.
+    const exitClient = new TestPtyClient();
+    pty.attachClient(pane.id, exitClient, { offset: afterDeltaOffset });
+    const exited = once(exitClient, "exit");
+    pty.writeInput(pane.id, "\n");
+    await exited;
+    exitClient.close();
+
+    const staleClient = new TestPtyClient();
+    pty.attachClient(pane.id, staleClient, { offset: lastOffset });
+    assert.equal(staleClient.messages[0].type, "snapshot");
+    assert.ok(staleClient.messages[0].offset > afterDeltaOffset + 256 * 1024);
   });
 });

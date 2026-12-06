@@ -6,11 +6,14 @@ import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { createAllowedRoots, isInside } from "../fleet-store.mjs";
 import { findBinary } from "./find-binary.mjs";
-import { createPaneDetector } from "./detector.mjs";
+import { createPaneDetector, stripAnsiForTail } from "./detector.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BRIDGE_SCRIPT = join(__dirname, "pty_bridge.py");
 const RING_BUFFER_MAX_BYTES = 256 * 1024;
+const READ_TAIL_MAX_CHARS = 32 * 1024;
+const OUTPUT_COALESCE_MS = 10;
+const OUTPUT_FLUSH_THRESHOLD = 16 * 1024;
 const MAX_PANES = 32;
 const EXITED_PANE_TTL_MS = 30 * 60 * 1000;
 const BRIDGE_STOP_TIMEOUT_MS = 2000; // Give Python's PTY process-group cleanup 1.5 s first.
@@ -165,6 +168,7 @@ export function createPtyManager({
   }
 
   function appendRingBuffer(pane, buf) {
+    if (!buf.length) return;
     const capacity = RING_BUFFER_MAX_BYTES;
     pane.ring ??= Buffer.allocUnsafe(capacity);
     const kept = buf.subarray(Math.max(0, buf.length - capacity));
@@ -173,22 +177,63 @@ export function createPtyManager({
     kept.copy(pane.ring, 0, first);
     pane.ringEnd = (pane.ringEnd + kept.length) % capacity;
     pane.ringBytes = Math.min(capacity, pane.ringBytes + kept.length);
+    pane.ringOffset += buf.length;
   }
 
-  function readRingBuffer(pane) {
-    if (!pane.ringBytes) return "";
+  function readRingSlice(pane, byteLength) {
+    if (!byteLength || !pane.ringBytes || !pane.ring) return "";
     const capacity = RING_BUFFER_MAX_BYTES;
-    let length = pane.ringBytes;
+    let length = Math.min(byteLength, pane.ringBytes);
     let start = (pane.ringEnd + capacity - length) % capacity;
-    // A full ring may start in the middle of a multibyte code point.
+    // A full ring or non-aligned offset may start in the middle of a multibyte code point.
     while (length > 0 && (pane.ring[start] & 0xc0) === 0x80) {
       start = (start + 1) % capacity;
       length -= 1;
     }
+    if (!length) return "";
     const end = start + length;
     if (end <= capacity) return pane.ring.toString("utf8", start, end);
     const decoder = new StringDecoder("utf8");
     return decoder.write(pane.ring.subarray(start)) + decoder.end(pane.ring.subarray(0, end - capacity));
+  }
+
+  function readRingBuffer(pane) {
+    return readRingSlice(pane, pane.ringBytes);
+  }
+
+  function readRingBufferSince(pane, requestedOffset) {
+    const ringStart = pane.ringOffset - pane.ringBytes;
+    if (
+      Number.isSafeInteger(requestedOffset) &&
+      requestedOffset >= ringStart &&
+      requestedOffset <= pane.ringOffset
+    ) {
+      const deltaBytes = pane.ringOffset - requestedOffset;
+      return {
+        type: "delta",
+        data: deltaBytes > 0 ? readRingSlice(pane, deltaBytes) : "",
+        offset: pane.ringOffset,
+      };
+    }
+    return {
+      type: "snapshot",
+      data: readRingBuffer(pane),
+      offset: pane.ringOffset,
+    };
+  }
+
+  function flushPaneOutput(pane) {
+    if (pane.flushTimer) {
+      clearTimeout(pane.flushTimer);
+      pane.flushTimer = null;
+    }
+    if (!pane.pendingOut) return;
+    const text = pane.pendingOut;
+    pane.pendingOut = "";
+    const offset = pane.ringOffset;
+    for (const client of pane.clients) {
+      client.sendJson({ type: "data", data: text, offset });
+    }
   }
 
   async function spawnPane({
@@ -260,6 +305,9 @@ export function createPtyManager({
       ring: null,
       ringEnd: 0,
       ringBytes: 0,
+      ringOffset: 0,
+      pendingOut: "",
+      flushTimer: null,
       clients: new Set(),
       clientSizes: new Map(),
       bridge: null,
@@ -281,6 +329,7 @@ export function createPtyManager({
 
   function finishPane(pane, code, error) {
     if (pane.exited) return;
+    flushPaneOutput(pane);
     pane.exited = true;
     pane.exitedAt = Date.now();
     pane.exitCode = code;
@@ -321,7 +370,15 @@ export function createPtyManager({
       // Replay and live output both consist of complete decoded UTF-8 characters.
       appendRingBuffer(pane, Buffer.from(text, "utf8"));
       pane.detector.onOutput(text);
-      for (const client of pane.clients) client.sendJson({ type: "data", data: text });
+      if (pane.clients.size > 0) {
+        pane.pendingOut += text;
+        if (pane.pendingOut.length >= OUTPUT_FLUSH_THRESHOLD) {
+          flushPaneOutput(pane);
+        } else if (!pane.flushTimer) {
+          pane.flushTimer = setTimeout(() => flushPaneOutput(pane), OUTPUT_COALESCE_MS);
+          pane.flushTimer.unref?.();
+        }
+      }
       reevaluatePane(pane);
     }
 
@@ -427,8 +484,9 @@ export function createPtyManager({
         throw error;
       }
       const banner = "\r\n\x1b[90m─── Restarted ───\x1b[0m\r\n";
+      flushPaneOutput(pane);
       appendRingBuffer(pane, Buffer.from(banner, "utf8"));
-      for (const client of pane.clients) client.sendJson({ type: "data", data: banner });
+      for (const client of pane.clients) client.sendJson({ type: "data", data: banner, offset: pane.ringOffset });
       broadcastPaneState(pane);
       return summarizePane(pane);
     } finally {
@@ -479,13 +537,21 @@ export function createPtyManager({
   function readTail(paneId, lines = 80) {
     const pane = panes.get(paneId);
     if (!pane) return undefined;
-    const all = pane.detector.getScreenTail().split("\n");
-    return all.slice(-Math.max(1, Math.min(500, lines))).join("\n");
+    const raw = readRingBuffer(pane);
+    return stripAnsiForTail(raw, {
+      maxLines: Math.max(1, Math.min(500, Number(lines) || 80)),
+      maxChars: READ_TAIL_MAX_CHARS,
+    });
   }
 
   function killPane(paneId) {
     const pane = panes.get(paneId);
     if (!pane) return false;
+    if (pane.flushTimer) {
+      clearTimeout(pane.flushTimer);
+      pane.flushTimer = null;
+    }
+    pane.pendingOut = "";
     panes.delete(paneId);
     void stopBridge(pane.bridge);
     for (const client of pane.clients) {
@@ -512,13 +578,16 @@ export function createPtyManager({
     if (best) resizePane(pane.id, best.cols, best.rows);
   }
 
-  function attachClient(paneId, wsClient) {
+  function attachClient(paneId, wsClient, options = {}) {
     const pane = panes.get(paneId);
     if (!pane) {
       wsClient.sendJson({ type: "error", error: "Pane not found" });
       wsClient.close(1008, "Pane not found");
       return;
     }
+    // Flush any queued coalesced output before snapshotting/subscribing so offsets stay exact.
+    flushPaneOutput(pane);
+    const replay = readRingBufferSince(pane, options?.offset);
     pane.clients.add(wsClient);
     wsClient.on("close", () => {
       pane.clients.delete(wsClient);
@@ -555,8 +624,9 @@ export function createPtyManager({
       }
     });
     wsClient.sendJson({
-      type: "snapshot",
-      data: readRingBuffer(pane),
+      type: replay.type,
+      data: replay.data,
+      offset: replay.offset,
       pane: summarizePane(pane),
     });
   }

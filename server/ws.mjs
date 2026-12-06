@@ -5,7 +5,7 @@ import { EventEmitter } from "node:events";
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_PAYLOAD = 2 * 1024 * 1024;
 const MAX_WRITE_QUEUE = 4 * 1024 * 1024;
-const PING_INTERVAL_MS = 25000;
+const PING_INTERVAL_MS = 15000;
 const EMPTY = Buffer.alloc(0);
 
 function encodeFrame(opcode, payloadBuf) {

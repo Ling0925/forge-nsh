@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import dgram from "node:dgram";
 import { createWriteStream } from "node:fs";
 import { chmod, mkdir, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
-import { createServer, request as httpRequest } from "node:http";
+import { Agent as HttpAgent, createServer, request as httpRequest } from "node:http";
 import { networkInterfaces } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -299,9 +299,9 @@ async function serveStatic(request, response, pathname, appRoot, csp) {
   createReadStream(bodyPath).on("error", () => response.destroy()).pipe(response);
 }
 
-function proxyHttp(request, response, target, core) {
+function proxyHttp(request, response, target, core, agent) {
   const upstream = httpRequest({
-    agent: false,
+    agent: agent ?? false,
     host: core.host,
     port: core.port,
     method: request.method,
@@ -590,6 +590,9 @@ async function main() {
       else fleetWsClients.delete(client);
     }
   }
+  const coreAgent = new HttpAgent({ keepAlive: true, maxSockets: 32 });
+  const devAgent = devMode ? new HttpAgent({ keepAlive: true, maxSockets: 32 }) : undefined;
+  let gitService;
   const broadcastFleetEvent = (event) => {
     sendFleetEvent(event);
     const pane = event.pane;
@@ -603,6 +606,7 @@ async function main() {
       const entry = { pulse, timer: undefined };
       entry.timer = setTimeout(() => {
         pendingGitPulses.delete(key);
+        gitService?.invalidateCache?.(entry.pulse.workspace);
         sendFleetEvent(entry.pulse);
       }, 800);
       entry.timer.unref?.();
@@ -618,7 +622,7 @@ async function main() {
   };
   const ptyManager = createPtyManager({ launchWorkspace: workspace, getAllowedRoots, onFleetEvent: broadcastFleetEvent, log });
   const coreRpc = createCoreRpc(core);
-  const gitService = createGitService({
+  gitService = createGitService({
     runDir, launchWorkspace: workspace, fleetStore, ptyManager, getAllowedRoots,
     async getActiveSessionIds() {
       try {
@@ -739,7 +743,7 @@ async function main() {
 
         const handled = await handleControlRoute(request, response, target.pathname);
         if (handled) return;
-        return proxyHttp(request, response, target, core);
+        return proxyHttp(request, response, target, core, coreAgent);
       }
       if (target.pathname === "/favicon.ico") {
         if (request.method !== "GET" && request.method !== "HEAD") {
@@ -754,7 +758,7 @@ async function main() {
         return response.end(request.method === "HEAD" ? undefined : FAVICON_SVG);
       }
       if (devMode && devUpstream) {
-        return proxyHttp(request, response, target, devUpstream);
+        return proxyHttp(request, response, target, devUpstream, devAgent);
       }
       await serveStatic(request, response, target.pathname, appRoot, csp);
     })().catch((error) => {
@@ -792,6 +796,11 @@ async function main() {
           for (let next = cursor + 1; next <= fleetCursor; next += 1) {
             wsClient.sendText(fleetHistory[next % fleetHistory.length]);
           }
+          wsClient.sendJson({
+            type: "resumed",
+            cursor: fleetCursor,
+            replayed: fleetCursor - cursor,
+          });
         } else {
           wsClient.sendJson({
             type: "hello",
@@ -805,10 +814,12 @@ async function main() {
       }
       if (target.pathname === "/api/pty/ws") {
         const paneId = target.searchParams.get("paneId") ?? "";
+        const offsetParam = target.searchParams.get("offset");
+        const offset = offsetParam !== null && /^\d+$/.test(offsetParam) ? Number(offsetParam) : undefined;
         const wsClient = acceptWebSocket(request, socket, head);
         if (!wsClient) return;
         trackUpgrade(request, socket, wsClient.close);
-        ptyManager.attachClient(paneId, wsClient);
+        ptyManager.attachClient(paneId, wsClient, { offset });
         return;
       }
       return rejectUpgrade(socket, 404, "Not found");
@@ -883,6 +894,8 @@ async function main() {
     pendingGitPulses.clear();
     for (const { close } of activeUpgrades.values()) close(1001, "Server stopping");
     fleetWsClients.clear();
+    coreAgent.destroy();
+    devAgent?.destroy();
     server.closeAllConnections();
     await new Promise((done) => server.close(() => done()));
     const children = [devChild, coreChild].filter(Boolean);

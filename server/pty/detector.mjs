@@ -11,13 +11,75 @@ const OSC_NOTIFY_RE = /^\x1b\](?:9|777);([^\x07\x1b]+)(?:\x07|\x1b\\)$/;
 const BLOCKED_PATTERNS = [
   { re: /\b(?:allow|approve|permit|confirm|proceed)\b.*\?|\[\s*y\s*\/\s*n\s*\]|\(\s*y\s*\/\s*n\s*\)/i, reason: "Approve" },
   { re: /\b(?:do you want to|would you like to)\b.*\?|\b(?:press enter to continue|waiting for (?:input|approval|permission))\b/i, reason: "Approve" },
-  { re: /\b(?:allow once|allow always|allow for this session|yes,\s*allow|accept edits?|esc to cancel)\b/i, reason: "Approve" },
+  { re: /\b(?:allow once|allow always|allow for this session|yes,\s*allow)\b|\baccept edits?\s*\?/i, reason: "Approve" },
   { re: /(?:^|\n)\s*[❯›>]?\s*1\.\s*(?:yes|allow|approve|confirm)\b/i, reason: "Approve" },
   { re: /(?:^|\s)(?:password|passphrase)\s*:\s*$/im, reason: "Password" },
 ];
 
 const SPINNER_RE = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/;
-const AGENT_IDLE_PROMPT_RE = /(?:^|\n)\s*(?:>|❯|›|»|claude>|codex>|opencode>|forge>)\s*(?:\?\s*for shortcuts.*)?$/i;
+const AGENT_IDLE_PROMPT_LINE_RE = /^(?:>|❯|›|»|claude>|codex>|opencode>|forge>)(?:\s*(?:\?\s*for shortcuts.*)?)?$/i;
+const TUI_DIVIDER_RE = /^[\s─━═\-=_·•│┌┐└┘├┤┬┴┼]+$/;
+const TUI_STATUS_FOOTER_RE =
+  /\bshift\+tab\s+to\s+cycle\b|(?:^|[\s⏵›>»·|])(?:auto-)?accept edits?\s+on\b|\bbypass permissions\b|\?\s*for\s+shortcuts\b|\besc\s+to\s+(?:interrupt|cancel)\b|\bctrl\+[a-z]\b|\btab\s+to\s+(?:toggle|switch|cycle)\b|·.*(?:\b(?:tokens?|context|ctx|claude|codex|gpt|opus|sonnet|haiku|gemini)\b|\d+%)/i;
+
+function isTuiFooterOrDivider(line) {
+  return !line || TUI_DIVIDER_RE.test(line) || TUI_STATUS_FOOTER_RE.test(line);
+}
+
+function hasAgentIdlePrompt(screenTail) {
+  const recent = screenTail
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-5);
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const line = recent[i];
+    if (AGENT_IDLE_PROMPT_LINE_RE.test(line)) return true;
+    if (isTuiFooterOrDivider(line)) continue;
+    return false;
+  }
+  return false;
+}
+
+export function stripAnsiForTail(rawText, { maxLines = 500, maxChars = 32 * 1024 } = {}) {
+  if (!rawText) return "";
+  const lines = [""];
+  let carriageReturn = false;
+  for (const [token, incomplete] of rawText.matchAll(SCREEN_TOKEN_RE)) {
+    if (incomplete) continue;
+    if (token === "\x1b[2J" || token === "\x1b[3J") {
+      lines.length = 1;
+      lines[0] = "";
+      carriageReturn = false;
+    } else if (token === "\x1b[2K" || (carriageReturn && /^\x1b\[0?K$/.test(token))) {
+      lines[lines.length - 1] = "";
+      carriageReturn = false;
+    } else if (token.startsWith("\x1b")) {
+      continue;
+    } else if (token === "\r") {
+      carriageReturn = true;
+    } else if (token === "\n") {
+      carriageReturn = false;
+      lines.push("");
+    } else {
+      if (carriageReturn) {
+        lines[lines.length - 1] = "";
+        carriageReturn = false;
+      }
+      lines[lines.length - 1] += token;
+    }
+  }
+  const clampedLines = Math.max(1, Math.min(500, Number(maxLines) || 80));
+  let joined = lines.slice(-clampedLines).join("\n");
+  if (joined.length > maxChars) {
+    joined = joined.slice(-maxChars);
+    const firstNewline = joined.indexOf("\n");
+    if (firstNewline >= 0 && firstNewline < joined.length - 1) {
+      joined = joined.slice(firstNewline + 1);
+    }
+  }
+  return joined;
+}
 
 export function createPaneDetector({ isAgentPreset, hasInitialCommand = false }) {
   let screenTail = "";
@@ -117,20 +179,25 @@ export function createPaneDetector({ isAgentPreset, hasInitialCommand = false })
     if (oscNotice && unsettledOutput) {
       return { state: "blocked", reason: oscNotice, fgComm };
     }
-    if (silenceMs >= 650 && unsettledOutput) {
-      const recentTail = screenTail.split("\n").filter((line) => line.trim()).slice(-5).join("\n");
+    const lastLines = screenTail.split("\n").slice(-4).join("\n");
+    const hasActiveSpinner = SPINNER_RE.test(lastLines) && silenceMs < 4000;
+    if (!hasActiveSpinner && silenceMs >= 650 && unsettledOutput) {
+      const recentTail = screenTail
+        .split("\n")
+        .filter((line) => line.trim())
+        .slice(-5)
+        .filter((line) => !isTuiFooterOrDivider(line.trim()))
+        .join("\n");
       for (const rule of BLOCKED_PATTERNS) {
         if (rule.re.test(recentTail)) return { state: "blocked", reason: rule.reason, fgComm };
       }
     }
 
     if (!fgIsShell) {
-      const lastLines = screenTail.split("\n").slice(-4).join("\n");
-      const hasActiveSpinner = SPINNER_RE.test(lastLines) && silenceMs < 4000;
       if (isAgentPreset && !hadWork && !hasActiveSpinner) {
         return { state: "idle", reason: fgComm || "Ready", fgComm };
       }
-      if (!hasActiveSpinner && isAgentPreset && silenceMs >= 1800 && AGENT_IDLE_PROMPT_RE.test(screenTail)) {
+      if (!hasActiveSpinner && isAgentPreset && silenceMs >= 1800 && hasAgentIdlePrompt(screenTail)) {
         return unsettledOutput
           ? { state: "done", reason: "Ready", fgComm }
           : { state: "idle", reason: fgComm || "Ready", fgComm };
