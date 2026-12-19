@@ -37,6 +37,7 @@ import {
 } from "../composer-model";
 import { ARIA_LABELS, permissionLabelZh, REASONING_OPTIONS_ZH } from "../copy";
 import { clampText, errorText, oneLine } from "../format";
+import { isComposerModeToggleShortcut } from "../keyboard-exit";
 import type { ImageAttachment, PermissionPreference, ReasoningEffort } from "../protocol";
 import { setStageMode, stageMode } from "../pty-store";
 import { searchWorkspaceFilesFast } from "../review-store";
@@ -1062,14 +1063,8 @@ export function Composer() {
   };
 
   const handleComposerKeyDown = (event: KeyEvent) => {
-    // Shift+Tab inside Composer toggles Build <-> Plan mode cleanly.
-    if (
-      event.key === "Tab"
-      && event.modifiers.shift
-      && !event.modifiers.control
-      && !event.modifiers.alt
-      && !event.modifiers.platform
-    ) {
+    // Mod+Shift+M inside Composer toggles Build <-> Plan mode without trapping Shift+Tab.
+    if (isComposerModeToggleShortcut(event)) {
       const next = composerRunMode() === "plan" ? "build" : "plan";
       composerRunMode.set(next);
       showToast(next === "plan" ? "已切换为规划模式" : "已切换为构建模式");

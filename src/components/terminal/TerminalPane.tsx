@@ -1,7 +1,15 @@
-import { Clipboard, effect, horizontalSizeClass, type InputRef, type JSX, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, effect, horizontalSizeClass, type InputRef, type JSX, type KeyEvent, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Input, Terminal, type TerminalRef } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh } from "../../copy";
 import { attentionDotClass } from "../../fleet";
+import {
+  FOCUS_EXIT_ESCAPE_WINDOW_MS,
+  formatTerminalAccessibilityLabel,
+  isBareEscapeKey,
+  isPrimaryFocusExitShortcut,
+  isSecondaryFocusExitTab,
+  resolveFocusExitCaptureKeys,
+} from "../../keyboard-exit";
 import { openPtyWebSocket, type PtyPaneSummary, ptyReadTail } from "../../pty-client";
 import {
   activePaneId,
@@ -66,6 +74,8 @@ export function TerminalPane(props: {
 }) {
   let termRef: TerminalRef | undefined;
   let mobileInputRef: InputRef | undefined;
+  let exitFocusRef: ViewRef | undefined;
+  let escapeArmTimer: ReturnType<typeof setTimeout> | undefined;
   let socket: WebSocket | undefined;
   let pendingWrite = "";
   let flushFrame: number | undefined;
@@ -81,6 +91,7 @@ export function TerminalPane(props: {
   const handoffBusy = signal(false);
   const paneWidth = signal(0);
   const actionsMenuOpen = signal(false);
+  const escapeExitArmed = signal(false);
   const pane = (): PtyPaneSummary | undefined => ptyPanes().find((p) => p.id === props.paneId);
   const paneBusy = () => isPaneBusy(props.paneId);
   const isRegular = () => horizontalSizeClass() === "regular";
@@ -174,6 +185,45 @@ export function TerminalPane(props: {
     }
   };
 
+  const clearEscapeArm = () => {
+    if (escapeArmTimer !== undefined) {
+      clearTimeout(escapeArmTimer);
+      escapeArmTimer = undefined;
+    }
+    if (escapeExitArmed()) escapeExitArmed.set(false);
+  };
+
+  const exitTerminalFocus = () => {
+    clearEscapeArm();
+    (termRef as { blur?: () => void } | undefined)?.blur?.();
+    if (exitFocusRef) {
+      exitFocusRef.focus();
+    } else if (mobileInputRef) {
+      mobileInputRef.focus();
+    }
+  };
+
+  const terminalCaptureKeys = () => resolveFocusExitCaptureKeys(escapeExitArmed());
+
+  const handleTerminalKeyDown = (event: KeyEvent) => {
+    if (isPrimaryFocusExitShortcut(event) || isSecondaryFocusExitTab(event, escapeExitArmed())) {
+      exitTerminalFocus();
+      return;
+    }
+    if (isBareEscapeKey(event)) {
+      if (escapeArmTimer !== undefined) clearTimeout(escapeArmTimer);
+      escapeExitArmed.set(true);
+      escapeArmTimer = setTimeout(() => {
+        escapeArmTimer = undefined;
+        escapeExitArmed.set(false);
+      }, FOCUS_EXIT_ESCAPE_WINDOW_MS);
+      return;
+    }
+    if (escapeExitArmed()) {
+      clearEscapeArm();
+    }
+  };
+
   const submitMobileDraft = () => {
     const value = mobileDraft();
     mobileDraft.set("");
@@ -256,6 +306,7 @@ export function TerminalPane(props: {
         cancelAnimationFrame(flushFrame);
         flushFrame = undefined;
       }
+      clearEscapeArm();
       pendingWrite = "";
       if (socket) {
         const s = socket;
@@ -510,6 +561,7 @@ export function TerminalPane(props: {
               when={hasFailedExit()}
               else={(
                 <BaseButton
+                  ref={(ref) => { exitFocusRef = ref; }}
                   disabled={handoffBusy()}
                   onPress={() => void handoffToChat(false)}
                   accessibilityLabel={ARIA_LABELS.terminalSendToChat}
@@ -523,6 +575,7 @@ export function TerminalPane(props: {
               )}
             >
               <BaseButton
+                ref={(ref) => { exitFocusRef = ref; }}
                 disabled={handoffBusy()}
                 onPress={() => void handoffToChat(true)}
                 accessibilityLabel={ARIA_LABELS.terminalAskFixError}
@@ -629,48 +682,26 @@ export function TerminalPane(props: {
         </View>
       </If>
 
-      <If
-        when={isRegular()}
-        else={(
-          <BaseButton
-            onPress={() => mobileInputRef?.focus()}
-            accessibilityLabel={ARIA_LABELS.terminalTapToType}
-            class="min-h-0 flex-1 items-stretch justify-start bg-terminal-bg px-3 py-2 text-terminal-fg"
-          >
-            <Terminal
-              ref={(ref) => {
-                termRef = ref;
-                if (pendingWrite) flushOutput();
-              }}
-              scrollback={4000}
-              fontSize={Math.max(10, terminalFontSize() - 1)}
-              lineHeight={Math.max(14, terminalFontSize() + 3)}
-              accessibilityLabel={pane()?.title ?? "交互式终端"}
-              cursorClass="bg-terminal-fg/75"
-              onData={handleData}
-              onResize={handleResize}
-              class="h-full w-full bg-terminal-bg text-terminal-fg"
-            />
-          </BaseButton>
-        )}
+      <View
+        class="min-h-0 flex-1 bg-terminal-bg px-3 py-2 text-terminal-fg"
+        captureKeys={terminalCaptureKeys()}
+        onKeyDown={handleTerminalKeyDown}
       >
-        <View class="min-h-0 flex-1 bg-terminal-bg px-3 py-2 text-terminal-fg">
-          <Terminal
-            ref={(ref) => {
-              termRef = ref;
-              if (pendingWrite) flushOutput();
-            }}
-            scrollback={4000}
-            fontSize={terminalFontSize()}
-            lineHeight={terminalFontSize() + 5}
-            accessibilityLabel={pane()?.title ?? "交互式终端"}
-            cursorClass="bg-terminal-fg/75"
-            onData={handleData}
-            onResize={handleResize}
-            class="h-full w-full bg-terminal-bg text-terminal-fg"
-          />
-        </View>
-      </If>
+        <Terminal
+          ref={(ref) => {
+            termRef = ref;
+            if (pendingWrite) flushOutput();
+          }}
+          scrollback={4000}
+          fontSize={isRegular() ? terminalFontSize() : Math.max(10, terminalFontSize() - 1)}
+          lineHeight={isRegular() ? terminalFontSize() + 5 : Math.max(14, terminalFontSize() + 3)}
+          accessibilityLabel={formatTerminalAccessibilityLabel(pane()?.title)}
+          cursorClass="bg-terminal-fg/75"
+          onData={handleData}
+          onResize={handleResize}
+          class="h-full w-full bg-terminal-bg text-terminal-fg"
+        />
+      </View>
 
       <If when={inputBarVisible()}>
         <View class="gap-2 border-t border-terminal-border bg-terminal-bg px-3 py-2">
@@ -689,6 +720,16 @@ export function TerminalPane(props: {
                 </Text>
               </BaseButton>
             ))}
+            <BaseButton
+              onPress={() => mobileInputRef?.focus()}
+              accessibilityLabel={ARIA_LABELS.terminalTapToType}
+              class={`items-center justify-center rounded-(--radius) bg-terminal-border/75 px-2.5 py-1 hover:bg-terminal-border active:bg-terminal-border ${
+                isRegular() ? "" : "min-w-9"
+              } ${motionClasses.color} ${focusRingClass}`}
+              style={{ minHeight: isRegular() ? 28 : 36 }}
+            >
+              <Text class="font-mono text-[12px] font-medium leading-4 text-terminal-fg">聚焦输入</Text>
+            </BaseButton>
             <BaseButton
               onPress={fitScreenNow}
               accessibilityLabel={ARIA_LABELS.terminalFit}
