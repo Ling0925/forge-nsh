@@ -20,6 +20,26 @@ import { createGitService } from "../server/git/service.mjs";
 import { createPaneDetector, stripAnsiForTail } from "../server/pty/detector.mjs";
 import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
 import { createPtyManager } from "../server/pty/manager.mjs";
+import {
+  captureFocusReturn,
+  clearFocusRegistryForTests,
+  createFocusReturnController,
+  createOverlayController,
+  createOverlayId,
+  getTopOverlayId,
+  hasOpenOverlay,
+  isImeComposingEvent,
+  isTopOverlay,
+  pushOverlay,
+  registerFocusTarget,
+  removeOverlay,
+  requestPendingFocusReturn,
+  resetOverlayStackForTests,
+  resolveFocusReturnTarget,
+  restoreFocus,
+  restoreScopedFocus,
+  scheduleFocus,
+} from "../src/ui/focus.ts";
 
 async function tempDirectory(t, label) {
   const dir = await mkdtemp(join(tmpdir(), `forge-${label}-`));
@@ -1448,3 +1468,373 @@ describe("PTY bridge lifecycle and terminal bytes", () => {
     assert.ok(staleClient.messages[0].offset > afterDeltaOffset + 256 * 1024);
   });
 });
+
+function createFocusSpy(label) {
+  let count = 0;
+  return {
+    label,
+    get count() { return count; },
+    focus() { count += 1; },
+  };
+}
+
+function flushMicrotasks() {
+  return new Promise((resolve) => queueMicrotask(resolve));
+}
+
+describe("Dialog, drawer, inline confirm, and focus primitives", () => {
+  it("detects IME composition events accurately", () => {
+    assert.equal(isImeComposingEvent({ isComposing: true }), true);
+    assert.equal(isImeComposingEvent({ keyCode: 229 }), true);
+    assert.equal(isImeComposingEvent({ isComposing: false, keyCode: 13 }), false);
+    assert.equal(isImeComposingEvent(null), false);
+    assert.equal(isImeComposingEvent(undefined), false);
+  });
+
+  it("schedules and restores focus in microtasks with fallback and guard support", async () => {
+    const primary = createFocusSpy("primary");
+    const fallback = createFocusSpy("fallback");
+
+    scheduleFocus(() => primary, { fallback });
+    assert.equal(primary.count, 0);
+    await flushMicrotasks();
+    assert.equal(primary.count, 1);
+    assert.equal(fallback.count, 0);
+
+    // Falls back when primary target is missing or throws.
+    scheduleFocus(() => undefined, { fallback });
+    await flushMicrotasks();
+    assert.equal(fallback.count, 1);
+
+    scheduleFocus(() => ({ focus() { throw new Error("unmounted"); } }), { fallback });
+    await flushMicrotasks();
+    assert.equal(fallback.count, 2);
+
+    // Guard suppresses stale focus restoration.
+    let stillValid = false;
+    restoreFocus(primary, fallback, { shouldRestore: () => stillValid });
+    await flushMicrotasks();
+    assert.equal(primary.count, 1);
+    assert.equal(fallback.count, 2);
+
+    // Local focus-return controller captures once and clears after restore.
+    const trigger = createFocusSpy("trigger");
+    const controller = createFocusReturnController({ fallback });
+    controller.capture(trigger);
+    assert.equal(controller.peek(), trigger);
+    controller.restore();
+    assert.equal(controller.peek(), undefined);
+    await flushMicrotasks();
+    assert.equal(trigger.count, 1);
+
+    // Subsequent restore without recapture falls back cleanly.
+    controller.restore();
+    await flushMicrotasks();
+    assert.equal(fallback.count, 3);
+  });
+
+  it("enforces overlay stack Escape precedence, initial focus, and trigger focus return for ModalDialog", async (t) => {
+    t.after(() => {
+      resetOverlayStackForTests();
+      clearFocusRegistryForTests();
+    });
+    resetOverlayStackForTests();
+    clearFocusRegistryForTests();
+
+    const escapeHandlers = [];
+    const bindEscape = (handler) => {
+      escapeHandlers.push(handler);
+      return () => {
+        const idx = escapeHandlers.indexOf(handler);
+        if (idx !== -1) escapeHandlers.splice(idx, 1);
+      };
+    };
+    const pressEscape = () => {
+      for (const handler of [...escapeHandlers]) handler();
+    };
+
+    const triggerBtn = createFocusSpy("new-thread-trigger");
+    const inputRef = createFocusSpy("new-thread-input");
+    const composerFallback = createFocusSpy("composer");
+
+    captureFocusReturn("new-thread", triggerBtn);
+    assert.equal(resolveFocusReturnTarget("new-thread"), triggerBtn);
+
+    let open = true;
+    let cleanup;
+    const dialog = createOverlayController({
+      prefix: "modal-dialog",
+      isOpen: () => open,
+      onClose: () => {
+        open = false;
+        cleanup?.();
+        cleanup = dialog.sync(false);
+      },
+      getInitialFocus: () => inputRef,
+      getFocusScope: () => "new-thread",
+      getFallbackFocus: () => composerFallback,
+      bindEscape,
+    });
+
+    cleanup = dialog.sync(true);
+    assert.equal(hasOpenOverlay(), true);
+    assert.equal(isTopOverlay(dialog.overlayId), true);
+    await flushMicrotasks();
+    assert.equal(inputRef.count, 1);
+
+    // Pressing Escape dismisses the dialog and restores focus to the captured trigger.
+    pressEscape();
+    assert.equal(open, false);
+    assert.equal(hasOpenOverlay(), false);
+    assert.equal(escapeHandlers.length, 0);
+    await flushMicrotasks();
+    assert.equal(triggerBtn.count, 1);
+    assert.equal(composerFallback.count, 0);
+  });
+
+  it("handles nested Escape precedence (ProjectDialog sub-view and stacked overlays) without stealing focus", async (t) => {
+    t.after(() => {
+      resetOverlayStackForTests();
+      clearFocusRegistryForTests();
+    });
+    resetOverlayStackForTests();
+    clearFocusRegistryForTests();
+
+    const escapeHandlers = [];
+    const bindEscape = (handler) => {
+      escapeHandlers.push(handler);
+      return () => {
+        const idx = escapeHandlers.indexOf(handler);
+        if (idx !== -1) escapeHandlers.splice(idx, 1);
+      };
+    };
+    const pressEscape = () => {
+      for (const handler of [...escapeHandlers]) handler();
+    };
+
+    const projectTrigger = createFocusSpy("project-trigger");
+    const browseBtn = createFocusSpy("browse-button");
+    const nameInput = createFocusSpy("project-name-input");
+    let dialogOpen = true;
+    let inlineBrowserOpen = true;
+    let dialogCleanup;
+
+    const projectDialog = createOverlayController({
+      prefix: "modal-dialog",
+      isOpen: () => dialogOpen,
+      onEscape: () => {
+        if (inlineBrowserOpen) {
+          inlineBrowserOpen = false;
+          scheduleFocus(() => browseBtn);
+          return true;
+        }
+        return false;
+      },
+      onClose: () => {
+        dialogOpen = false;
+        dialogCleanup?.();
+        dialogCleanup = projectDialog.sync(false);
+      },
+      getInitialFocus: () => nameInput,
+      getReturnFocus: () => projectTrigger,
+      bindEscape,
+    });
+
+    dialogCleanup = projectDialog.sync(true);
+    await flushMicrotasks();
+    assert.equal(nameInput.count, 1);
+
+    // Push a child overlay (e.g. CascadeMenu or InlineConfirm) above the dialog.
+    const menuId = createOverlayId("cascade-menu");
+    let menuClosed = false;
+    pushOverlay(menuId);
+    const unbindMenu = bindEscape(() => {
+      if (!isTopOverlay(menuId)) return;
+      menuClosed = true;
+      unbindMenu();
+      removeOverlay(menuId);
+    });
+    assert.equal(getTopOverlayId(), menuId);
+
+    // 1st Escape closes only the topmost child overlay.
+    pressEscape();
+    assert.equal(menuClosed, true);
+    assert.equal(inlineBrowserOpen, true);
+    assert.equal(dialogOpen, true);
+
+    // 2nd Escape closes the inline directory browser and returns focus to the browse button.
+    pressEscape();
+    assert.equal(inlineBrowserOpen, false);
+    assert.equal(dialogOpen, true);
+    await flushMicrotasks();
+    assert.equal(browseBtn.count, 1);
+    assert.equal(projectTrigger.count, 0);
+
+    // 3rd Escape dismisses the ProjectDialog and returns focus to the original trigger.
+    pressEscape();
+    assert.equal(dialogOpen, false);
+    await flushMicrotasks();
+    assert.equal(projectTrigger.count, 1);
+  });
+
+  it("prevents closing overlay A from stealing focus when overlay B opens in the same transition", async (t) => {
+    t.after(() => {
+      resetOverlayStackForTests();
+      clearFocusRegistryForTests();
+    });
+    resetOverlayStackForTests();
+    clearFocusRegistryForTests();
+
+    const triggerA = createFocusSpy("trigger-a");
+    const inputB = createFocusSpy("input-b");
+    let openA = true;
+    let openB = false;
+    let cleanupA;
+    let cleanupB;
+
+    const overlayA = createOverlayController({
+      prefix: "modal-dialog",
+      isOpen: () => openA,
+      onClose: () => {},
+      getReturnFocus: () => triggerA,
+      bindEscape: () => () => {},
+    });
+    const overlayB = createOverlayController({
+      prefix: "modal-dialog",
+      isOpen: () => openB,
+      onClose: () => {},
+      getInitialFocus: () => inputB,
+      bindEscape: () => () => {},
+    });
+
+    cleanupA = overlayA.sync(true);
+    // Transition from A -> B synchronously (e.g. CommandPalette launching NewThreadDialog).
+    openA = false;
+    cleanupA?.();
+    cleanupA = overlayA.sync(false);
+    openB = true;
+    cleanupB = overlayB.sync(true);
+
+    await flushMicrotasks();
+    assert.equal(triggerA.count, 0);
+    assert.equal(inputB.count, 1);
+
+    cleanupB?.();
+  });
+
+  it("restores ModalDrawer focus to header toggle button and falls back when unmounted", async (t) => {
+    t.after(() => {
+      resetOverlayStackForTests();
+      clearFocusRegistryForTests();
+    });
+    resetOverlayStackForTests();
+    clearFocusRegistryForTests();
+
+    const sidebarToggle = createFocusSpy("sidebar-toggle");
+    const drawerCloseBtn = createFocusSpy("drawer-close");
+    const composer = createFocusSpy("composer");
+    registerFocusTarget("sidebar-drawer", sidebarToggle);
+
+    let drawerOpen = true;
+    let cleanup;
+    const drawer = createOverlayController({
+      prefix: "modal-drawer",
+      isOpen: () => drawerOpen,
+      onClose: () => {
+        drawerOpen = false;
+        cleanup?.();
+        cleanup = drawer.sync(false);
+      },
+      getInitialFocus: () => drawerCloseBtn,
+      getFocusScope: () => "sidebar-drawer",
+      getFallbackFocus: () => composer,
+      bindEscape: () => () => {},
+    });
+
+    cleanup = drawer.sync(true);
+    await flushMicrotasks();
+    assert.equal(drawerCloseBtn.count, 1);
+
+    drawer.handleEscape();
+    await flushMicrotasks();
+    assert.equal(sidebarToggle.count, 1);
+    assert.equal(composer.count, 0);
+
+    // If toggle unmounts before drawer closes, fallback receives focus.
+    drawerOpen = true;
+    cleanup = drawer.sync(true);
+    registerFocusTarget("sidebar-drawer", undefined);
+    drawer.handleEscape();
+    await flushMicrotasks();
+    assert.equal(composer.count, 1);
+  });
+
+  it("restores SettingsScreen focus to remounted Workbench trigger via requestPendingFocusReturn", async (t) => {
+    t.after(() => {
+      resetOverlayStackForTests();
+      clearFocusRegistryForTests();
+    });
+    resetOverlayStackForTests();
+    clearFocusRegistryForTests();
+
+    const remountedSettingsBtn = createFocusSpy("remounted-settings-btn");
+    const composerFallback = createFocusSpy("composer-fallback");
+
+    // Settings closes before Workbench has remounted its trigger.
+    requestPendingFocusReturn("settings", composerFallback);
+    // Workbench mounts and registers the newly mounted Settings trigger synchronously.
+    registerFocusTarget("settings", remountedSettingsBtn);
+    await flushMicrotasks();
+    assert.equal(remountedSettingsBtn.count, 1);
+    assert.equal(composerFallback.count, 0);
+
+    // When no trigger remounts, pending return falls back to composer.
+    registerFocusTarget("settings", undefined);
+    requestPendingFocusReturn("settings", composerFallback);
+    await flushMicrotasks();
+    assert.equal(composerFallback.count, 1);
+  });
+
+  it("enforces structural adoption of ModalDialog, ModalDrawer, and InlineConfirm across components", async () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const readSrc = (rel) => readFile(join(repoRoot, rel), "utf8");
+
+    // 1. Zero direct nsh/base Dialog imports in src/components/ or App.tsx.
+    const dialogFiles = [
+      "App.tsx",
+      "src/components/Dialogs.tsx",
+      "src/components/NewThreadDialog.tsx",
+      "src/components/PendingBoardDialog.tsx",
+      "src/components/ProjectDialog.tsx",
+      "src/components/ShortcutsDialog.tsx",
+      "src/components/CommandPalette.tsx",
+      "src/components/QuickOpenDialog.tsx",
+    ];
+    for (const file of dialogFiles) {
+      const content = await readSrc(file);
+      assert.doesNotMatch(content, /import\s*\{[^}]*\bDialog\b[^}]*\}\s*from\s*["']nsh\/base["']/, `${file} must not import Dialog directly from nsh/base`);
+    }
+
+    // 2. All 8 modal dialogs use ModalDialog.
+    for (const file of dialogFiles.slice(1)) {
+      const content = await readSrc(file);
+      assert.match(content, /<ModalDialog\b/, `${file} must render ModalDialog`);
+    }
+
+    // 3. Compact Sidebar and Inspector overlays in App.tsx use ModalDrawer.
+    const appSource = await readSrc("App.tsx");
+    assert.match(appSource, /<ModalDrawer[\s\S]*side="left"/);
+    assert.match(appSource, /<ModalDrawer[\s\S]*side="right"/);
+
+    // 4. All 3 inline destructive confirmations use InlineConfirm.
+    for (const file of [
+      "src/components/settings/SuperAgentSettings.tsx",
+      "src/components/settings/IntegrationsSettings.tsx",
+      "src/components/settings/SecuritySettings.tsx",
+    ]) {
+      const content = await readSrc(file);
+      assert.match(content, /<InlineConfirm\b/, `${file} must use InlineConfirm`);
+    }
+  });
+});
+

@@ -1,9 +1,7 @@
-import { horizontalSizeClass, Scroll, Text, View } from "nsh";
-import { Dialog } from "nsh/base";
-import { computeModalLayout } from "../header-model";
-import { shortcutsDialogOpen, viewportHeight, viewportWidth } from "../store";
-import { elevatedShadow, modalScrimClass, textClasses } from "../theme";
-import { Button, Icon, Kbd } from "../ui";
+import { horizontalSizeClass, Scroll, Text, View, type ViewRef } from "nsh";
+import { focusComposer, shortcutsDialogOpen, viewportHeight } from "../store";
+import { elevatedShadow, textClasses } from "../theme";
+import { Button, Icon, Kbd, ModalDialog } from "../ui";
 
 const SHORTCUT_GROUPS: readonly {
   title: string;
@@ -58,42 +56,42 @@ export function ShortcutsDialog() {
   const isRegular = () => horizontalSizeClass() === "regular";
   const close = () => shortcutsDialogOpen.set(false);
   const tight = () => !isRegular() || viewportHeight() < 760;
-  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
-    preferredMaxWidth: 520,
-    preferredTopMargin: 48,
-    preferredScrollMaxHeight: tight() ? 380 : 460,
-    chromeHeight: tight() ? 116 : 140,
-  });
+  let closeButtonRef: ViewRef | undefined;
 
   return (
-    <Dialog
+    <ModalDialog
       open={shortcutsDialogOpen()}
-      animation="fade"
       accessibilityLabel="快捷键一览"
-      onOpenChange={(event) => {
-        if (!event.open) close();
-      }}
-      backdropClass={modalScrimClass}
-      class="mx-auto"
-      style={{
-        width: modal().dialogWidth,
-        maxWidth: modal().dialogWidth,
-        marginTop: modal().marginTop,
-        marginBottom: modal().marginBottom,
-      }}
+      onClose={close}
+      initialFocusRef={() => closeButtonRef}
+      focusScope="shortcuts"
+      fallbackFocus={focusComposer}
+      layout={() => ({
+        preferredMaxWidth: 520,
+        preferredTopMargin: 48,
+        preferredScrollMaxHeight: tight() ? 380 : 460,
+        chromeHeight: tight() ? 116 : 140,
+      })}
     >
+      {(modal) => (
       <View
         class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${tight() ? "gap-3.5 p-4" : "gap-5 p-6"}`}
-        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-3">
           <Text class={textClasses.heading}>快捷键</Text>
-          <Button variant="ghost" size="icon" onPress={close} accessibilityLabel="关闭快捷键窗口">
+          <Button
+            ref={(el) => { closeButtonRef = el; }}
+            variant="ghost"
+            size="icon"
+            onPress={close}
+            accessibilityLabel="关闭快捷键窗口"
+          >
             <Icon name="close" size="sm" tone="muted" />
           </Button>
         </View>
 
-        <Scroll class="w-full min-w-0" style={{ maxHeight: modal().scrollMaxHeight }} contentClass="gap-5 pb-2">
+        <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-5 pb-2">
           {SHORTCUT_GROUPS.map((group) => (
             <View class="gap-2">
               <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">
@@ -111,6 +109,7 @@ export function ShortcutsDialog() {
           ))}
         </Scroll>
       </View>
-    </Dialog>
+      )}
+    </ModalDialog>
   );
 }

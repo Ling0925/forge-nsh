@@ -1,10 +1,9 @@
-import { colorScheme, effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Dialog, Input } from "nsh/base";
+import { colorScheme, effect, horizontalSizeClass, type InputRef, Scroll, signal, Text, View } from "nsh";
+import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ariaToggleModel } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { errorText } from "../format";
 import { gitRepoInfo, type GitRepoInfo, type ThreadIsolation } from "../git-client";
-import { computeModalLayout } from "../header-model";
 import { herdrAvailable, herdrMachines, refreshHerdr } from "../integrations";
 import { ptyPresets } from "../pty-store";
 import {
@@ -13,6 +12,7 @@ import {
   connectionState,
   coreSettings,
   createThread,
+  focusComposer,
   isBusy,
   newThreadDefaultProjectId,
   newThreadDefaultWorkspace,
@@ -21,14 +21,10 @@ import {
   projectById,
   projects,
   viewportHeight,
-  viewportWidth,
   workspace,
 } from "../store";
-import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, subtleShadow, textClasses } from "../theme";
-import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
-import { Icon } from "../ui/icon";
-import { SegmentedControl } from "../ui/segmented-control";
+import { elevatedShadow, focusRingClass, motionClasses, subtleShadow, textClasses } from "../theme";
+import { Badge, Button, Icon, ModalDialog, SegmentedControl } from "../ui";
 
 const ISOLATION_OPTIONS: readonly { value: ThreadIsolation; label: string }[] = [
   { value: "worktree", label: "独立工作树" },
@@ -52,6 +48,7 @@ export function NewThreadDialog() {
   const initialPrompt = signal("");
   const selectedModels = signal<readonly string[]>([]);
   const localError = signal<string | undefined>();
+  let titleInputRef: InputRef | undefined;
 
   const loadRepo = async (path: string) => {
     if (!path) {
@@ -162,33 +159,26 @@ export function NewThreadDialog() {
   const isDark = () => colorScheme() === "dark";
   const pillHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
   const tight = () => !isRegular() || viewportHeight() < 760;
-  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
-    preferredMaxWidth: 540,
-    preferredTopMargin: isRegular() ? 32 : 16,
-    preferredScrollMaxHeight: tight() ? 480 : 600,
-    chromeHeight: tight() ? 160 : 188,
-  });
 
   return (
-    <Dialog
+    <ModalDialog
       open={newThreadDialogOpen()}
-      animation="fade"
       accessibilityLabel={ARIA_LABELS.newThreadDialog}
-      onOpenChange={(event) => {
-        if (!event.open) close();
-      }}
-      backdropClass={modalScrimClass}
-      class="mx-auto"
-      style={{
-        width: modal().dialogWidth,
-        maxWidth: modal().dialogWidth,
-        marginTop: modal().marginTop,
-        marginBottom: modal().marginBottom,
-      }}
+      onClose={close}
+      initialFocusRef={() => titleInputRef}
+      focusScope="new-thread"
+      fallbackFocus={focusComposer}
+      layout={() => ({
+        preferredMaxWidth: 540,
+        preferredTopMargin: isRegular() ? 32 : 16,
+        preferredScrollMaxHeight: tight() ? 480 : 600,
+        chromeHeight: tight() ? 160 : 188,
+      })}
     >
+      {(modal) => (
       <View
         class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${tight() ? "gap-3 p-4" : "gap-4 p-6"}`}
-        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-2">
           <Text class={textClasses.heading}>新建线程</Text>
@@ -197,10 +187,12 @@ export function NewThreadDialog() {
           </Button>
         </View>
 
-        <Scroll class="w-full min-w-0" style={{ maxHeight: modal().scrollMaxHeight }} contentClass="gap-3.5 px-0.5 pb-3 pt-0.5">
+        <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-3.5 px-0.5 pb-3 pt-0.5">
         <View class="gap-2">
           <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">线程标题（可选）</Text>
           <Input
+            ref={(el) => { titleInputRef = el; }}
+            autoFocus
             value={title()}
             onChange={(event) => title.set(event.value)}
             placeholder="留空则根据首条消息自动命名"
@@ -546,6 +538,7 @@ export function NewThreadDialog() {
           />
         </View>
       </View>
-    </Dialog>
+      )}
+    </ModalDialog>
   );
 }

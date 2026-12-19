@@ -6,7 +6,7 @@ import { authLogout, authRevokeAll, authRevokeDevice, authRotateCode } from "../
 import { authState, checkAuthAndAutoPair } from "../../pty-store";
 import { closeSettings } from "../../store";
 import { textClasses } from "../../theme";
-import { Badge, Button, Kbd } from "../../ui";
+import { Badge, Button, InlineConfirm, Kbd } from "../../ui";
 import { SettingsGroup } from "./SettingsControls";
 
 export function SecuritySettings() {
@@ -215,32 +215,20 @@ export function SecuritySettings() {
               disabled={busy()}
               onPress={() => void handleLogout()}
             />
-            <If
-              when={confirmRevokeAll()}
-              else={(
-                <Button
-                  variant="danger"
-                  size="sm"
-                  label="吊销全部设备…"
-                  disabled={busy()}
-                  onPress={() => confirmRevokeAll.set(true)}
-                />
-              )}
-            >
-              <View class="flex-row items-center gap-2">
-                <Button variant="ghost" size="sm" label="取消" onPress={() => confirmRevokeAll.set(false)} />
-                <Button
-                  variant="danger"
-                  size="sm"
-                  label="确认吊销全部并轮换"
-                  disabled={busy()}
-                  onPress={() => {
-                    confirmRevokeAll.set(false);
-                    void handleRevokeAll();
-                  }}
-                />
-              </View>
-            </If>
+            <InlineConfirm
+              confirming={confirmRevokeAll()}
+              onConfirmingChange={(next) => confirmRevokeAll.set(next)}
+              disabled={busy()}
+              triggerVariant="danger"
+              triggerSize="sm"
+              triggerLabel="吊销全部设备…"
+              confirmLabel="确认吊销全部并轮换"
+              actionSize="sm"
+              class="flex-row items-center gap-2"
+              onConfirm={() => {
+                void handleRevokeAll();
+              }}
+            />
           </View>
         </If>
       </SettingsGroup>

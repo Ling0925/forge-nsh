@@ -15,10 +15,7 @@ import {
   workspace,
 } from "../../store";
 import { textClasses } from "../../theme";
-import { Badge } from "../../ui/badge";
-import { Button } from "../../ui/button";
-import { Icon } from "../../ui/icon";
-import { Switch } from "../../ui/switch";
+import { Badge, Button, Icon, InlineConfirm, Switch } from "../../ui";
 import { Field, SettingsGroup, SettingsInput } from "./SettingsControls";
 
 export function SuperAgentSettings() {
@@ -410,34 +407,23 @@ export function SuperAgentSettings() {
                     >
                       <Icon name="edit" size="xs" tone="muted" />
                     </Button>
-                    <If
-                      when={confirmRemoveProfileId() === profile().id}
-                      else={(
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          class="shrink-0"
-                          disabled={busy()}
-                          onPress={() => confirmRemoveProfileId.set(profile().id)}
-                          accessibilityLabel={`删除角色 ${profile().name}`}
-                          tooltip="删除角色"
-                        >
-                          <Icon name="close" size="xs" tone="danger" />
-                        </Button>
-                      )}
-                    >
-                      <Button variant="ghost" size="xs" label="取消" onPress={() => confirmRemoveProfileId.set(undefined)} />
-                      <Button
-                        variant="danger"
-                        size="xs"
-                        label="确认删除"
-                        disabled={busy()}
-                        onPress={() => {
-                          confirmRemoveProfileId.set(undefined);
-                          void removeProfile(profile().id);
-                        }}
-                      />
-                    </If>
+                    <InlineConfirm
+                      confirming={confirmRemoveProfileId() === profile().id}
+                      onConfirmingChange={(next) => confirmRemoveProfileId.set(next ? profile().id : undefined)}
+                      disabled={busy()}
+                      triggerVariant="ghost"
+                      triggerSize="icon"
+                      triggerClass="shrink-0"
+                      triggerIcon="close"
+                      triggerIconTone="danger"
+                      triggerAccessibilityLabel={`删除角色 ${profile().name}`}
+                      triggerTooltip="删除角色"
+                      confirmLabel="确认删除"
+                      actionSize="xs"
+                      onConfirm={() => {
+                        void removeProfile(profile().id);
+                      }}
+                    />
                   </View>
                 </View>
               )}

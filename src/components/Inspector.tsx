@@ -1,4 +1,4 @@
-import { Clipboard, effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, effect, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Tab, Tabs } from "nsh/base";
 import { ariaRemoveWorktree, connectionLabelZh, describeToolTitleZh } from "../copy";
 import { workspaceDisplayName } from "../fleet";
@@ -378,7 +378,7 @@ const REVIEW_TABS: readonly { id: ReviewTab; label: string; icon: IconName }[] =
   { id: "info", label: "信息", icon: "info" },
 ];
 
-export function Inspector(props: { compact?: boolean }) {
+export function Inspector(props: { compact?: boolean; closeButtonRef?: (ref: ViewRef) => void }) {
   const isRegular = () => horizontalSizeClass() === "regular";
 
   const tabCountLabel = (id: ReviewTab): string => {
@@ -399,7 +399,7 @@ export function Inspector(props: { compact?: boolean }) {
 
   return (
     <If when={inspectorOpen()}>
-      <View class={props.compact ? "h-full w-[92%] max-w-[400px] border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
+      <View class={props.compact ? "h-full w-full border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
         <View class={`h-11 shrink-0 flex-row items-center justify-between gap-1 border-b border-border-subtle ${props.compact ? "px-2" : "px-3"}`} style={{ minHeight: 44 }}>
           <View class="min-w-0 flex-1 flex-row items-center">
             <Tabs
@@ -440,6 +440,7 @@ export function Inspector(props: { compact?: boolean }) {
             </Tabs>
           </View>
           <Button
+            ref={(el) => props.closeButtonRef?.(el)}
             variant="ghost"
             size="icon"
             class={isRegular() ? "size-8 min-h-8 shrink-0" : "size-9 min-h-9 shrink-0"}

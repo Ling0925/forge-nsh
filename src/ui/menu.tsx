@@ -1,9 +1,10 @@
-import { horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import type { Bounds, JSX, KeyEvent, Point, ViewRef } from "nsh";
 import { Overlay } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS } from "../copy";
 import { elevatedShadow, focusRingClass, motionClasses } from "../theme";
+import { createOverlayId, pushOverlay, removeOverlay } from "./focus";
 import { Icon, type IconName } from "./icon";
 
 export const MENU_OPEN_DELAY_MS = 120;
@@ -383,6 +384,7 @@ export interface CascadeMenuProps {
   accessibilityLabel: string;
   trigger: JSX.Element;
   triggerClass?: string;
+  triggerRef?: (ref: ViewRef) => void;
   placement?: "top" | "bottom";
   align?: "start" | "center" | "end";
   onOpenChange?: (open: boolean) => void;
@@ -390,8 +392,18 @@ export interface CascadeMenuProps {
 
 /** Desktop cascading menu with open/close delays and safe-triangle pointer protection. */
 export function CascadeMenu(props: CascadeMenuProps) {
+  const overlayId = createOverlayId("cascade-menu");
   const open = signal(false);
   let triggerRef: ViewRef | undefined;
+
+  effect(() => {
+    if (!open()) return;
+    pushOverlay(overlayId);
+    return () => {
+      removeOverlay(overlayId);
+    };
+  });
+
   const setOpen = (next: boolean) => {
     open.set(next);
     props.onOpenChange?.(next);
@@ -403,7 +415,10 @@ export function CascadeMenu(props: CascadeMenuProps) {
   return (
     <View>
       <BaseButton
-        ref={(ref) => { triggerRef = ref; }}
+        ref={(ref) => {
+          triggerRef = ref;
+          props.triggerRef?.(ref);
+        }}
         selected={open()}
         onPress={() => setOpen(!open())}
         accessibilityLabel={props.accessibilityLabel}

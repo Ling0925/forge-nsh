@@ -4,8 +4,37 @@ export { Button, type ButtonSize, type ButtonVariant, type UiButtonProps } from 
 export { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, type CardProps } from "./card";
 export { Checkbox, type UiCheckboxProps } from "./checkbox";
 export { RowContextMenu, type RowContextMenuProps } from "./context-menu";
+export { ModalDialog, type ModalDialogProps } from "./dialog";
+export { ModalDrawer, type DrawerSide, type ModalDrawerProps } from "./drawer";
 export { EmptyState, type EmptyStateProps } from "./empty-state";
+export {
+  captureFocusReturn,
+  clearFocusRegistryForTests,
+  createFocusReturnController,
+  createOverlayController,
+  createOverlayId,
+  type FocusableRef,
+  type FocusFallback,
+  type FocusReturnController,
+  type FocusScope,
+  getTopOverlayId,
+  hasOpenOverlay,
+  isImeComposingEvent,
+  isTopOverlay,
+  type OverlayController,
+  type OverlayControllerOptions,
+  pushOverlay,
+  registerFocusTarget,
+  removeOverlay,
+  requestPendingFocusReturn,
+  resetOverlayStackForTests,
+  resolveFocusReturnTarget,
+  restoreFocus,
+  restoreScopedFocus,
+  scheduleFocus,
+} from "./focus";
 export { Icon, type IconName, type IconProps, type IconSize, type IconTone } from "./icon";
+export { InlineConfirm, type InlineConfirmProps } from "./inline-confirm";
 export { Kbd, type KbdProps } from "./kbd";
 export { CascadeMenu, type CascadeMenuItem } from "./menu";
 export { OtpCodeInput, type OtpCodeInputProps } from "./otp-input";

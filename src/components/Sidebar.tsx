@@ -1,4 +1,4 @@
-import { colorScheme, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
+import { colorScheme, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ariaQuickSettleThread } from "../copy";
 import { aggregateSessionChanges, attentionDotClass, workspaceDisplayName } from "../fleet";
@@ -66,7 +66,7 @@ import {
   resolveWorkspaceCardDiffStat,
   type SidebarQuickFilterMode,
 } from "../triage-model";
-import { Button, CascadeMenu, type CascadeMenuItem, Icon, RowContextMenu } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu } from "../ui";
 
 function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   const att = attentionFor(session);
@@ -284,10 +284,17 @@ function connectionSummary(): string {
 
 type SidebarMode = "workbench" | "terminal" | "dispatcher";
 
-export function Sidebar(props: { compact?: boolean }) {
+export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewRef) => void }) {
   const olderExpanded = signal(false);
   const filterQuery = signal("");
   const filterMode = signal<SidebarQuickFilterMode>("all");
+  let commandPaletteBtnRef: ViewRef | undefined;
+  let newThreadBtnRef: ViewRef | undefined;
+  let pendingBoardBtnRef: ViewRef | undefined;
+  let projectSettingsBtnRef: ViewRef | undefined;
+  let workspaceNewThreadBtnRef: ViewRef | undefined;
+  let emptyNewThreadBtnRef: ViewRef | undefined;
+  let statusBarBtnRef: ViewRef | undefined;
   const canMultiWorkspace = () => connectInfo()?.restrictWorkspace === false;
   const isRegular = () => !props.compact && horizontalSizeClass() === "regular";
   const isDark = () => colorScheme() === "dark";
@@ -468,7 +475,7 @@ export function Sidebar(props: { compact?: boolean }) {
 
   return (
     <View
-      class={props.compact ? "h-full w-[84%] max-w-[300px] border-r border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}
+      class={props.compact ? "h-full w-full border-r border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}
       role="navigation"
       accessibilityLabel="工作区与会话导航"
     >
@@ -476,6 +483,7 @@ export function Sidebar(props: { compact?: boolean }) {
       <View class="h-11 shrink-0 flex-row items-center justify-between gap-1 px-3">
         <View class="flex-row items-center gap-0.5">
           <Button
+            ref={(el) => props.closeButtonRef?.(el)}
             variant="ghost"
             size="icon"
             class={props.compact ? "size-9 min-h-9" : "size-8 min-h-8"}
@@ -513,22 +521,30 @@ export function Sidebar(props: { compact?: boolean }) {
         </View>
         <View class="flex-row items-center gap-0.5">
           <Button
+            ref={(el) => { commandPaletteBtnRef = el; }}
             variant="ghost"
             size="icon"
             class={props.compact ? "size-9 min-h-9" : "size-8 min-h-8"}
-            onPress={() => commandPaletteOpen.set(true)}
+            onPress={() => {
+              captureFocusReturn("command-palette", commandPaletteBtnRef);
+              commandPaletteOpen.set(true);
+            }}
             accessibilityLabel="打开命令面板"
             tooltip="搜索与命令 (⌘K)"
           >
             <Icon name="search" size="sm" tone="muted" />
           </Button>
           <Button
+            ref={(el) => { newThreadBtnRef = el; }}
             variant="ghost"
             size="icon"
             class={props.compact ? "size-9 min-h-9" : "size-8 min-h-8"}
             busy={isBusy("create")}
             disabled={isBusy("create")}
-            onPress={() => openNewThreadDialog()}
+            onPress={() => {
+              captureFocusReturn("new-thread", newThreadBtnRef);
+              openNewThreadDialog();
+            }}
             accessibilityLabel="新建线程"
             tooltip="新建线程 (⌘N)"
           >
@@ -633,7 +649,11 @@ export function Sidebar(props: { compact?: boolean }) {
         </View>
 
         <BaseButton
-          onPress={openPendingBoard}
+          ref={(el) => { pendingBoardBtnRef = el; }}
+          onPress={() => {
+            captureFocusReturn("pending-board", pendingBoardBtnRef);
+            openPendingBoard();
+          }}
           accessibilityLabel="打开待处理与看板"
           class={`group w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
             props.compact ? "min-h-9" : "min-h-8"
@@ -750,8 +770,12 @@ export function Sidebar(props: { compact?: boolean }) {
                 <View class="shrink-0 flex-row items-center gap-0.5">
                   <If when={currentCard()!.kind === "project" && currentCard()!.projectId !== undefined}>
                     <BaseButton
+                      ref={(el) => { projectSettingsBtnRef = el; }}
                       disabled={connectionState() !== "online"}
-                      onPress={() => openProjectDialog(currentCard()!.projectId)}
+                      onPress={() => {
+                        captureFocusReturn("project", projectSettingsBtnRef);
+                        openProjectDialog(currentCard()!.projectId);
+                      }}
                       accessibilityLabel={`编辑项目 ${currentCard()!.title}`}
                       tooltip="项目设置"
                       class={`${props.compact ? "size-9 min-h-9" : "size-8 min-h-8"} items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass} disabled:opacity-40`}
@@ -760,8 +784,12 @@ export function Sidebar(props: { compact?: boolean }) {
                     </BaseButton>
                   </If>
                   <BaseButton
+                    ref={(el) => { workspaceNewThreadBtnRef = el; }}
                     disabled={isBusy("create") || connectionState() !== "online"}
-                    onPress={() => openNewThreadDialog(currentCard()!.workspacePath, currentCard()!.projectId)}
+                    onPress={() => {
+                      captureFocusReturn("new-thread", workspaceNewThreadBtnRef);
+                      openNewThreadDialog(currentCard()!.workspacePath, currentCard()!.projectId);
+                    }}
                     accessibilityLabel={`在 ${currentCard()!.title} 新建线程`}
                     tooltip="在此工作区新建线程"
                     class={`${props.compact ? "size-9 min-h-9" : "size-8 min-h-8"} items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass} disabled:opacity-40`}
@@ -1016,13 +1044,17 @@ export function Sidebar(props: { compact?: boolean }) {
               when={filteredGroups().isFiltered}
               else={(
                 <Button
+                  ref={(el) => { emptyNewThreadBtnRef = el; }}
                   variant="ghost"
                   size="xs"
                   icon="plus"
                   label="新建线程"
                   class={props.compact ? "min-h-9" : "min-h-8"}
                   disabled={isBusy("create") || connectionState() !== "online"}
-                  onPress={() => openNewThreadDialog(currentCard()?.workspacePath, currentCard()?.projectId)}
+                  onPress={() => {
+                    captureFocusReturn("new-thread", emptyNewThreadBtnRef);
+                    openNewThreadDialog(currentCard()?.workspacePath, currentCard()?.projectId);
+                  }}
                 />
               )}
             >
@@ -1041,13 +1073,19 @@ export function Sidebar(props: { compact?: boolean }) {
       {/* 极简底栏：连接状态（离线支持一键重连） + 设置入口 */}
       <View class="shrink-0 flex-row items-center justify-between gap-2 px-3 py-2">
         <BaseButton
+          ref={(el) => { statusBarBtnRef = el; }}
           onPress={() => {
             if (connectionState() !== "online") {
               void reconnectNow();
               return;
             }
-            if (fleetCounts().blocked > 0) openPendingBoard();
-            else commandPaletteOpen.set(true);
+            if (fleetCounts().blocked > 0) {
+              captureFocusReturn("pending-board", statusBarBtnRef);
+              openPendingBoard();
+            } else {
+              captureFocusReturn("command-palette", statusBarBtnRef);
+              commandPaletteOpen.set(true);
+            }
           }}
           accessibilityLabel={
             connectionState() !== "online"
@@ -1069,6 +1107,9 @@ export function Sidebar(props: { compact?: boolean }) {
           </Text>
         </BaseButton>
         <Button
+          ref={(el) => {
+            if (!props.compact) registerFocusTarget("settings", el);
+          }}
           variant="ghost"
           size="xs"
           icon="settings"

@@ -1,9 +1,8 @@
-import { horizontalSizeClass, Scroll, Text, View } from "nsh";
-import { Button as BaseButton, Dialog } from "nsh/base";
+import { horizontalSizeClass, Scroll, Text, View, type ViewRef } from "nsh";
+import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh } from "../copy";
 import { attentionDotClass, workspaceDisplayName } from "../fleet";
 import { oneLine } from "../format";
-import { computeModalLayout } from "../header-model";
 import { allAttentionPanes, blockedPaneForThread, focusPane, settlePaneById } from "../pty-store";
 import { formatSidebarTime } from "../sidebar-model";
 import {
@@ -11,6 +10,7 @@ import {
   decideOutbox,
   decideSuggestion,
   dismissAllBlockedNotices,
+  focusComposer,
   inboxEntries,
   openBotSession,
   pendingBoardOpen,
@@ -22,11 +22,10 @@ import {
   settleSession,
   superAgentBusy,
   viewportHeight,
-  viewportWidth,
 } from "../store";
-import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
 import { buildTriageGroups, type TriageItem } from "../triage-model";
-import { Button, Icon } from "../ui";
+import { Button, Icon, ModalDialog } from "../ui";
 
 function outboxLabel(kind: string): string {
   switch (kind) {
@@ -46,12 +45,7 @@ export function PendingBoardDialog() {
   const close = () => pendingBoardOpen.set(false);
   const btnHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
   const tight = () => !isRegular() || viewportHeight() < 760;
-  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
-    preferredMaxWidth: 560,
-    preferredTopMargin: 48,
-    preferredScrollMaxHeight: tight() ? 380 : 460,
-    chromeHeight: tight() ? 124 : 148,
-  });
+  let closeButtonRef: ViewRef | undefined;
 
   const triage = () =>
     buildTriageGroups({
@@ -121,26 +115,24 @@ export function PendingBoardDialog() {
   };
 
   return (
-    <Dialog
+    <ModalDialog
       open={pendingBoardOpen()}
-      animation="fade"
       accessibilityLabel={ARIA_LABELS.triageBoard}
-      onOpenChange={(event) => {
-        if (!event.open) close();
-      }}
-      onCancel={close}
-      backdropClass={modalScrimClass}
-      class="mx-auto"
-      style={{
-        width: modal().dialogWidth,
-        maxWidth: modal().dialogWidth,
-        marginTop: modal().marginTop,
-        marginBottom: modal().marginBottom,
-      }}
+      onClose={close}
+      initialFocusRef={() => closeButtonRef}
+      focusScope="pending-board"
+      fallbackFocus={focusComposer}
+      layout={() => ({
+        preferredMaxWidth: 560,
+        preferredTopMargin: 48,
+        preferredScrollMaxHeight: tight() ? 380 : 460,
+        chromeHeight: tight() ? 124 : 148,
+      })}
     >
+      {(modal) => (
       <View
         class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${tight() ? "gap-3.5 p-4" : "gap-5 p-6"}`}
-        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-3">
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
@@ -175,6 +167,7 @@ export function PendingBoardDialog() {
               />
             </If>
             <Button
+              ref={(el) => { closeButtonRef = el; }}
               variant="ghost"
               size="icon"
               class={isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"}
@@ -186,7 +179,7 @@ export function PendingBoardDialog() {
           </View>
         </View>
 
-        <Scroll class="w-full min-w-0" style={{ maxHeight: modal().scrollMaxHeight }} contentClass="gap-6 pb-2">
+        <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-6 pb-2">
           {/* 等待确认 (blocked) */}
           <If when={triage().blocked.length > 0}>
             <View class="gap-1.5">
@@ -474,6 +467,7 @@ export function PendingBoardDialog() {
           </If>
         </Scroll>
       </View>
-    </Dialog>
+      )}
+    </ModalDialog>
   );
 }

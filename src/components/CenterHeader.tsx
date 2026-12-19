@@ -1,4 +1,4 @@
-import { Clipboard, effect, horizontalSizeClass, signal, Text, View } from "nsh";
+import { Clipboard, effect, horizontalSizeClass, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS } from "../copy";
 import { type AttentionState, workspaceDisplayName } from "../fleet";
@@ -54,9 +54,12 @@ import {
 } from "../store";
 import { focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
 import { formatCompactDiffStat } from "../triage-model";
-import { Button, CascadeMenu, type CascadeMenuItem, Icon } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget } from "../ui";
 
 export function CenterHeader() {
+  let projectTriggerRef: ViewRef | undefined;
+  let renameTriggerRef: ViewRef | undefined;
+  let workbenchMenuTriggerRef: ViewRef | undefined;
   // Trigger fast-tier Git refresh ONLY on session/workspace/connection key transitions,
   // deferred outside effect tracking so reading gitStatusData/changesSourceMode inside
   // refreshGitForActive never creates a reactive feedback storm.
@@ -192,13 +195,19 @@ export function CenterHeader() {
         label: "新建线程…",
         icon: "plus",
         disabled: isBusy("create") || connectionState() !== "online",
-        onSelect: () => openNewThreadDialog(),
+        onSelect: () => {
+          captureFocusReturn("new-thread", workbenchMenuTriggerRef);
+          openNewThreadDialog();
+        },
       },
       {
         id: "command-palette",
         label: "命令面板",
         icon: "search",
-        onSelect: () => commandPaletteOpen.set(true),
+        onSelect: () => {
+          captureFocusReturn("command-palette", workbenchMenuTriggerRef);
+          commandPaletteOpen.set(true);
+        },
       },
       {
         id: "refresh",
@@ -425,6 +434,7 @@ export function CenterHeader() {
       <View class="min-w-0 flex-1 flex-row items-center gap-2 overflow-hidden">
         <If when={!dockSidebar() || sidebarCollapsed()}>
           <Button
+            ref={(el) => registerFocusTarget("sidebar-drawer", el)}
             variant="ghost"
             size="icon"
             class={iconBtnClass()}
@@ -469,7 +479,11 @@ export function CenterHeader() {
                       )}
                     >
                       <BaseButton
-                        onPress={() => openProjectDialog(activeProject()!.id)}
+                        ref={(el) => { projectTriggerRef = el; }}
+                        onPress={() => {
+                          captureFocusReturn("project", projectTriggerRef);
+                          openProjectDialog(activeProject()!.id);
+                        }}
                         accessibilityLabel={`编辑项目 ${activeProject()!.name}`}
                         tooltip="项目设置与目录"
                         class={`min-h-8 min-w-0 max-w-[180px] shrink flex-row items-center gap-1 rounded-(--radius) px-1.5 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
@@ -519,12 +533,16 @@ export function CenterHeader() {
                 <If when={canRenameActive()}>
                   <View class={`shrink-0 ${intentRevealClass}`}>
                     <Button
+                      ref={(el) => { renameTriggerRef = el; }}
                       variant="ghost"
                       size="icon"
                       class="size-8 min-h-8"
                       onPress={() => {
                         const id = activeSessionId();
-                        if (id) renameTargetSessionId.set(id);
+                        if (id) {
+                          captureFocusReturn("rename-thread", renameTriggerRef);
+                          renameTargetSessionId.set(id);
+                        }
                       }}
                       accessibilityLabel={ARIA_LABELS.renameActiveThread}
                       tooltip="重命名线程"
@@ -680,6 +698,7 @@ export function CenterHeader() {
         </If>
 
         <Button
+          ref={(el) => registerFocusTarget("inspector-drawer", el)}
           variant="ghost"
           size="icon"
           class={iconBtnClass(inspectorOpen())}
@@ -706,6 +725,10 @@ export function CenterHeader() {
           items={menuItems()}
           accessibilityLabel="工作台菜单"
           triggerClass={cascadeTriggerClass(false)}
+          triggerRef={(el) => {
+            workbenchMenuTriggerRef = el;
+            registerFocusTarget("settings", el, { fallback: true });
+          }}
           trigger={<Icon name="more" size="sm" tone="muted" />}
         />
       </View>
