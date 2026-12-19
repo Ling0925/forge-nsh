@@ -34,6 +34,7 @@ import {
   closePane,
   connectFleetEvents,
   focusPane,
+  holdPairingGate,
   onFleetMetaEvent,
   paneAttentionForThread,
   panesForThread,
@@ -2774,6 +2775,7 @@ export async function enableAutoAndApprove(): Promise<void> {
 }
 
 export function closeSettings(): void {
+  holdPairingGate.set(false);
   settingsOpen.set(false);
 }
 

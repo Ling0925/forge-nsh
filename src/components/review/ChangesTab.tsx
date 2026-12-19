@@ -72,7 +72,7 @@ import {
   superAgentBusy,
 } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
-import { Badge, Button, CascadeMenu, type CascadeMenuItem, EmptyState, Icon, SegmentedControl, type SegmentedOption } from "../../ui";
+import { Badge, Button, CascadeMenu, type CascadeMenuItem, EmptyState, Icon, InlineConfirm, SegmentedControl, type SegmentedOption } from "../../ui";
 
 function outboxKindLabel(kind: string): string {
   switch (kind) {
@@ -133,7 +133,7 @@ export function ChangesTab() {
   const newBranchOpen = signal(false);
   const newBranchName = signal("");
   const hunkIndex = signal(0);
-  const confirmDiscardPath = signal<string | undefined>();
+  const confirmAction = signal<string | undefined>();
   const selectedDiffRange = signal<DiffLineRange | null>(null);
   let lastGitFetchKey = "";
   let lastCheckpointSessionId = "";
@@ -146,7 +146,7 @@ export function ChangesTab() {
     selectedCheckpointId();
     changesSourceMode();
     hunkIndex.set(0);
-    confirmDiscardPath.set(undefined);
+    confirmAction.set(undefined);
     selectedDiffRange.set(null);
   });
 
@@ -286,11 +286,7 @@ export function ChangesTab() {
   const handleDiscardSelected = async () => {
     const file = activeFile();
     if (!file) return;
-    if (confirmDiscardPath() !== file.path) {
-      confirmDiscardPath.set(file.path);
-      return;
-    }
-    confirmDiscardPath.set(undefined);
+    confirmAction.set(undefined);
     await discardActiveGitFile(file.path);
   };
 
@@ -637,18 +633,21 @@ export function ChangesTab() {
       </If>
 
       <If when={selectedCheckpoint() !== undefined && activePatch().trim().length === 0}>
-        <View class="flex-row items-center justify-between gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2">
+        <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2">
           <Text class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
             {selectedCheckpoint()!.path}
           </Text>
           <If when={selectedCheckpoint()!.state === "completed"}>
-            <Button
+            <InlineConfirm
+              armed={confirmAction() === `restore:${selectedCheckpoint()!.id}`}
+              onArmedChange={(armed) => confirmAction.set(armed ? `restore:${selectedCheckpoint()!.id}` : undefined)}
               variant="secondary"
               size="xs"
               label={checkpointBusy() ? "正在恢复…" : "恢复"}
+              confirmLabel="确认恢复"
               busy={checkpointBusy()}
               disabled={checkpointBusy()}
-              onPress={() => void restoreCheckpoint(selectedCheckpoint()!.id)}
+              onConfirm={() => void restoreCheckpoint(selectedCheckpoint()!.id)}
             />
           </If>
         </View>
@@ -704,15 +703,18 @@ export function ChangesTab() {
                 />
               </If>
             </View>
-            <View class="shrink-0 flex-row items-center gap-1">
+            <View class="flex-row flex-wrap items-center gap-1">
               <If when={selectedCheckpoint()?.state === "completed"}>
-                <Button
+                <InlineConfirm
+                  armed={confirmAction() === `restore:${selectedCheckpoint()!.id}`}
+                  onArmedChange={(armed) => confirmAction.set(armed ? `restore:${selectedCheckpoint()!.id}` : undefined)}
                   variant="secondary"
                   size="xs"
                   label={checkpointBusy() ? "正在恢复…" : "恢复"}
+                  confirmLabel="确认恢复"
                   busy={checkpointBusy()}
                   disabled={checkpointBusy()}
-                  onPress={() => void restoreCheckpoint(selectedCheckpoint()!.id)}
+                  onConfirm={() => void restoreCheckpoint(selectedCheckpoint()!.id)}
                 />
               </If>
               <If when={hunkCount() > 1}>
@@ -746,13 +748,16 @@ export function ChangesTab() {
                 />
               </If>
               <If when={isGit() && changesSourceMode() === "working" && activeFile() !== undefined && !selectedCheckpointId()}>
-                <Button
-                  variant={confirmDiscardPath() === activeFile()?.path ? "danger" : "ghost"}
+                <InlineConfirm
+                  armed={confirmAction() === `discard:${activeFile()!.path}`}
+                  onArmedChange={(armed) => confirmAction.set(armed ? `discard:${activeFile()!.path}` : undefined)}
+                  variant="ghost"
                   size="xs"
-                  label={confirmDiscardPath() === activeFile()?.path ? "确认丢弃" : "丢弃变更"}
+                  label="丢弃变更"
+                  confirmLabel="确认丢弃"
                   disabled={gitActionBusy()}
-                  onPress={() => void handleDiscardSelected()}
                   accessibilityLabel={ARIA_LABELS.discardFileChanges}
+                  onConfirm={() => void handleDiscardSelected()}
                 />
               </If>
             </View>
