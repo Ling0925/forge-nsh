@@ -1,4 +1,4 @@
-import { Clipboard, colorScheme, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, token, View } from "nsh";
+import { Clipboard, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, DiffView, type DiffLineRange, type DiffViewClasses, type DiffViewRef, type DiffViewStyles, Input } from "nsh/base";
 import {
   ARIA_LABELS,
@@ -71,7 +71,7 @@ import {
   reviewWidth,
   superAgentBusy,
 } from "../../store";
-import { focusRingClass, motionClasses, textClasses } from "../../theme";
+import { focusRingClass, motionClasses, reactiveToken, textClasses } from "../../theme";
 import { Badge, Button, CascadeMenu, type CascadeMenuItem, EmptyState, Icon, SegmentedControl, type SegmentedOption } from "../../ui";
 
 function outboxKindLabel(kind: string): string {
@@ -107,17 +107,16 @@ const MONOCHROME_DIFF_CLASSES: DiffViewClasses = {
 };
 
 function monochromeDiffStyles(): DiffViewStyles {
-  const isDark = colorScheme() === "dark";
   return {
-    lineAdded: { backgroundColor: isDark ? "rgba(236, 236, 239, 0.06)" : "rgba(24, 24, 27, 0.05)" },
-    wordAdded: { backgroundColor: isDark ? "rgba(236, 236, 239, 0.14)" : "rgba(24, 24, 27, 0.12)" },
-    indicatorAdded: { backgroundColor: isDark ? "rgba(236, 236, 239, 0.55)" : "rgba(24, 24, 27, 0.55)" },
-    lineNumberAdded: { color: token("foreground") },
-    lineDeleted: { backgroundColor: token("danger-soft") },
-    wordDeleted: { backgroundColor: isDark ? "rgba(220, 38, 38, 0.28)" : "rgba(200, 30, 30, 0.16)" },
-    indicatorDeleted: { backgroundColor: token("danger") },
-    lineNumberDeleted: { color: token("danger-foreground") },
-    separator: { backgroundColor: token("surface-soft"), color: token("muted-foreground") },
+    lineAdded: { backgroundColor: reactiveToken("diff-line-added") },
+    wordAdded: { backgroundColor: reactiveToken("diff-word-added") },
+    indicatorAdded: { backgroundColor: reactiveToken("diff-indicator-added") },
+    lineNumberAdded: { color: reactiveToken("foreground") },
+    lineDeleted: { backgroundColor: reactiveToken("danger-soft") },
+    wordDeleted: { backgroundColor: reactiveToken("diff-word-deleted") },
+    indicatorDeleted: { backgroundColor: reactiveToken("danger") },
+    lineNumberDeleted: { color: reactiveToken("danger-foreground") },
+    separator: { backgroundColor: reactiveToken("surface-soft"), color: reactiveToken("muted-foreground") },
   };
 }
 
