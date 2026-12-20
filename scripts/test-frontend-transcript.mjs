@@ -426,7 +426,7 @@ describe("Track B UI wiring & Design Guardrails (MessageRows, ToolActivity, Tran
     assert.match(changesSrc, /parseSafeHttpUrl\(existingUrl\)/);
   });
 
-  it("wires clickable tool file paths and failed-command terminal repro in ToolActivity.tsx", async () => {
+  it("wires clickable tool file paths, failed-command terminal repro, and lazy argument pretty-printing in ToolActivity.tsx", async () => {
     const src = await readFile(join(REPO_ROOT, "src/components/transcript/ToolActivity.tsx"), "utf8");
 
     assert.match(src, /extractToolFileTarget/);
@@ -436,6 +436,9 @@ describe("Track B UI wiring & Design Guardrails (MessageRows, ToolActivity, Tran
     assert.match(src, /accessibilityLabel=\{ARIA_LABELS\.reproCommandInTerminal\}/);
     assert.match(src, /runCommandInSplitTerminal/);
     assert.match(src, /minHeight:\s*rowMinHeight\(\)/);
+    assert.match(src, /formatToolArgumentsPretty/);
+    assert.match(src, /expanded\(\)\s*\?\s*formatToolArgumentsPretty\(props\.call\)\s*:\s*undefined/);
+    assert.match(src, /<If when=\{expanded\(\) && showGenericInput\(\)\}>/);
   });
 
   it("wires in-transcript search bar, live 新输出 dock pill, unconfigured CTA, and starter-card focus in Transcript.tsx", async () => {
@@ -493,6 +496,304 @@ describe("Track B UI wiring & Design Guardrails (MessageRows, ToolActivity, Tran
         /\bbg-gradient-|linear-gradient|radial-gradient/i,
         `${rel} must not use gradients`,
       );
+    }
+  });
+});
+
+describe("transcript.ts: single-pass parsing, lazy pretty-printing, LRU caching & linear coalescing", () => {
+  it("parses each uncached tool call argument at most once, skips eager JSON.stringify, and caches >16KB payloads via LRU", async () => {
+    const transcript = await import("../src/transcript.ts");
+    const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const largeContent = `// ${uniqueSuffix}\n` + "export const value = 'payload-line-1234567890';\n".repeat(450);
+    assert.ok(largeContent.length > 16_384, "fixture payload must exceed 16,384 chars");
+
+    const writeArgs = JSON.stringify({
+      path: `src/deep/nested/folder/large-module-${uniqueSuffix}.ts`,
+      content: largeContent,
+    });
+    const cmdArgs = JSON.stringify({
+      argv: ["curl", "--api-key", "sk-secret123456789", `https://example.com/${uniqueSuffix}`],
+      cwd: "/workspace/demo",
+    });
+    const readArgs = JSON.stringify({
+      file_path: `src/components/deep/very/long/path/EditorView-${uniqueSuffix}.tsx`,
+      start_line: 88,
+    });
+
+    const snapshot = {
+      version: 1,
+      id: `sess-perf-${uniqueSuffix}`,
+      title: "Perf test",
+      workspace: "/workspace/demo",
+      model: "test-model",
+      createdAt: "2026-12-10T00:00:00.000Z",
+      updatedAt: "2026-12-10T00:01:00.000Z",
+      status: "completed",
+      messages: [
+        { role: "user", content: "Run tools" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "c-write", type: "function", function: { name: "write_file", arguments: writeArgs } },
+            { id: "c-cmd", type: "function", function: { name: "run_command", arguments: cmdArgs } },
+            { id: "c-read", type: "function", function: { name: "read_file", arguments: readArgs } },
+          ],
+        },
+        { role: "tool", tool_call_id: "c-write", content: "ok" },
+        { role: "tool", tool_call_id: "c-cmd", content: "plain output" },
+        { role: "tool", tool_call_id: "c-read", content: "file text" },
+      ],
+      events: [],
+    };
+
+    const origParse = JSON.parse;
+    const origStringify = JSON.stringify;
+    let parseCount = 0;
+    let prettyStringifyCount = 0;
+
+    JSON.parse = function patchedParse(...args) {
+      parseCount += 1;
+      return origParse.apply(this, args);
+    };
+    JSON.stringify = function patchedStringify(value, replacer, space) {
+      if (space !== undefined) prettyStringifyCount += 1;
+      return origStringify.call(this, value, replacer, space);
+    };
+
+    let items;
+    try {
+      items = transcript.buildTranscriptItems(snapshot);
+      // 3 tool call argument parses + 1 parseCommandResult("plain output") = 4 max;
+      // specifically each tool call's arguments are parsed once, never 2-3x.
+      assert.equal(parseCount, 4);
+      assert.equal(prettyStringifyCount, 0, "buildTranscriptItems must not eagerly pretty-print collapsed tool arguments");
+
+      // Second pass over the same snapshot (including >16KB writeArgs) must hit LRU cache with 0 JSON.parse calls.
+      parseCount = 0;
+      prettyStringifyCount = 0;
+      const itemsSecond = transcript.buildTranscriptItems(snapshot);
+      assert.equal(parseCount, 0, "LRU cache must cache >16KB tool payloads and command results");
+      assert.equal(prettyStringifyCount, 0);
+      assert.deepEqual(itemsSecond, items);
+    } finally {
+      JSON.parse = origParse;
+      JSON.stringify = origStringify;
+    }
+
+    const group = items.find((item) => item.kind === "tool_group");
+    assert.ok(group);
+    assert.equal(group.calls.length, 3);
+    for (const call of group.calls) {
+      assert.equal(call.argumentsPretty, undefined);
+      assert.equal(typeof call.argumentsRaw, "string");
+    }
+
+    // Lazily formatting on expansion produces identical 4,000-char clamped pretty JSON
+    const writeCall = group.calls[0];
+    const lazyPretty = transcript.formatToolArgumentsPretty(writeCall);
+    const eagerPretty = transcript.summarizeToolArguments("write_file", writeArgs).pretty;
+    assert.equal(lazyPretty, eagerPretty);
+    assert.ok(lazyPretty && lazyPretty.endsWith("\n…") && lazyPretty.length === 4002);
+  });
+
+  it("preserves exact item IDs, summaries, redacted commands, edge-case payloads, dispatchCards ordering, and coalesced group boundaries", async () => {
+    const transcript = await import("../src/transcript.ts");
+    const snapshot = {
+      version: 1,
+      id: "sess-equiv",
+      title: "Equivalence",
+      workspace: "/workspace/demo",
+      model: "test-model",
+      createdAt: "2026-12-10T00:00:00.000Z",
+      updatedAt: "2026-12-10T00:05:00.000Z",
+      status: "completed",
+      messages: [
+        { role: "user", content: "Inspect and dispatch" },
+        // Step 1: consecutive tool-only step with malformed JSON, non-object JSON, empty object, and redacted command
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "c1", type: "function", function: { name: "custom_tool", arguments: "{bad-json" } },
+            { id: "c2", type: "function", function: { name: "custom_tool", arguments: '"raw-string-arg"' } },
+            { id: "c3", type: "function", function: { name: "custom_tool", arguments: "{}" } },
+            {
+              id: "c4",
+              type: "function",
+              function: {
+                name: "run_command",
+                arguments: JSON.stringify({
+                  argv: ["curl", "-H", "Bearer supersecret", "--token", "tok_value", "https://user:pass@api.example.com"],
+                  cwd: "/workspace/demo",
+                }),
+              },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "c1", content: "err" },
+        { role: "tool", tool_call_id: "c2", content: "ok" },
+        { role: "tool", tool_call_id: "c3", content: "ok" },
+        { role: "tool", tool_call_id: "c4", content: JSON.stringify({ stdout: "done", stderr: "", exit_code: 0, duration_ms: 50 }) },
+        // Step 2: consecutive tool-only step -> coalesces into Step 1's tool_group
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "c5", type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "src/transcript.ts", start_line: 12 }) } },
+          ],
+        },
+        { role: "tool", tool_call_id: "c5", content: "source" },
+        // Orphan tool output immediately following tool_group -> coalesces into same tool_group
+        { role: "tool", tool_call_id: "orphan-call-999", content: "orphan output" },
+        // Step 3: bot_dispatch producing a dispatchCard -> breaks coalescing and emits dispatchCard right after its tool_group
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "c6", type: "function", function: { name: "bot_dispatch", arguments: JSON.stringify({ task: "run subagent" }) } },
+          ],
+        },
+        {
+          role: "tool",
+          tool_call_id: "c6",
+          content: JSON.stringify({ sessionId: "child-1", title: "Subagent", action: "created" }),
+        },
+        // Step 4: tool-only step after dispatchCard -> starts a new tool_group
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "c7", type: "function", function: { name: "read_file", arguments: JSON.stringify({ file_path: "package.json" }) } },
+          ],
+        },
+        { role: "tool", tool_call_id: "c7", content: "{}" },
+        { role: "assistant", content: "All done." },
+      ],
+      events: [],
+    };
+
+    const snapshotBefore = JSON.stringify(snapshot);
+    const items = transcript.buildTranscriptItems(snapshot);
+    assert.equal(JSON.stringify(snapshot), snapshotBefore, "buildTranscriptItems must not mutate input snapshot");
+
+    assert.deepEqual(
+      items.map((item) => ({ id: item.id, kind: item.kind })),
+      [
+        { id: "sess-equiv:user-0", kind: "user" },
+        { id: "sess-equiv:tools-1", kind: "tool_group" },
+        { id: "sess-equiv:tools-9", kind: "tool_group" },
+        { id: "dispatch:c6", kind: "bot_dispatch" },
+        { id: "sess-equiv:tools-11", kind: "tool_group" },
+        { id: "sess-equiv:assistant-13", kind: "assistant" },
+        { id: "sess-equiv:turn-divider-0", kind: "turn_divider" },
+      ],
+    );
+
+    const firstGroup = items[1];
+    assert.equal(firstGroup.kind, "tool_group");
+    assert.deepEqual(
+      firstGroup.calls.map((c) => c.id),
+      ["c1", "c2", "c3", "c4", "c5", "orphan-call-999"],
+    );
+
+    // Malformed JSON
+    assert.equal(firstGroup.calls[0].summary, "{bad-json");
+    assert.equal(transcript.formatToolArgumentsPretty(firstGroup.calls[0]), "{bad-json");
+
+    // Non-object JSON
+    assert.equal(firstGroup.calls[1].summary, "raw-string-arg");
+    assert.equal(transcript.formatToolArgumentsPretty(firstGroup.calls[1]), '"raw-string-arg"');
+
+    // Empty object {} has no pretty arguments
+    assert.equal(firstGroup.calls[2].summary, "");
+    assert.equal(firstGroup.calls[2].argumentsRaw, undefined);
+    assert.equal(transcript.formatToolArgumentsPretty(firstGroup.calls[2]), undefined);
+
+    // Command redaction
+    assert.equal(firstGroup.calls[3].cwd, "/workspace/demo");
+    assert.ok(firstGroup.calls[3].command.includes("Bearer [REDACTED]"));
+    assert.ok(firstGroup.calls[3].command.includes("--token [REDACTED]"));
+    assert.ok(firstGroup.calls[3].command.includes("https://[REDACTED]@api.example.com"));
+    assert.ok(!firstGroup.calls[3].command.includes("supersecret"));
+    assert.ok(!firstGroup.calls[3].command.includes("tok_value"));
+    assert.ok(!firstGroup.calls[3].command.includes("user:pass"));
+
+    // Public helpers remain unchanged for external callers
+    assert.deepEqual(
+      transcript.extractToolActivity({ id: "x", type: "function", function: { name: "read_file", arguments: '{"path":"src/store.ts"}' } }),
+      { name: "read_file", target: "src/store.ts" },
+    );
+    assert.deepEqual(
+      transcript.extractCommandActivity({
+        id: "x",
+        type: "function",
+        function: { name: "run_command", arguments: '{"argv":["echo","--token","abc"],"cwd":"/tmp"}' },
+      }),
+      { command: "echo --token [REDACTED]", cwd: "/tmp" },
+    );
+    assert.deepEqual(
+      transcript.summarizeToolArguments("custom_tool", "{}"),
+      { summary: "" },
+    );
+  });
+
+  it("resolves uncompacted file paths and line numbers via extractToolFileTarget without eager argumentsPretty", async () => {
+    const transcript = await import("../src/transcript.ts");
+    const actions = await import("../src/transcript-actions.ts");
+    const deepPath = "src/components/very/deeply/nested/workspace/directory/ToolActivityPanel.tsx";
+
+    const items = transcript.buildTranscriptItems({
+      version: 1,
+      id: "sess-file-target",
+      title: "File target",
+      workspace: "/workspace/demo",
+      model: "test-model",
+      createdAt: "2026-12-10T00:00:00.000Z",
+      updatedAt: "2026-12-10T00:00:05.000Z",
+      status: "completed",
+      messages: [
+        { role: "user", content: "Read file" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "c-read-deep",
+              type: "function",
+              function: {
+                name: "read_file",
+                arguments: JSON.stringify({ file_path: deepPath, start_line: 274 }),
+              },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "c-read-deep", content: "line 274" },
+      ],
+      events: [],
+    });
+
+    const group = items.find((item) => item.kind === "tool_group");
+    assert.ok(group);
+    const call = group.calls[0];
+    assert.equal(call.argumentsPretty, undefined, "ToolRow collapsed state should not require eager argumentsPretty");
+    assert.notEqual(call.summary, deepPath, "summary is compacted for long paths");
+
+    const origParse = JSON.parse;
+    let parseCount = 0;
+    JSON.parse = function patchedParse(...args) {
+      parseCount += 1;
+      return origParse.apply(this, args);
+    };
+    try {
+      assert.deepEqual(actions.extractToolFileTarget(call), {
+        path: deepPath,
+        line: 274,
+        openTab: "files",
+      });
+      assert.equal(parseCount, 0, "extractToolFileTarget should reuse pre-extracted fileTargetArgs without re-parsing");
+    } finally {
+      JSON.parse = origParse;
     }
   });
 });
