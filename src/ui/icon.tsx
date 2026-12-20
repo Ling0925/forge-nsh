@@ -164,17 +164,18 @@ export function Icon(props: IconProps) {
     const hostId = createInlineIconHostId(name);
     const toneClass = () => INLINE_TONE_CLASSES[own.tone ?? "inherit"];
     effect(() => {
-      const timer = setTimeout(() => mountInlineIcon(hostId, name), 0);
+      const glyphSize = metrics().glyphSize;
+      const timer = setTimeout(() => mountInlineIcon(hostId, name, glyphSize), 0);
       return () => clearTimeout(timer);
     });
     return (
-      <View class={`pointer-events-none size-6 shrink-0 items-center justify-center ${own.class ?? ""}`}>
+      <View class={`pointer-events-none shrink-0 items-center justify-center ${metrics().frameClass} ${own.class ?? ""}`}>
         <Text
           testID={hostId}
           accessibilityLabel=""
-          onLayout={() => mountInlineIcon(hostId, name)}
-          style={{ width: 24, height: 24 }}
-          class={`size-6 shrink-0 ${toneClass()}`}
+          onLayout={() => mountInlineIcon(hostId, name, metrics().glyphSize)}
+          style={{ width: metrics().glyphSize, height: metrics().glyphSize }}
+          class={`shrink-0 ${toneClass()}`}
         >
           {"\u200B"}
         </Text>

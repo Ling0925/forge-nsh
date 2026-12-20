@@ -423,7 +423,7 @@ export function Inspector(props: { compact?: boolean; closeButtonRef?: (ref: Vie
                   >
                     <Icon
                       name={tab.icon}
-                      size={tab.icon === "diff" ? "md" : "xs"}
+                      size="xs"
                       tone={active() ? "default" : tab.icon === "diff" ? "inherit" : "muted"}
                     />
                     <Text

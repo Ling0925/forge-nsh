@@ -43,7 +43,7 @@ export function OptionSelect(props: OptionSelectProps) {
       popupStartingClass="opacity-0 -translate-y-1"
       popupEndingClass="opacity-0"
       listClass="gap-0.5"
-      itemClass="rounded-(--radius) px-2.5 py-1.5 text-[12px] leading-4 text-popover-foreground focus:bg-surface-hover focus:text-foreground selected:bg-surface-hover selected:font-semibold selected:text-foreground disabled:text-control-disabled-foreground"
+      itemClass={`min-h-8 rounded-(--radius) px-2.5 py-1.5 text-[12px] leading-4 text-popover-foreground focus:bg-surface-hover focus:text-foreground selected:bg-surface-hover selected:font-semibold selected:text-foreground disabled:text-control-disabled-foreground ${focusRingClass}`}
       groupClass="px-2.5 pb-1 pt-1.5 text-[12px] font-semibold leading-4 text-muted-foreground"
       searchClass="mx-1 mb-1 rounded-(--radius) border border-input bg-surface-inset px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-dim-foreground"
       empty={(
