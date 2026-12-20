@@ -386,7 +386,7 @@ export function CommandPalette() {
     );
 
     // 项目脚本
-    for (const script of projectScriptsData().slice(0, 12)) {
+    for (const script of projectScriptsData().filter((s) => Boolean(s.argv?.length)).slice(0, 12)) {
       raw.push({
         id: `script:${script.name}`,
         label: `运行脚本：${script.name}`,
@@ -539,13 +539,13 @@ export function CommandPalette() {
     } else if (id.startsWith("script:")) {
       const name = id.slice("script:".length);
       const script = projectScriptsData().find((s) => s.name === name);
-      if (script) {
+      if (script?.argv?.length) {
         const cwd = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || workspace();
         void spawnThreadPane({
           threadId: activeSessionId(),
           workspace: activeThreadMeta()?.repoRoot || cwd,
           cwd,
-          command: script.command,
+          argv: script.argv,
           title: script.name,
           openMode: "split",
         });
