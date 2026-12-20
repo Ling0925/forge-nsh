@@ -303,6 +303,13 @@ async function countUntrackedTextLines(cwd, filePath, realCwd) {
   return countBufferLines(res.buf);
 }
 
+async function untrackedMetadata(cwd, filePath, realCwd) {
+  const res = await readUntrackedBuffer(cwd, filePath, realCwd);
+  if (!res.valid) return undefined;
+  if (res.oversized || res.binary) return { added: 0 };
+  return { added: countBufferLines(res.buf) };
+}
+
 async function syntheticPatchForUntracked(cwd, filePath) {
   const res = await readUntrackedTextLines(cwd, filePath);
   if (!res.valid) return undefined;
@@ -703,14 +710,15 @@ export function createGitService({
     }, { bypass: options?.fresh === true });
   }
 
-  async function diff({ path: inputPath, mode = "working", baseRef, fresh = false }) {
+  async function diff({ path: inputPath, mode = "working", baseRef, fresh = false, includePatch = true }) {
     if (baseRef !== undefined) assertSafeGitRef(baseRef, "base ref");
+    const withPatch = includePatch !== false;
     const dir = await resolveSafeDirectory(inputPath);
-    const cacheKey = `diff:${dir}\0${mode}\0${baseRef ?? ""}`;
+    const cacheKey = `diff:${dir}\0${mode}\0${baseRef ?? ""}\0${withPatch ? "1" : "0"}`;
     return getOrComputeCached(cacheKey, dir, async () => {
       const statusInfo = await status(dir, runGit, { fresh });
       if (!statusInfo.isGitRepo || !statusInfo.repoRoot) {
-        return { isGitRepo: false, files: [], totalAdded: 0, totalRemoved: 0 };
+        return { isGitRepo: false, includePatch: withPatch, files: [], totalAdded: 0, totalRemoved: 0 };
       }
       const repoRoot = statusInfo.repoRoot;
       const stagedSet = new Set(statusInfo.staged.map((item) => item.path));
@@ -722,18 +730,16 @@ export function createGitService({
         : mode === "branch" && baseRef !== undefined
           ? [baseRef]
           : statusInfo.head ? ["HEAD"] : [];
-      const patchResult = await runGit([
-        "diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", ...revisionArgs, "--",
-      ], repoRoot);
-      const truncated = Boolean(patchResult.outputLimit);
+
+      let truncated = false;
       let files;
-      if (truncated) {
+      if (!withPatch) {
         const [numstat, nameStatus] = await Promise.all([
           runGit(["diff", "--numstat", "-z", ...revisionArgs, "--"], repoRoot),
           runGit(["diff", "--name-status", "-z", ...revisionArgs, "--"], repoRoot),
         ]);
         if (!numstat.ok || !nameStatus.ok) {
-          throw new Error(numstat.stderr.trim() || nameStatus.stderr.trim() || "Git diff file list exceeds the output limit");
+          throw new Error(numstat.stderr.trim() || nameStatus.stderr.trim() || "git diff failed");
         }
         const kinds = parseNameStatus(nameStatus.stdout);
         files = parseNumstat(numstat.stdout).map((file) => ({
@@ -742,18 +748,40 @@ export function createGitService({
           staged: mode === "staged" ? true : stagedSet.has(file.path),
           unstaged: unstagedSet.has(file.path),
           untracked: untrackedSet.has(file.path),
-          truncated: true,
-          patch: "差异超过 2 MiB，已省略补丁内容。",
         }));
       } else {
-        if (!patchResult.ok) throw new Error(patchResult.stderr.trim() || "git diff failed");
-        files = Array.from(splitPatchByFile(patchResult.stdout), ([path, info]) => ({
-          path,
-          ...info,
-          staged: mode === "staged" ? true : stagedSet.has(path),
-          unstaged: unstagedSet.has(path),
-          untracked: untrackedSet.has(path),
-        }));
+        const patchResult = await runGit([
+          "diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", ...revisionArgs, "--",
+        ], repoRoot);
+        truncated = Boolean(patchResult.outputLimit);
+        if (truncated) {
+          const [numstat, nameStatus] = await Promise.all([
+            runGit(["diff", "--numstat", "-z", ...revisionArgs, "--"], repoRoot),
+            runGit(["diff", "--name-status", "-z", ...revisionArgs, "--"], repoRoot),
+          ]);
+          if (!numstat.ok || !nameStatus.ok) {
+            throw new Error(numstat.stderr.trim() || nameStatus.stderr.trim() || "Git diff file list exceeds the output limit");
+          }
+          const kinds = parseNameStatus(nameStatus.stdout);
+          files = parseNumstat(numstat.stdout).map((file) => ({
+            ...file,
+            kind: kinds.get(file.path) === "A" ? "created" : kinds.get(file.path) === "D" ? "deleted" : "modified",
+            staged: mode === "staged" ? true : stagedSet.has(file.path),
+            unstaged: unstagedSet.has(file.path),
+            untracked: untrackedSet.has(file.path),
+            truncated: true,
+            patch: "差异超过 2 MiB，已省略补丁内容。",
+          }));
+        } else {
+          if (!patchResult.ok) throw new Error(patchResult.stderr.trim() || "git diff failed");
+          files = Array.from(splitPatchByFile(patchResult.stdout), ([path, info]) => ({
+            path,
+            ...info,
+            staged: mode === "staged" ? true : stagedSet.has(path),
+            unstaged: unstagedSet.has(path),
+            untracked: untrackedSet.has(path),
+          }));
+        }
       }
 
       if (mode !== "staged") {
@@ -761,26 +789,50 @@ export function createGitService({
         const untrackedCandidates = statusInfo.untracked
           .slice(0, MAX_UNTRACKED_FILES)
           .filter((untrackedPath) => !existingPaths.has(untrackedPath));
-        const syntheticResults = await mapBounded(
-          untrackedCandidates,
-          UNTRACKED_PATCH_CONCURRENCY,
-          async (untrackedPath) => ({
-            path: untrackedPath,
-            synth: await syntheticPatchForUntracked(repoRoot, untrackedPath),
-          }),
-        );
-        for (const { path: untrackedPath, synth } of syntheticResults) {
-          if (!synth) continue;
-          files.push({
-            path: untrackedPath,
-            kind: "created",
-            added: synth.added,
-            removed: synth.removed,
-            patch: synth.patch,
-            staged: false,
-            unstaged: false,
-            untracked: true,
-          });
+        if (withPatch) {
+          const syntheticResults = await mapBounded(
+            untrackedCandidates,
+            UNTRACKED_PATCH_CONCURRENCY,
+            async (untrackedPath) => ({
+              path: untrackedPath,
+              synth: await syntheticPatchForUntracked(repoRoot, untrackedPath),
+            }),
+          );
+          for (const { path: untrackedPath, synth } of syntheticResults) {
+            if (!synth) continue;
+            files.push({
+              path: untrackedPath,
+              kind: "created",
+              added: synth.added,
+              removed: synth.removed,
+              patch: synth.patch,
+              staged: false,
+              unstaged: false,
+              untracked: true,
+            });
+          }
+        } else if (untrackedCandidates.length > 0) {
+          const realRepoRoot = await realpath(repoRoot).catch(() => repoRoot);
+          const metadataResults = await mapBounded(
+            untrackedCandidates,
+            UNTRACKED_PATCH_CONCURRENCY,
+            async (untrackedPath) => ({
+              path: untrackedPath,
+              meta: await untrackedMetadata(repoRoot, untrackedPath, realRepoRoot),
+            }),
+          );
+          for (const { path: untrackedPath, meta } of metadataResults) {
+            if (!meta) continue;
+            files.push({
+              path: untrackedPath,
+              kind: "created",
+              added: meta.added,
+              removed: 0,
+              staged: false,
+              unstaged: false,
+              untracked: true,
+            });
+          }
         }
       }
 
@@ -795,6 +847,7 @@ export function createGitService({
         isGitRepo: true,
         repoRoot,
         branch: statusInfo.branch,
+        includePatch: withPatch,
         ...(truncated ? { truncated } : {}),
         files,
         totalAdded,

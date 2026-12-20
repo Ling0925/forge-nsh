@@ -11,6 +11,7 @@ import {
   fileStageBadgeZh,
 } from "../../copy";
 import { compactPath, formatTime, oneLine } from "../../format";
+import { needsDiffPatchUpgrade } from "../../header-model";
 import {
   diffLineRangeToOneBased,
   formatCitationLabel,
@@ -36,6 +37,7 @@ import {
   gitCommitsData,
   gitDiffData,
   gitDiffError,
+  gitDiffPatchesLoaded,
   gitLoading,
   gitStatusData,
   lastCreatedPrUrl,
@@ -135,6 +137,7 @@ export function ChangesTab() {
   const confirmAction = signal<string | undefined>();
   const selectedDiffRange = signal<DiffLineRange | null>(null);
   let lastGitFetchKey = "";
+  let lastPatchUpgradeKey = "";
   let lastCheckpointSessionId = "";
 
   // 切换文件、提交或检查点时重置局部状态，避免旧编号或确认态残留
@@ -156,20 +159,33 @@ export function ChangesTab() {
     const mode = changesSourceMode();
     if (!open || tab !== "changes") {
       lastGitFetchKey = "";
+      lastPatchUpgradeKey = "";
       return;
     }
     if (mode === "checkpoints") {
+      lastGitFetchKey = "";
+      lastPatchUpgradeKey = "";
       if (id && lastCheckpointSessionId !== id) {
         lastCheckpointSessionId = id;
         void refreshCheckpoints(id);
       }
       return;
     }
+    const needsPatchUpgrade = needsDiffPatchUpgrade({
+      isGitRepo: gitDiffData()?.isGitRepo,
+      patchesLoaded: gitDiffPatchesLoaded(),
+    });
     const diffMode = mode === "branch" ? "branch" : "working";
     const gitKey = `${id}:${diffMode}`;
     if (gitKey !== lastGitFetchKey) {
       lastGitFetchKey = gitKey;
+      lastPatchUpgradeKey = needsPatchUpgrade ? gitKey : "";
       void refreshGitForActive({ includeDeferred: true });
+    } else if (needsPatchUpgrade && lastPatchUpgradeKey !== gitKey) {
+      lastPatchUpgradeKey = gitKey;
+      void refreshGitForActive({ includeDeferred: true });
+    } else if (!needsPatchUpgrade) {
+      lastPatchUpgradeKey = "";
     }
     if (id && lastCheckpointSessionId !== id) {
       lastCheckpointSessionId = id;
@@ -196,7 +212,7 @@ export function ChangesTab() {
         kind: f.kind,
         added: f.added,
         removed: f.removed,
-        patchText: f.patch,
+        patchText: f.patch ?? "",
         staged: f.staged,
         unstaged: f.unstaged,
         untracked: f.untracked,
