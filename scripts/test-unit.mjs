@@ -22,6 +22,7 @@ import { createGitService } from "../server/git/service.mjs";
 import { createPaneDetector, stripAnsiForTail } from "../server/pty/detector.mjs";
 import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
 import { createPtyManager } from "../server/pty/manager.mjs";
+import { createControlClient } from "./ctl.mjs";
 
 async function tempDirectory(t, label) {
   const dir = await mkdtemp(join(tmpdir(), `forge-${label}-`));
@@ -801,11 +802,248 @@ describe("Local orchestration via control.sock, ctl and MCP", () => {
       ["2.0", "unknown", -32601, undefined], ["2.0", "params", -32602, undefined],
     ]);
     assert.equal(replies.length, 8);
-    assert.equal(replies[6].id, "business");
-    assert.equal(replies[6].result.isError, true);
-    assert.equal(replies[6].error, undefined);
-    assert.equal(replies[7].id, "success");
-    assert.deepEqual(JSON.parse(replies[7].result.content[0].text), { panes: [{ id: "pane" }] });
+    const toolReplies = new Map(replies.slice(6).map((reply) => [reply.id, reply]));
+    assert.equal(toolReplies.get("business")?.result.isError, true);
+    assert.equal(toolReplies.get("business")?.error, undefined);
+    assert.deepEqual(JSON.parse(toolReplies.get("success")?.result.content[0].text), { panes: [{ id: "pane" }] });
+  });
+
+  it("dispatches MCP ping and tool calls concurrently while forge_pane_wait is active", { timeout: 5000 }, async (t) => {
+    const runDir = await tempDirectory(t, "mcp-concurrent");
+    let pane = { id: "slow-pane", state: "working", exited: false };
+    const listeners = new Set();
+    const subscribed = new EventEmitter();
+    const control = createControlSocket({
+      runDir,
+      ptyManager: {
+        getPane: (id) => (id === pane.id ? pane : undefined),
+        listPanes: () => [pane],
+        readTail: () => "done output",
+        subscribePane(id, listener) {
+          if (id === pane.id) {
+            listeners.add(listener);
+            subscribed.emit("added");
+          }
+          return () => listeners.delete(listener);
+        },
+      },
+    });
+    await control.start();
+    t.after(() => control.close());
+
+    const child = spawn(process.execPath, [
+      fileURLToPath(new URL("./ctl.mjs", import.meta.url)),
+      "mcp", "--socket", control.socketPath,
+    ], { stdio: ["pipe", "pipe", "pipe"] });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+
+    const rl = createInterface({ input: child.stdout });
+    const pending = new Map();
+    const order = [];
+    rl.on("line", (line) => {
+      const msg = JSON.parse(line);
+      order.push(msg.id);
+      const resolveReply = pending.get(msg.id);
+      if (resolveReply) {
+        pending.delete(msg.id);
+        resolveReply(msg);
+      }
+    });
+    const send = (id, method, params) => new Promise((resolveReply) => {
+      pending.set(id, resolveReply);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+
+    let waitSettled = false;
+    const waitSubscribed = once(subscribed, "added");
+    const waitPromise = send("wait", "tools/call", {
+      name: "forge_pane_wait",
+      arguments: { paneId: pane.id, states: ["done"], timeoutMs: 2500 },
+    }).then((reply) => {
+      waitSettled = true;
+      return reply;
+    });
+    await waitSubscribed;
+
+    const [pingReply, listReply] = await Promise.all([
+      send("ping", "ping", {}),
+      send("list", "tools/call", { name: "forge_pane_list" }),
+    ]);
+    assert.equal(waitSettled, false);
+    assert.deepEqual(pingReply, { jsonrpc: "2.0", id: "ping", result: {} });
+    assert.deepEqual(JSON.parse(listReply.result.content[0].text), { panes: [pane] });
+
+    pane = { ...pane, state: "done" };
+    for (const listener of [...listeners]) listener(pane);
+    const waitReply = await waitPromise;
+    assert.equal(waitReply.result.isError, undefined);
+    assert.equal(JSON.parse(waitReply.result.content[0].text).matched, true);
+    assert.equal(order[2], "wait");
+
+    child.stdin.end();
+    const [code] = await once(child, "exit");
+    assert.equal(code, 0);
+  });
+
+  it("reuses one persistent control socket across sequential and concurrent MCP calls and reconnects after drops", { timeout: 5000 }, async (t) => {
+    const runDir = await tempDirectory(t, "mcp-reuse");
+    const socketPath = join(runDir, "control.sock");
+    let connectionCount = 0;
+    const activeSockets = new Set();
+    const heldEvents = new EventEmitter();
+    let holdNextRead = false;
+
+    const server = createNetServer((conn) => {
+      connectionCount += 1;
+      activeSockets.add(conn);
+      conn.once("close", () => activeSockets.delete(conn));
+      let buf = "";
+      conn.setEncoding("utf8");
+      conn.on("data", (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, idx);
+          buf = buf.slice(idx + 1);
+          if (!line.trim()) continue;
+          const req = JSON.parse(line);
+          if (req.method === "panes.read" && holdNextRead) {
+            holdNextRead = false;
+            heldEvents.emit("held", conn);
+            continue;
+          }
+          if (req.method === "panes.list") {
+            conn.write(`${JSON.stringify({ id: req.id, ok: true, result: { panes: [{ id: "p1" }] } })}\n`);
+          } else {
+            conn.write(`${JSON.stringify({ id: req.id, ok: true, result: { text: "ok" } })}\n`);
+          }
+        }
+      });
+    });
+    await new Promise((done, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, done);
+    });
+    t.after(() => new Promise((done) => {
+      server.close(done);
+      for (const s of activeSockets) s.destroy();
+    }));
+
+    const child = spawn(process.execPath, [
+      fileURLToPath(new URL("./ctl.mjs", import.meta.url)),
+      "mcp", "--socket", socketPath,
+    ], { stdio: ["pipe", "pipe", "pipe"] });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+
+    const rl = createInterface({ input: child.stdout });
+    const pending = new Map();
+    rl.on("line", (line) => {
+      const msg = JSON.parse(line);
+      const resolveReply = pending.get(msg.id);
+      if (resolveReply) {
+        pending.delete(msg.id);
+        resolveReply(msg);
+      }
+    });
+    const send = (id, method, params) => new Promise((resolveReply) => {
+      pending.set(id, resolveReply);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+
+    // Sequential calls reuse a single socket connection.
+    await send("seq-1", "tools/call", { name: "forge_pane_list" });
+    await send("seq-2", "tools/call", { name: "forge_pane_list" });
+    assert.equal(connectionCount, 1);
+
+    // Concurrent burst reuses the same single socket connection.
+    const burst = await Promise.all([
+      send("c-1", "tools/call", { name: "forge_pane_list" }),
+      send("c-2", "tools/call", { name: "forge_pane_read", arguments: { paneId: "p1" } }),
+      send("c-3", "tools/call", { name: "forge_pane_list" }),
+    ]);
+    assert.equal(burst.every((reply) => !reply.result.isError), true);
+    assert.equal(connectionCount, 1);
+
+    // Drop the socket while a call is in-flight: rejects only the dropped call, then reconnects cleanly.
+    holdNextRead = true;
+    const held = once(heldEvents, "held");
+    const droppedCall = send("drop-1", "tools/call", { name: "forge_pane_read", arguments: { paneId: "p1" } });
+    const [heldConn] = await held;
+    heldConn.destroy();
+    const droppedReply = await droppedCall;
+    assert.equal(droppedReply.result.isError, true);
+    assert.match(droppedReply.result.content[0].text, /Control socket closed unexpectedly|Cannot connect/);
+
+    const recovered = await send("rec-1", "tools/call", { name: "forge_pane_list" });
+    assert.equal(recovered.result.isError, undefined);
+    assert.deepEqual(JSON.parse(recovered.result.content[0].text), { panes: [{ id: "p1" }] });
+    assert.equal(connectionCount, 2);
+
+    // Drop the idle socket and verify the next call transparently reconnects.
+    for (const s of [...activeSockets]) s.destroy();
+    await new Promise((r) => setTimeout(r, 30));
+    const afterIdleDrop = await send("rec-2", "tools/call", { name: "forge_pane_list" });
+    assert.equal(afterIdleDrop.result.isError, undefined);
+    assert.equal(connectionCount, 3);
+
+    child.stdin.end();
+    const [code] = await once(child, "exit");
+    assert.equal(code, 0);
+  });
+
+  it("isolates per-call RPC timeouts without closing the shared control socket", { timeout: 5000 }, async (t) => {
+    const runDir = await tempDirectory(t, "mcp-timeout");
+    const socketPath = join(runDir, "control.sock");
+    let connectionCount = 0;
+    const activeSockets = new Set();
+
+    const server = createNetServer((conn) => {
+      connectionCount += 1;
+      activeSockets.add(conn);
+      conn.once("close", () => activeSockets.delete(conn));
+      let buf = "";
+      conn.setEncoding("utf8");
+      conn.on("data", (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, idx);
+          buf = buf.slice(idx + 1);
+          if (!line.trim()) continue;
+          const req = JSON.parse(line);
+          const delay = req.method === "panes.read" ? 140 : req.method === "panes.list" ? 90 : 0;
+          setTimeout(() => {
+            if (!conn.destroyed) {
+              conn.write(`${JSON.stringify({ id: req.id, ok: true, result: { method: req.method } })}\n`);
+            }
+          }, delay);
+        }
+      });
+    });
+    await new Promise((done, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, done);
+    });
+    t.after(() => new Promise((done) => {
+      server.close(done);
+      for (const s of activeSockets) s.destroy();
+    }));
+
+    const client = createControlClient(socketPath, {
+      resolveTimeoutMs: (method) => (method === "panes.read" ? 40 : 2000),
+    });
+    t.after(() => client.close());
+
+    const timedOut = client.call("panes.read", { paneId: "p1" });
+    const sibling = client.call("panes.list", {});
+    await assert.rejects(timedOut, /Control RPC panes\.read timed out after 40ms/);
+    assert.deepEqual(await sibling, { method: "panes.list" });
+    assert.equal(connectionCount, 1);
+
+    // Wait past the late reply for the timed-out call and verify the shared socket stays usable.
+    await new Promise((r) => setTimeout(r, 80));
+    assert.deepEqual(await client.call("ping", {}), { method: "ping" });
+    assert.equal(connectionCount, 1);
   });
 });
 
