@@ -313,6 +313,56 @@ describe("PTY 4-state detector", () => {
     assert.ok(capped.length <= 32 * 1024);
     assert.ok(capped.includes("row-449:"));
   });
+
+  it("matches exact 4096-char screenTail semantics across chunked ANSI, overwrites, >4096-char lines, split escapes, and OSC notices", () => {
+    // 1. Chunked ANSI output and intra-chunk / cross-chunk carriage-return + eraseLine overwrites.
+    const det = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    det.onOutput("\x1b[32mStep 1\x1b[0m\r\n\x1b[33mLoading 10%\x1b[0m\r\x1b[33mLoading 50%\x1b[0m\r");
+    det.onOutput("\x1b[K\x1b[32mDone!\x1b[0m\n\x1b[31mTemp line\x1b[2KReplaced");
+    assert.equal(det.getScreenTail(), "Step 1\nDone!\nReplaced");
+
+    // 2. Single line >4096 chars before CR or \x1b[2K evicts earlier newlines before erasing.
+    const longSingle = createPaneDetector({ isAgentPreset: true });
+    longSingle.onOutput("prefix\n" + "a".repeat(5000) + "\rfinal");
+    assert.equal(longSingle.getScreenTail(), "final");
+
+    const longEraseK = createPaneDetector({ isAgentPreset: true });
+    longEraseK.onOutput("header\n" + "b".repeat(4090));
+    // Adding 10 more chars evicts "header\n" (7 chars) before \x1b[2K runs.
+    longEraseK.onOutput("c".repeat(10) + "\x1b[2Kafter");
+    assert.equal(longEraseK.getScreenTail(), "after");
+
+    // 3. Partial eviction before eraseLine preserves the exact surviving prefix.
+    const partialEvict = createPaneDetector({ isAgentPreset: true });
+    partialEvict.onOutput("A".repeat(4096));
+    partialEvict.onOutput("\n" + "B".repeat(3000) + "\rX");
+    assert.equal(partialEvict.getScreenTail(), "A".repeat(1095) + "\nX");
+
+    // Partial eviction entirely inside a single chunk with multiple lines before eraseLine.
+    const intraChunkEvict = createPaneDetector({ isAgentPreset: true });
+    intraChunkEvict.onOutput("A".repeat(100));
+    intraChunkEvict.onOutput("B".repeat(3000) + "\n" + "C".repeat(2000) + "\n" + "D".repeat(1000) + "\rX");
+    assert.equal(intraChunkEvict.getScreenTail(), "B".repeat(1094) + "\n" + "C".repeat(2000) + "\nX");
+
+    // 4. Split CSI and OSC 9 / 777 escapes across chunk boundaries interleaved with CSI colors.
+    const oscDet = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    oscDet.onOutput("\x1b[36mWorking\x1b[0m\x1b]9;Need ");
+    assert.notEqual(oscDet.evaluate(Date.now() + 100).state, "blocked");
+    oscDet.onOutput("approval\x07\x1b[32m...\x1b[0m");
+    const osc9 = oscDet.evaluate(Date.now() + 100);
+    assert.equal(osc9.state, "blocked");
+    assert.equal(osc9.reason, "Need approval");
+    assert.equal(oscDet.getScreenTail(), "Working...");
+
+    // Clear screen resets both pending buffer and oscNotice; split OSC 777 with ST terminator works.
+    oscDet.onOutput("buffered-before-clear\x1b[2JFresh\x1b]777;notify;Paused\x1b");
+    assert.equal(oscDet.getScreenTail(), "Fresh");
+    assert.notEqual(oscDet.evaluate(Date.now() + 100).state, "blocked");
+    oscDet.onOutput("\\");
+    const osc777 = oscDet.evaluate(Date.now() + 100);
+    assert.equal(osc777.state, "blocked");
+    assert.equal(osc777.reason, "notify;Paused");
+  });
 });
 
 describe("AuthManager pairing, rotation, HTTPS cookie & device revocation", () => {
