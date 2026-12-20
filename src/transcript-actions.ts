@@ -252,10 +252,13 @@ const TOOL_LINE_KEYS = ["start_line", "startLine", "line", "offset"] as const;
 
 /**
  * Extracts a clickable workspace file target from a tool execution record.
- * Prefers full uncompacted paths from `changes` or `argumentsPretty`, falling back to `summary`.
+ * Prefers full uncompacted paths from `changes`, `fileTargetArgs`, `argumentsPretty`, or `argumentsRaw`, falling back to `summary`.
  */
 export function extractToolFileTarget(
-  call: Pick<ToolExecutionItem, "name" | "summary" | "argumentsPretty" | "changes">,
+  call: Pick<
+    ToolExecutionItem,
+    "name" | "summary" | "argumentsPretty" | "argumentsRaw" | "fileTargetArgs" | "changes"
+  >,
 ): ToolFileTarget | undefined {
   if (call.changes && call.changes.length > 0) {
     const primary = call.changes[0]!;
@@ -267,47 +270,52 @@ export function extractToolFileTarget(
 
   if (!FILE_TOOL_NAMES.has(call.name)) return undefined;
 
-  if (call.argumentsPretty) {
-    try {
-      const parsed: unknown = JSON.parse(call.argumentsPretty);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const record = parsed as Record<string, unknown>;
-        let foundPath: string | undefined;
-        for (const key of TOOL_PATH_KEYS) {
-          const val = record[key];
-          if (typeof val === "string" && val.trim()) {
-            foundPath = val.trim();
-            break;
+  let foundPath = call.fileTargetArgs?.path;
+  let foundLine = call.fileTargetArgs?.line;
+
+  if (!foundPath) {
+    const rawJson = call.argumentsPretty ?? call.argumentsRaw;
+    if (rawJson) {
+      try {
+        const parsed: unknown = JSON.parse(rawJson);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const record = parsed as Record<string, unknown>;
+          for (const key of TOOL_PATH_KEYS) {
+            const val = record[key];
+            if (typeof val === "string" && val.trim()) {
+              foundPath = val.trim();
+              break;
+            }
+          }
+          for (const key of TOOL_LINE_KEYS) {
+            const val = record[key];
+            if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+              foundLine = Math.floor(val);
+              break;
+            }
           }
         }
-        let foundLine: number | undefined;
-        for (const key of TOOL_LINE_KEYS) {
-          const val = record[key];
-          if (typeof val === "number" && Number.isFinite(val) && val > 0) {
-            foundLine = Math.floor(val);
-            break;
-          }
-        }
-        if (foundPath) {
-          const classified = classifyLinkTarget(foundPath);
-          if (classified.kind === "file") {
-            return {
-              path: classified.path,
-              ...((foundLine ?? classified.line) !== undefined ? { line: foundLine ?? classified.line } : {}),
-              openTab: "files",
-            };
-          }
-          if (looksLikeWorkspacePath(foundPath.replace(/^\.\//, ""))) {
-            return {
-              path: foundPath.replace(/^\.\//, ""),
-              ...(foundLine !== undefined ? { line: foundLine } : {}),
-              openTab: "files",
-            };
-          }
-        }
+      } catch {
+        // Fall back to summary below.
       }
-    } catch {
-      // Fall back to summary below.
+    }
+  }
+
+  if (foundPath) {
+    const classified = classifyLinkTarget(foundPath);
+    if (classified.kind === "file") {
+      return {
+        path: classified.path,
+        ...((foundLine ?? classified.line) !== undefined ? { line: foundLine ?? classified.line } : {}),
+        openTab: "files",
+      };
+    }
+    if (looksLikeWorkspacePath(foundPath.replace(/^\.\//, ""))) {
+      return {
+        path: foundPath.replace(/^\.\//, ""),
+        ...(foundLine !== undefined ? { line: foundLine } : {}),
+        openTab: "files",
+      };
     }
   }
 
