@@ -1,4 +1,6 @@
 import { batch, signal, untracked } from "nsh";
+import { computed } from "nsh";
+import { AlertDialog } from "nsh/base";
 import {
   createFileIndexCache,
   DEFAULT_FILE_INDEX_LIMIT,
@@ -109,6 +111,11 @@ export const fileWorkspaceRoot = signal<string>("");
 export const fileExpandedDirs = signal<readonly string[]>([]);
 export const selectedFilePath = signal<string | undefined>();
 export const filePreview = signal<WorkspaceFilePreviewDto | undefined>();
+export const fileEditing = signal(false);
+export const fileEditDraft = signal("");
+export const fileEditorDirty = computed(() =>
+  fileEditing() && filePreview() !== undefined && fileEditDraft() !== (filePreview()?.content ?? "")
+);
 export const pendingJumpLine = signal<number | undefined>();
 export const recentOpenedFiles = signal<readonly string[]>([]);
 export const filesLoading = signal(false);
@@ -654,7 +661,11 @@ export async function saveEditedWorkspaceFile(filePath: string, content: string)
     invalidateWorkspaceFileIndex(rootPath);
     const current = untracked(() => filePreview());
     if (current && (current.path === filePath || normalizeWorkspaceFilePath(current.path, rootPath) === normalizedPath)) {
-      filePreview.set({ ...current, path: normalizedPath, content, sizeBytes: res.sizeBytes });
+      batch(() => {
+        filePreview.set({ ...current, path: normalizedPath, content, sizeBytes: res.sizeBytes });
+        fileEditing.set(false);
+        fileEditDraft.set(content);
+      });
     }
     showToast(`已保存 ${normalizedPath.split("/").pop() ?? normalizedPath}`, { tone: "primary" });
     void refreshGitForActive({ fresh: true });
@@ -932,18 +943,106 @@ function recordRecentOpenedFile(relPath: string): void {
   recentOpenedFiles.set([cleaned, ...recentOpenedFiles().filter((p) => p !== cleaned)].slice(0, 24));
 }
 
-export async function openWorkspaceFile(path: string): Promise<void> {
+let confirmingFileDiscard: Promise<boolean> | undefined;
+
+export function startEditingWorkspaceFile(): void {
+  const preview = untracked(() => filePreview());
+  if (!preview || preview.binary || preview.truncated || !preview.path) return;
+  batch(() => {
+    fileEditDraft.set(preview.content);
+    fileEditing.set(true);
+  });
+}
+
+export function updateFileEditDraft(content: string): void {
+  if (untracked(() => fileEditing())) {
+    fileEditDraft.set(content);
+  }
+}
+
+export function clearFileEditDraft(): void {
+  batch(() => {
+    fileEditing.set(false);
+    fileEditDraft.set(untracked(() => filePreview()?.content ?? ""));
+  });
+}
+
+export async function confirmDiscardFileEdits(): Promise<boolean> {
+  if (!untracked(() => fileEditorDirty())) return true;
+  if (confirmingFileDiscard) return false;
+  const promise = (async () => {
+    const result = await AlertDialog.show({
+      title: "放弃未保存的文件修改？",
+      description: "当前文件中尚未保存的更改将会丢失。",
+      actions: [
+        { id: "stay", label: "继续编辑", role: "cancel" },
+        { id: "discard", label: "放弃修改", role: "destructive" },
+      ],
+      closeOnEscape: true,
+      closeOnBackdropPress: true,
+    });
+    return result.action === "discard";
+  })();
+  confirmingFileDiscard = promise;
+  try {
+    return await promise;
+  } finally {
+    if (confirmingFileDiscard === promise) confirmingFileDiscard = undefined;
+  }
+}
+
+export async function requestCancelFileEdit(): Promise<boolean> {
+  if (!(await confirmDiscardFileEdits())) return false;
+  clearFileEditDraft();
+  return true;
+}
+
+export async function requestCloseFilePreview(): Promise<boolean> {
+  if (!(await confirmDiscardFileEdits())) return false;
+  batch(() => {
+    filePreviewSeq += 1;
+    fileEditing.set(false);
+    fileEditDraft.set("");
+    selectedFilePath.set(undefined);
+    filePreview.set(undefined);
+    pendingJumpLine.set(undefined);
+  });
+  return true;
+}
+
+function resolveFileOpenContext(path: string) {
   const ctx = untracked(() => {
     const id = activeSessionId();
     const root = fileRootPath();
     const fallbackRoot = (root && root !== "." ? root : "") || fileWorkspaceRoot() || activeCheckoutPath();
     const useGateway = !id || isPtyThread(id) || connectionState() !== "online";
-    return { id, fallbackRoot, useGateway };
+    const currentPreview = filePreview();
+    const currentPath = currentPreview
+      ? normalizeWorkspaceFilePath(currentPreview.path, fallbackRoot)
+      : undefined;
+    const isEditing = fileEditing();
+    return { id, fallbackRoot, useGateway, currentPath, isEditing };
   });
   const normalizedPath = normalizeWorkspaceFilePath(path, ctx.fallbackRoot);
-  if (ctx.useGateway && !ctx.fallbackRoot) return;
+  return { ...ctx, normalizedPath };
+}
+
+export async function openWorkspaceFile(path: string, options?: { skipDirtyCheck?: boolean }): Promise<boolean> {
+  const ctx = resolveFileOpenContext(path);
+  const { normalizedPath } = ctx;
+  if (ctx.useGateway && !ctx.fallbackRoot) return false;
+  if (ctx.currentPath && normalizedPath === ctx.currentPath && ctx.isEditing) {
+    return true;
+  }
+  if (!options?.skipDirtyCheck) {
+    if (!(await confirmDiscardFileEdits())) return false;
+  }
   const seq = ++filePreviewSeq;
-  selectedFilePath.set(normalizedPath);
+  batch(() => {
+    fileEditing.set(false);
+    fileEditDraft.set("");
+    selectedFilePath.set(normalizedPath);
+  });
   beginFilesLoading();
   try {
     const preview: WorkspaceFilePreviewDto = ctx.useGateway
@@ -961,26 +1060,37 @@ export async function openWorkspaceFile(path: string): Promise<void> {
             fileWorkspaceRoot.set(normalizeRootPath(ctx.fallbackRoot));
           }
           filePreview.set({ ...preview, path: displayPath });
+          fileEditing.set(false);
+          fileEditDraft.set(preview.content);
           recordRecentOpenedFile(displayPath);
         });
       });
     }
+    return stillCurrent;
   } catch (error) {
     if (seq === filePreviewSeq) lastError.set(errorText(error));
+    return false;
   } finally {
     endFilesLoading();
   }
 }
 
-export async function openWorkspaceFileAtLine(path: string, line?: number): Promise<void> {
+export async function openWorkspaceFileAtLine(path: string, line?: number): Promise<boolean> {
   const normalizedLine = typeof line === "number" && Number.isFinite(line) && line > 0
     ? Math.floor(line)
     : undefined;
+  const ctx = resolveFileOpenContext(path);
+  if (ctx.useGateway && !ctx.fallbackRoot) return false;
+  const sameEditingFile = Boolean(ctx.currentPath && ctx.normalizedPath === ctx.currentPath && ctx.isEditing);
+  if (!sameEditingFile) {
+    if (!(await confirmDiscardFileEdits())) return false;
+  }
   batch(() => {
     openReview("files");
     pendingJumpLine.set(normalizedLine);
   });
-  await openWorkspaceFile(path);
+  if (sameEditingFile) return true;
+  return await openWorkspaceFile(path, { skipDirtyCheck: true });
 }
 
 export function resetFilesForSession(): void {
@@ -1007,6 +1117,8 @@ export function resetFilesForSession(): void {
         fileExpandedDirs.set([]);
         selectedFilePath.set(undefined);
         filePreview.set(undefined);
+        fileEditing.set(false);
+        fileEditDraft.set("");
         pendingJumpLine.set(undefined);
       }
       selectedDiffPath.set(undefined);

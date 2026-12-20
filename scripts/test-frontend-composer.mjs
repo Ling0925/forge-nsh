@@ -24,6 +24,7 @@ registerHooks({
 });
 
 const model = await import("../src/composer-model.ts");
+const keyboardExit = await import("../src/keyboard-exit.ts");
 
 describe("composer-model: inline-argument slash command parser", () => {
   it("parses commands with and without inline arguments cleanly", () => {
@@ -174,7 +175,7 @@ describe("composer-model: shell-style prompt history recall & captureKeys", () =
     assert.equal(downIdle.handled, false);
   });
 
-  it("computes captureKeys dynamically for Shift+Tab, history recall, and trays", () => {
+  it("computes captureKeys dynamically for Mod+Shift+M, history recall, and trays without trapping Shift+Tab", () => {
     const idleWithText = model.resolveComposerCaptureKeys({
       hasActiveTray: false,
       historyPopupOpen: false,
@@ -182,7 +183,8 @@ describe("composer-model: shell-style prompt history recall & captureKeys", () =
       composerTextLength: 10,
       recentPromptCount: 3,
     });
-    assert.deepEqual(idleWithText, ["shift+tab"]);
+    assert.deepEqual(idleWithText, ["mod+shift+m"]);
+    assert.equal(idleWithText.includes("shift+tab"), false);
 
     const emptyWithRecent = model.resolveComposerCaptureKeys({
       hasActiveTray: false,
@@ -191,7 +193,8 @@ describe("composer-model: shell-style prompt history recall & captureKeys", () =
       composerTextLength: 0,
       recentPromptCount: 3,
     });
-    assert.deepEqual(emptyWithRecent, ["shift+tab", "up"]);
+    assert.deepEqual(emptyWithRecent, ["mod+shift+m", "up"]);
+    assert.equal(emptyWithRecent.includes("shift+tab"), false);
 
     const cyclingHistory = model.resolveComposerCaptureKeys({
       hasActiveTray: false,
@@ -200,7 +203,8 @@ describe("composer-model: shell-style prompt history recall & captureKeys", () =
       composerTextLength: 12,
       recentPromptCount: 3,
     });
-    assert.deepEqual(cyclingHistory, ["shift+tab", "up", "down", "escape"]);
+    assert.deepEqual(cyclingHistory, ["mod+shift+m", "up", "down", "escape"]);
+    assert.equal(cyclingHistory.includes("shift+tab"), false);
 
     const trayOpen = model.resolveComposerCaptureKeys({
       hasActiveTray: true,
@@ -209,7 +213,58 @@ describe("composer-model: shell-style prompt history recall & captureKeys", () =
       composerTextLength: 4,
       recentPromptCount: 0,
     });
-    assert.deepEqual(trayOpen, ["shift+tab", "up", "down", "tab", "escape"]);
+    assert.deepEqual(trayOpen, ["mod+shift+m", "up", "down", "tab", "escape"]);
+    assert.equal(trayOpen.includes("shift+tab"), false);
+  });
+
+  it("matches Mod+Shift+M and WCAG 2.1.2 focus-exit shortcuts cleanly", () => {
+    const none = { shift: false, control: false, alt: false, platform: false };
+    assert.equal(
+      keyboardExit.isComposerModeToggleShortcut({ key: "M", modifiers: { ...none, platform: true, shift: true } }),
+      true,
+    );
+    assert.equal(
+      keyboardExit.isComposerModeToggleShortcut({ key: "m", modifiers: { ...none, control: true, shift: true } }),
+      true,
+    );
+    assert.equal(
+      keyboardExit.isComposerModeToggleShortcut({ key: "Tab", modifiers: { ...none, shift: true } }),
+      false,
+    );
+    assert.equal(
+      keyboardExit.isComposerModeToggleShortcut({ key: "m", modifiers: { ...none, platform: true, shift: true, alt: true } }),
+      false,
+    );
+
+    assert.deepEqual(keyboardExit.resolveFocusExitCaptureKeys(false), ["ctrl+shift+escape"]);
+    assert.deepEqual(keyboardExit.resolveFocusExitCaptureKeys(true), ["ctrl+shift+escape", "tab"]);
+
+    assert.equal(
+      keyboardExit.isPrimaryFocusExitShortcut({ key: "Escape", modifiers: { ...none, control: true, shift: true } }),
+      true,
+    );
+    assert.equal(
+      keyboardExit.isPrimaryFocusExitShortcut({ key: "Escape", modifiers: none }),
+      false,
+    );
+    assert.equal(
+      keyboardExit.isBareEscapeKey({ key: "Escape", modifiers: none }),
+      true,
+    );
+    assert.equal(
+      keyboardExit.isBareEscapeKey({ key: "Escape", modifiers: { ...none, control: true } }),
+      false,
+    );
+    assert.equal(
+      keyboardExit.isSecondaryFocusExitTab({ key: "Tab", modifiers: none }, true),
+      true,
+    );
+    assert.equal(
+      keyboardExit.isSecondaryFocusExitTab({ key: "Tab", modifiers: none }, false),
+      false,
+    );
+    assert.match(keyboardExit.formatTerminalAccessibilityLabel("zsh"), /Ctrl\+Shift\+Esc/);
+    assert.match(keyboardExit.formatEditorAccessibilityLabel("src/app.ts", true), /Ctrl\+Shift\+Esc/);
   });
 });
 
@@ -276,20 +331,23 @@ describe("composer-model: context >= 80% threshold, unconfigured CTA & paste val
 });
 
 describe("Composer & ShortcutsDialog Phase 2B wiring & design compliance", () => {
-  it("keeps src/composer-model.ts free of nsh imports and bare text-primary", async () => {
-    const src = await readFile(join(REPO_ROOT, "src/composer-model.ts"), "utf8");
-    assert.doesNotMatch(src, /from\s+["']nsh(?:\/[^"']*)?["']/);
-    assert.doesNotMatch(src, /\btext-primary(?!-foreground)\b/);
+  it("keeps src/composer-model.ts and src/keyboard-exit.ts free of nsh imports and bare text-primary", async () => {
+    for (const rel of ["src/composer-model.ts", "src/keyboard-exit.ts"]) {
+      const src = await readFile(join(REPO_ROOT, rel), "utf8");
+      assert.doesNotMatch(src, /from\s+["']nsh(?:\/[^"']*)?["']/);
+      assert.doesNotMatch(src, /\btext-primary(?!-foreground)\b/);
+    }
   });
 
-  it("wires paste, history recall, Shift+Tab, composerFocusTick, fast @mention, empty send, Ctx>=80% pill, offline reconnect, and ApprovalCard Kbd hints in Composer.tsx", async () => {
+  it("wires paste, history recall, Mod+Shift+M, composerFocusTick, fast @mention, empty send, Ctx>=80% pill, offline reconnect, and ApprovalCard Kbd hints in Composer.tsx", async () => {
     const src = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
     assert.match(src, /onPaste=\{\(event\) => void handleComposerPaste\(event\)\}/);
     assert.match(src, /pasteMaxSize=\{MAX_COMPOSER_IMAGE_BYTES\}/);
     assert.match(src, /composerFocusTick\(\)/);
     assert.match(src, /inputRef\.focus\(\)/);
     assert.match(src, /stepPromptHistory\(/);
-    assert.match(src, /event\.key === "Tab"[\s\S]*event\.modifiers\.shift/);
+    assert.match(src, /isComposerModeToggleShortcut\(event\)/);
+    assert.doesNotMatch(src, /event\.key === "Tab"\s*&&\s*event\.modifiers\.shift/);
     assert.match(src, /searchWorkspaceFilesFast\(/);
     assert.doesNotMatch(src, /gatewaySearchFiles/);
     assert.match(src, /sendOrCreateThread\(/);
@@ -315,7 +373,8 @@ describe("Composer & ShortcutsDialog Phase 2B wiring & design compliance", () =>
       "Alt [ / ]",
       "⌘/Ctrl ⇧ P",
       "⌘/Ctrl ⇧ Y / N",
-      "Shift+Tab",
+      "⌘/Ctrl ⇧ M",
+      "Ctrl+Shift+Esc",
       "↑ / ↓",
       "⌘/Ctrl V",
       "聚焦输入框",
@@ -327,6 +386,7 @@ describe("Composer & ShortcutsDialog Phase 2B wiring & design compliance", () =>
     ]) {
       assert.ok(src.includes(token), `Expected ShortcutsDialog.tsx to include "${token}"`);
     }
+    assert.equal(src.includes("Shift+Tab"), false, "ShortcutsDialog.tsx should no longer advertise Shift+Tab");
     assert.doesNotMatch(src, /\btext-primary(?!-foreground)\b/);
   });
 });

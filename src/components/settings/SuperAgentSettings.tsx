@@ -1,18 +1,32 @@
-import { effect, horizontalSizeClass, signal, Text, View } from "nsh";
+import { horizontalSizeClass, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { ariaEditProfile, permissionLabelZh } from "../../copy";
-import { errorText } from "../../format";
-import type { AgentProfile, PermissionPreference } from "../../protocol";
+import type { AgentProfile } from "../../protocol";
+import {
+  adoptSuperAgentSettings,
+  agentProfileDraft,
+  bootstrapDefaultAgentProfiles,
+  removeAgentProfile,
+  saveAgentProfile,
+  saveSuperAgentConfig,
+  startEditingAgentProfile,
+  superAgentBusy,
+  superAgentDraft,
+  superAgentError,
+  superAgentLoaded,
+  superAgentNotice,
+  toggleAgentProfileDraft,
+  updateAgentProfileDraft,
+  updateSuperAgentDraft,
+} from "../../settings";
 import {
   coreSettings,
   outboxItems,
   refreshSuperAgent,
-  saveSettings,
   settingsWritable,
   suggestions,
   superAgentState,
   workItems,
-  workspace,
 } from "../../store";
 import { textClasses } from "../../theme";
 import { Badge } from "../../ui/badge";
@@ -22,50 +36,13 @@ import { Switch } from "../../ui/switch";
 import { Field, SettingsGroup, SettingsInput } from "./SettingsControls";
 
 export function SuperAgentSettings() {
-  const busy = signal(false);
   const confirmRemoveProfileId = signal<string | undefined>();
-  const error = signal<string | undefined>();
-  const notice = signal<string | undefined>();
 
-  // Super-agent config form state
-  const enabled = signal(false);
-  const saWorkspace = signal("");
-  const routerProfileId = signal("");
-  const workerProfileId = signal("");
-  const maxWorkers = signal("2");
-  const githubLogin = signal("");
-  const githubRepos = signal("");
-  const webhookPort = signal("8787");
-  const webhookSecret = signal("");
-  const backend = signal<"local" | "board">("local");
-  const boardUrl = signal("");
-  const boardProjectId = signal("");
-  const boardAccountable = signal("");
-  const boardToken = signal("");
-
-  // Quick add/edit agent profile state
-  const addingProfile = signal(false);
-  const profileId = signal("");
-  const profileName = signal("");
-  const profileDesc = signal("");
-  const profileInstructions = signal("");
-  const profileIsolation = signal<"shared" | "worktree">("worktree");
-  const profilePermission = signal<PermissionPreference>("workspace");
-
-  effect(() => {
-    const sa = coreSettings()?.superAgent;
-    enabled.set(sa?.enabled === true);
-    saWorkspace.set(sa?.workspace ?? workspace() ?? "");
-    routerProfileId.set(sa?.routerProfileId ?? "");
-    workerProfileId.set(sa?.workerProfileId ?? "");
-    maxWorkers.set(String(sa?.maxWorkers ?? 2));
-    githubLogin.set(sa?.github?.login ?? "");
-    githubRepos.set((sa?.github?.repos ?? []).join(", "));
-    webhookPort.set(String(sa?.github?.webhook?.port ?? 8787));
-    backend.set(sa?.workItems?.backend ?? "local");
-    boardUrl.set(sa?.board?.url ?? "");
-    boardProjectId.set(sa?.board?.projectId ?? "");
-    boardAccountable.set(sa?.board?.accountable ?? "");
+  queueMicrotask(() => {
+    const current = coreSettings();
+    if (current && !superAgentLoaded()) {
+      adoptSuperAgentSettings(current);
+    }
     void refreshSuperAgent();
   });
 
@@ -73,176 +50,16 @@ export function SuperAgentSettings() {
   const controlHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
   const profiles = (): readonly AgentProfile[] => coreSettings()?.agentProfiles ?? [];
 
-  const saveProfile = async (input: {
-    id: string;
-    name: string;
-    description: string;
-    whenToUse: string;
-    instructions: string;
-    isolation: "shared" | "worktree";
-    permission: PermissionPreference;
-  }): Promise<boolean> => {
-    if (!settingsWritable() || busy()) return false;
-    const normalizedId = input.id.trim().toLowerCase();
-    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(normalizedId)) {
-      error.set("角色 ID 必须以小写字母开头，仅允许小写字母、数字、下划线或连字符（最多 64 个字符）。");
-      return false;
-    }
-    busy.set(true);
-    error.set(undefined);
-    notice.set(undefined);
-    try {
-      const existing = profiles().find((p) => p.id === normalizedId);
-      await saveSettings({
-        agent: {
-          type: "save",
-          profile: {
-            id: normalizedId,
-            name: input.name.trim(),
-            description: input.description.trim() || input.name.trim(),
-            whenToUse: input.whenToUse.trim() || input.description.trim() || input.name.trim(),
-            instructions: input.instructions.trim(),
-            enabled: true,
-            model: { mode: "inherit" },
-            permission: input.permission,
-            tools: { mode: "inherit" },
-            isolation: input.isolation,
-          },
-          expectedRevision: existing ? existing.revision : 0,
-        },
-      });
-      notice.set(`已保存角色「${input.name.trim()}」`);
-      addingProfile.set(false);
-      profileId.set("");
-      profileName.set("");
-      profileDesc.set("");
-      profileInstructions.set("");
-      return true;
-    } catch (err) {
-      error.set(errorText(err));
-      return false;
-    } finally {
-      busy.set(false);
-    }
-  };
-
-  const removeProfile = async (id: string) => {
-    if (!settingsWritable() || busy()) return;
-    const existing = profiles().find((p) => p.id === id);
-    if (!existing) return;
-    busy.set(true);
-    error.set(undefined);
-    notice.set(undefined);
-    try {
-      await saveSettings({
-        agent: {
-          type: "remove",
-          id: existing.id,
-          expectedRevision: existing.revision,
-        },
-      });
-      notice.set(`已删除角色「${existing.name}」`);
-    } catch (err) {
-      error.set(errorText(err));
-    } finally {
-      busy.set(false);
-    }
-  };
-
-  const bootstrapDefaultProfiles = async () => {
-    const okRouter = await saveProfile({
-      id: "sa-router",
-      name: "超级代理路由 (Router)",
-      description: "分诊 GitHub 事件与触发器，转化为工作项或建议。",
-      whenToUse: "路由外部 Issue、PR 与 @提及事件。",
-      instructions: "仔细分类每条 GitHub 触发事件，为 Worker 生成简明任务简报，忽略无关噪音。",
-      isolation: "shared",
-      permission: "workspace",
-    });
-    if (!okRouter) return;
-    const okWorker = await saveProfile({
-      id: "sa-worker",
-      name: "超级代理执行 (Worker)",
-      description: "在独立 Git 工作树中执行代码修改与测试任务。",
-      whenToUse: "在隔离工作树中实现修复、补充测试并发起 PR 提案。",
-      instructions: "在分配的工作树中保持变更整洁、运行验证测试，并通过 superagent_send 提交外发审批。",
-      isolation: "worktree",
-      permission: "workspace",
-    });
-    if (!okWorker) return;
-    routerProfileId.set("sa-router");
-    workerProfileId.set("sa-worker");
-    notice.set("已创建 sa-router 与 sa-worker 默认角色");
-  };
-
-  const saveSuperAgentConfig = async () => {
-    if (!settingsWritable() || busy()) return;
-    busy.set(true);
-    error.set(undefined);
-    notice.set(undefined);
-    try {
-      const repos = githubRepos()
-        .split(/[,\n]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const portNum = Number(webhookPort());
-      const workersNum = Number(maxWorkers());
-      const routerId = routerProfileId().trim().toLowerCase();
-      const workerId = workerProfileId().trim().toLowerCase();
-      if (routerId && !/^[a-z][a-z0-9_-]{0,63}$/.test(routerId)) {
-        error.set("Router 角色 ID 必须符合 ^[a-z][a-z0-9_-]{0,63}$ 格式。");
-        return;
-      }
-      if (workerId && !/^[a-z][a-z0-9_-]{0,63}$/.test(workerId)) {
-        error.set("Worker 角色 ID 必须符合 ^[a-z][a-z0-9_-]{0,63}$ 格式。");
-        return;
-      }
-      const githubConfig = {
-        ...(githubLogin().trim() ? { login: githubLogin().trim() } : {}),
-        ...(repos.length ? { repos } : {}),
-        ...(Number.isInteger(portNum) && portNum > 0 ? { webhook: { port: portNum } } : {}),
-        ...(webhookSecret().trim() ? { webhookSecret: webhookSecret().trim() } : {}),
-      };
-      const boardConfig = {
-        ...(boardUrl().trim() ? { url: boardUrl().trim() } : {}),
-        ...(boardProjectId().trim() ? { projectId: boardProjectId().trim() } : {}),
-        ...(boardAccountable().trim() ? { accountable: boardAccountable().trim() } : {}),
-        ...(boardToken().trim() ? { token: boardToken().trim() } : {}),
-      };
-      await saveSettings({
-        settings: {
-          superAgent: {
-            enabled: enabled(),
-            ...(saWorkspace().trim() ? { workspace: saWorkspace().trim() } : {}),
-            ...(routerId ? { routerProfileId: routerId } : {}),
-            ...(workerId ? { workerProfileId: workerId } : {}),
-            ...(Number.isInteger(workersNum) && workersNum > 0 ? { maxWorkers: workersNum } : {}),
-            workItems: { backend: backend() },
-            ...(Object.keys(githubConfig).length > 0 ? { github: githubConfig } : {}),
-            ...(backend() === "board" && Object.keys(boardConfig).length > 0 ? { board: boardConfig } : {}),
-          },
-        },
-      });
-      webhookSecret.set("");
-      boardToken.set("");
-      notice.set("超级代理配置已保存（重启服务后生效）。");
-    } catch (err) {
-      error.set(errorText(err));
-    } finally {
-      busy.set(false);
-    }
-  };
-
   return (
     <View class="gap-8">
-      <If when={error() !== undefined}>
+      <If when={superAgentError() !== undefined}>
         <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">
-          {error()}
+          {superAgentError()}
         </Text>
       </If>
-      <If when={notice() !== undefined}>
+      <If when={superAgentNotice() !== undefined}>
         <Text class="text-[12px] leading-4 text-accent-text">
-          {notice()}
+          {superAgentNotice()}
         </Text>
       </If>
 
@@ -270,48 +87,48 @@ export function SuperAgentSettings() {
                 size="xs"
                 icon="sparkles"
                 label="创建默认 Router 与 Worker"
-                disabled={busy() || !settingsWritable()}
-                onPress={() => void bootstrapDefaultProfiles()}
+                disabled={superAgentBusy() || !settingsWritable()}
+                onPress={() => void bootstrapDefaultAgentProfiles()}
               />
             </If>
             <Button
               variant="outline"
               size="xs"
               icon="plus"
-              label={addingProfile() ? "收起" : "新建角色"}
-              onPress={() => addingProfile.update((v) => !v)}
+              label={agentProfileDraft().open ? "收起" : "新建角色"}
+              onPress={() => toggleAgentProfileDraft()}
             />
           </View>
         )}
       >
-        <If when={addingProfile()}>
+        <If when={agentProfileDraft().open}>
           <View class="gap-3 rounded-(--radius-xl) border border-border bg-background p-4">
             <View class={isRegular() ? "flex-row gap-2" : "flex-col gap-2"}>
               <SettingsInput
-                value={profileId()}
-                onChange={(e) => profileId.set(e.value)}
+                value={agentProfileDraft().id}
+                onChange={(e) => updateAgentProfileDraft({ id: e.value })}
                 placeholder="角色 ID（如 reviewer）"
                 accessibilityLabel="角色 ID"
                 class="min-w-0 flex-1 font-mono"
               />
               <SettingsInput
-                value={profileName()}
-                onChange={(e) => profileName.set(e.value)}
+                value={agentProfileDraft().name}
+                onChange={(e) => updateAgentProfileDraft({ name: e.value })}
                 placeholder="显示名称"
                 accessibilityLabel="角色显示名称"
                 class="min-w-0 flex-1"
               />
             </View>
             <SettingsInput
-              value={profileDesc()}
-              onChange={(e) => profileDesc.set(e.value)}
+              value={agentProfileDraft().description}
+              onChange={(e) => updateAgentProfileDraft({ description: e.value })}
               placeholder="角色职责简介"
               accessibilityLabel="角色职责简介"
             />
             <Input
               multiline
-              value={profileInstructions()}
-              onChange={(e) => profileInstructions.set(e.value)}
+              value={agentProfileDraft().instructions}
+              onChange={(e) => updateAgentProfileDraft({ instructions: e.value })}
               placeholder="系统指令（Prompt）…"
               accessibilityLabel="系统指令"
               class="min-h-[64px] rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
@@ -321,36 +138,36 @@ export function SuperAgentSettings() {
               <View class="flex-row flex-wrap items-center gap-2">
                 <View class="flex-row gap-1">
                   <Button
-                    variant={profileIsolation() === "worktree" ? "secondary" : "ghost"}
+                    variant={agentProfileDraft().isolation === "worktree" ? "secondary" : "ghost"}
                     size="xs"
                     label="独立工作树"
-                    onPress={() => profileIsolation.set("worktree")}
+                    onPress={() => updateAgentProfileDraft({ isolation: "worktree" })}
                   />
                   <Button
-                    variant={profileIsolation() === "shared" ? "secondary" : "ghost"}
+                    variant={agentProfileDraft().isolation === "shared" ? "secondary" : "ghost"}
                     size="xs"
                     label="共享工作区"
-                    onPress={() => profileIsolation.set("shared")}
+                    onPress={() => updateAgentProfileDraft({ isolation: "shared" })}
                   />
                 </View>
                 <View class="flex-row gap-1">
                   <Button
-                    variant={profilePermission() === "readonly" ? "secondary" : "ghost"}
+                    variant={agentProfileDraft().permission === "readonly" ? "secondary" : "ghost"}
                     size="xs"
                     label="只读"
-                    onPress={() => profilePermission.set("readonly")}
+                    onPress={() => updateAgentProfileDraft({ permission: "readonly" })}
                   />
                   <Button
-                    variant={profilePermission() === "workspace" ? "secondary" : "ghost"}
+                    variant={agentProfileDraft().permission === "workspace" ? "secondary" : "ghost"}
                     size="xs"
                     label="询问"
-                    onPress={() => profilePermission.set("workspace")}
+                    onPress={() => updateAgentProfileDraft({ permission: "workspace" })}
                   />
                   <Button
-                    variant={profilePermission() === "unrestricted" ? "secondary" : "ghost"}
+                    variant={agentProfileDraft().permission === "unrestricted" ? "secondary" : "ghost"}
                     size="xs"
                     label="自动"
-                    onPress={() => profilePermission.set("unrestricted")}
+                    onPress={() => updateAgentProfileDraft({ permission: "unrestricted" })}
                   />
                 </View>
               </View>
@@ -358,16 +175,24 @@ export function SuperAgentSettings() {
                 variant="primary"
                 size="xs"
                 label="保存角色"
-                disabled={!profileId().trim() || !profileName().trim() || !profileInstructions().trim() || busy()}
-                onPress={() => void saveProfile({
-                  id: profileId().trim(),
-                  name: profileName().trim(),
-                  description: profileDesc().trim() || profileName().trim(),
-                  whenToUse: profileDesc().trim() || profileName().trim(),
-                  instructions: profileInstructions().trim(),
-                  isolation: profileIsolation(),
-                  permission: profilePermission(),
-                })}
+                disabled={
+                  !agentProfileDraft().id.trim() ||
+                  !agentProfileDraft().name.trim() ||
+                  !agentProfileDraft().instructions.trim() ||
+                  superAgentBusy()
+                }
+                onPress={() => {
+                  const p = agentProfileDraft();
+                  void saveAgentProfile({
+                    id: p.id.trim(),
+                    name: p.name.trim(),
+                    description: p.description.trim() || p.name.trim(),
+                    whenToUse: p.description.trim() || p.name.trim(),
+                    instructions: p.instructions.trim(),
+                    isolation: p.isolation,
+                    permission: p.permission,
+                  });
+                }}
               />
             </View>
           </View>
@@ -394,17 +219,8 @@ export function SuperAgentSettings() {
                       variant="ghost"
                       size="icon"
                       class="shrink-0"
-                      disabled={busy()}
-                      onPress={() => {
-                        const p = profile();
-                        profileId.set(p.id);
-                        profileName.set(p.name);
-                        profileDesc.set(p.description);
-                        profileInstructions.set(p.instructions);
-                        profileIsolation.set(p.isolation);
-                        profilePermission.set(p.permission);
-                        addingProfile.set(true);
-                      }}
+                      disabled={superAgentBusy()}
+                      onPress={() => startEditingAgentProfile(profile())}
                       accessibilityLabel={ariaEditProfile(profile().name)}
                       tooltip="编辑角色"
                     >
@@ -417,7 +233,7 @@ export function SuperAgentSettings() {
                           variant="ghost"
                           size="icon"
                           class="shrink-0"
-                          disabled={busy()}
+                          disabled={superAgentBusy()}
                           onPress={() => confirmRemoveProfileId.set(profile().id)}
                           accessibilityLabel={`删除角色 ${profile().name}`}
                           tooltip="删除角色"
@@ -431,10 +247,10 @@ export function SuperAgentSettings() {
                         variant="danger"
                         size="xs"
                         label="确认删除"
-                        disabled={busy()}
+                        disabled={superAgentBusy()}
                         onPress={() => {
                           confirmRemoveProfileId.set(undefined);
-                          void removeProfile(profile().id);
+                          void removeAgentProfile(profile().id);
                         }}
                       />
                     </If>
@@ -451,16 +267,16 @@ export function SuperAgentSettings() {
           title="超级代理配置"
           actions={(
             <Switch
-              checked={enabled()}
-              label={enabled() ? "已启用" : "已停用"}
-              onChange={(val) => enabled.set(val)}
+              checked={superAgentDraft().enabled}
+              label={superAgentDraft().enabled ? "已启用" : "已停用"}
+              onChange={(val) => updateSuperAgentDraft({ enabled: val })}
             />
           )}
         >
           <Field label="Git 工作区路径">
             <SettingsInput
-              value={saWorkspace()}
-              onChange={(e) => saWorkspace.set(e.value)}
+              value={superAgentDraft().workspace}
+              onChange={(e) => updateSuperAgentDraft({ workspace: e.value })}
               placeholder="Git 仓库绝对路径"
               accessibilityLabel="Git 工作区路径"
               class="font-mono"
@@ -470,8 +286,8 @@ export function SuperAgentSettings() {
             <View class="min-w-0 flex-1">
               <Field label="Router 角色 ID">
                 <SettingsInput
-                  value={routerProfileId()}
-                  onChange={(e) => routerProfileId.set(e.value)}
+                  value={superAgentDraft().routerProfileId}
+                  onChange={(e) => updateSuperAgentDraft({ routerProfileId: e.value })}
                   placeholder="Router 角色 ID"
                   accessibilityLabel="Router 角色 ID"
                   class="font-mono"
@@ -481,8 +297,8 @@ export function SuperAgentSettings() {
             <View class="min-w-0 flex-1">
               <Field label="Worker 角色 ID">
                 <SettingsInput
-                  value={workerProfileId()}
-                  onChange={(e) => workerProfileId.set(e.value)}
+                  value={superAgentDraft().workerProfileId}
+                  onChange={(e) => updateSuperAgentDraft({ workerProfileId: e.value })}
                   placeholder="Worker 角色 ID"
                   accessibilityLabel="Worker 角色 ID"
                   class="font-mono"
@@ -492,8 +308,8 @@ export function SuperAgentSettings() {
             <View class={isRegular() ? "w-28" : "w-full"}>
               <Field label="最大并发数">
                 <SettingsInput
-                  value={maxWorkers()}
-                  onChange={(e) => maxWorkers.set(e.value)}
+                  value={superAgentDraft().maxWorkers}
+                  onChange={(e) => updateSuperAgentDraft({ maxWorkers: e.value })}
                   placeholder="2"
                   accessibilityLabel="最大 Worker 并发数"
                   class="font-mono tabular-nums"
@@ -505,8 +321,8 @@ export function SuperAgentSettings() {
             <View class="min-w-0 flex-1">
               <Field label="GitHub 账号">
                 <SettingsInput
-                  value={githubLogin()}
-                  onChange={(e) => githubLogin.set(e.value)}
+                  value={superAgentDraft().githubLogin}
+                  onChange={(e) => updateSuperAgentDraft({ githubLogin: e.value })}
                   placeholder="GitHub 用户名"
                   accessibilityLabel="GitHub 账号"
                   class="font-mono"
@@ -516,8 +332,8 @@ export function SuperAgentSettings() {
             <View class={isRegular() ? "w-32" : "w-full"}>
               <Field label="Webhook 端口">
                 <SettingsInput
-                  value={webhookPort()}
-                  onChange={(e) => webhookPort.set(e.value)}
+                  value={superAgentDraft().webhookPort}
+                  onChange={(e) => updateSuperAgentDraft({ webhookPort: e.value })}
                   placeholder="8787"
                   accessibilityLabel="Webhook 监听端口"
                   class="font-mono tabular-nums"
@@ -527,8 +343,8 @@ export function SuperAgentSettings() {
           </View>
           <Field label="监听仓库列表">
             <SettingsInput
-              value={githubRepos()}
-              onChange={(e) => githubRepos.set(e.value)}
+              value={superAgentDraft().githubRepos}
+              onChange={(e) => updateSuperAgentDraft({ githubRepos: e.value })}
               placeholder="GitHub 仓库（owner/repo，逗号分隔）"
               accessibilityLabel="监听的 GitHub 仓库列表"
               class="font-mono"
@@ -537,8 +353,8 @@ export function SuperAgentSettings() {
           <Field label="Webhook 密钥">
             <SettingsInput
               masked
-              value={webhookSecret()}
-              onChange={(e) => webhookSecret.set(e.value)}
+              value={superAgentDraft().webhookSecret}
+              onChange={(e) => updateSuperAgentDraft({ webhookSecret: e.value })}
               placeholder={coreSettings()?.superAgent?.github?.hasWebhookSecret ? "Webhook 密钥（已保存，留空则保持不变）" : "输入 GitHub Webhook 密钥"}
               accessibilityLabel="GitHub Webhook 密钥"
               class="font-mono"
@@ -548,39 +364,39 @@ export function SuperAgentSettings() {
           <View class="flex-row items-center gap-2 pt-1">
             <Text class={textClasses.secondary}>工作项存储后端：</Text>
             <Button
-              variant={backend() === "local" ? "secondary" : "ghost"}
+              variant={superAgentDraft().backend === "local" ? "secondary" : "ghost"}
               size="xs"
               label="本地存储"
-              onPress={() => backend.set("local")}
+              onPress={() => updateSuperAgentDraft({ backend: "local" })}
             />
             <Button
-              variant={backend() === "board" ? "secondary" : "ghost"}
+              variant={superAgentDraft().backend === "board" ? "secondary" : "ghost"}
               size="xs"
               label="forge-board"
-              onPress={() => backend.set("board")}
+              onPress={() => updateSuperAgentDraft({ backend: "board" })}
             />
           </View>
 
-          <If when={backend() === "board"}>
+          <If when={superAgentDraft().backend === "board"}>
             <View class="gap-2.5 border-l-2 border-border pl-4">
               <SettingsInput
-                value={boardUrl()}
-                onChange={(e) => boardUrl.set(e.value)}
+                value={superAgentDraft().boardUrl}
+                onChange={(e) => updateSuperAgentDraft({ boardUrl: e.value })}
                 placeholder="看板服务 URL"
                 accessibilityLabel="看板服务 URL"
                 class="font-mono"
               />
               <View class={isRegular() ? "flex-row gap-2" : "flex-col gap-2"}>
                 <SettingsInput
-                  value={boardProjectId()}
-                  onChange={(e) => boardProjectId.set(e.value)}
+                  value={superAgentDraft().boardProjectId}
+                  onChange={(e) => updateSuperAgentDraft({ boardProjectId: e.value })}
                   placeholder="项目 ID"
                   accessibilityLabel="看板项目 ID"
                   class="min-w-0 flex-1 font-mono"
                 />
                 <SettingsInput
-                  value={boardAccountable()}
-                  onChange={(e) => boardAccountable.set(e.value)}
+                  value={superAgentDraft().boardAccountable}
+                  onChange={(e) => updateSuperAgentDraft({ boardAccountable: e.value })}
                   placeholder="负责人 ID"
                   accessibilityLabel="看板负责人 ID"
                   class="min-w-0 flex-1 font-mono"
@@ -588,8 +404,8 @@ export function SuperAgentSettings() {
               </View>
               <SettingsInput
                 masked
-                value={boardToken()}
-                onChange={(e) => boardToken.set(e.value)}
+                value={superAgentDraft().boardToken}
+                onChange={(e) => updateSuperAgentDraft({ boardToken: e.value })}
                 placeholder={coreSettings()?.superAgent?.board?.hasToken ? "看板令牌（已保存）" : "输入看板 API 令牌"}
                 accessibilityLabel="看板 API 令牌"
                 class={`${controlHeightClass()} font-mono`}
@@ -602,9 +418,9 @@ export function SuperAgentSettings() {
               variant="primary"
               size="sm"
               icon="check"
-              label={busy() ? "保存中…" : "保存超级代理设置"}
-              busy={busy()}
-              disabled={busy() || !settingsWritable()}
+              label={superAgentBusy() ? "保存中…" : "保存超级代理设置"}
+              busy={superAgentBusy()}
+              disabled={superAgentBusy() || !settingsWritable()}
               onPress={() => void saveSuperAgentConfig()}
             />
           </View>

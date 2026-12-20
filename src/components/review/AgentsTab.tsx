@@ -11,7 +11,7 @@ import {
 import { attentionDotClass } from "../../fleet";
 import { clampText, compactPath, formatTime, shortId, statusLabel } from "../../format";
 import { attachHerdrTerminal, herdrAvailable, herdrTerminals, integrationsBusy, refreshHerdr } from "../../integrations";
-import { closePane, focusPane, panesForThread, ptyBusy, restartPaneById, settlePaneById, spawnThreadPane } from "../../pty-store";
+import { closePane, focusPane, isPaneBusy, panesForThread, ptyBusy, restartPaneById, settlePaneById, spawnThreadPane } from "../../pty-store";
 import {
   activeAdvisorRequests,
   activeSessionId,
@@ -33,11 +33,17 @@ import { focusRingClass, motionClasses, textClasses } from "../../theme";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
+import { InlineConfirm } from "../../ui/inline-confirm";
 
 export function AgentsTab() {
   const advisorDrafts = signal<Record<string, string>>({});
+  const confirmClosePaneId = signal<string | undefined>();
   effect(() => {
     void refreshHerdr();
+  });
+  effect(() => {
+    activeSessionId();
+    confirmClosePaneId.set(undefined);
   });
 
   const draftFor = (reqId: string) => advisorDrafts()[reqId] ?? "";
@@ -191,7 +197,7 @@ export function AgentsTab() {
             <Each of={panesForThread(activeSessionId())} key={(p) => p.id}>
               {(pane) => (
                 <View class="gap-1.5 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2.5">
-                  <View class="flex-row items-center justify-between gap-2">
+                  <View class="flex-row flex-wrap items-center justify-between gap-2">
                     <BaseButton
                       onPress={() => focusPane(pane().id, "split")}
                       class="min-w-0 flex-1 flex-row items-center gap-2"
@@ -201,7 +207,7 @@ export function AgentsTab() {
                         {pane().title}
                       </Text>
                     </BaseButton>
-                    <View class="flex-row items-center gap-1">
+                    <View class="flex-row flex-wrap items-center gap-1">
                       <If when={pane().exited === true}>
                         <Button
                           variant="ghost"
@@ -219,14 +225,19 @@ export function AgentsTab() {
                           onPress={() => void settlePaneById(pane().id)}
                         />
                       </If>
-                      <Button
+                      <InlineConfirm
+                        armed={confirmClosePaneId() === pane().id}
+                        onArmedChange={(armed) => confirmClosePaneId.set(armed ? pane().id : undefined)}
                         variant="ghost"
                         size="icon"
-                        onPress={() => void closePane(pane().id)}
+                        confirmSize="xs"
+                        confirmLabel="确认关闭"
+                        busy={isPaneBusy(pane().id)}
+                        disabled={isPaneBusy(pane().id)}
                         accessibilityLabel={ariaKillPane(pane().title)}
-                      >
-                        <Icon name="close" size="xs" tone="muted" />
-                      </Button>
+                        triggerChildren={<Icon name="close" size="xs" tone="muted" />}
+                        onConfirm={() => void closePane(pane().id)}
+                      />
                     </View>
                   </View>
                   <Text class="font-mono text-[12px] leading-4 text-muted-foreground tabular-nums" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
