@@ -97,36 +97,94 @@ export function createPaneDetector({ isAgentPreset, hasInitialCommand = false })
   let exitCode = null;
   let oscNotice = "";
 
-  function eraseLine() {
-    screenTail = screenTail.slice(0, screenTail.lastIndexOf("\n") + 1);
-    carriageReturn = false;
-  }
-
   function onOutput(rawText) {
     if (!rawText) return;
     lastOutputAt = Date.now();
     unsettledOutput = true;
     const text = partialEscape + rawText;
     partialEscape = "";
+    const pending = [];
+    let pendingLen = 0;
+
+    function eraseLine() {
+      const evicted = Math.max(0, screenTail.length + pendingLen - 4096);
+      let afterLen = 0;
+      let nlIndex = -1;
+      for (let i = pending.length - 1; i >= 0; i -= 1) {
+        if (pending[i] === "\n") {
+          nlIndex = i;
+          break;
+        }
+        afterLen += pending[i].length;
+      }
+
+      if (nlIndex >= 0) {
+        if (afterLen >= 4096) {
+          screenTail = "";
+          pending.length = 0;
+          pendingLen = 0;
+        } else {
+          pending.length = nlIndex + 1;
+          pendingLen -= afterLen;
+          if (evicted > 0) {
+            if (evicted < screenTail.length) {
+              screenTail = screenTail.slice(evicted);
+            } else {
+              let drop = evicted - screenTail.length;
+              screenTail = "";
+              pendingLen -= drop;
+              let startIdx = 0;
+              while (startIdx < pending.length && drop >= pending[startIdx].length) {
+                drop -= pending[startIdx].length;
+                startIdx += 1;
+              }
+              if (startIdx > 0) pending.splice(0, startIdx);
+              if (drop > 0 && pending.length > 0) pending[0] = pending[0].slice(drop);
+            }
+          }
+        }
+      } else {
+        const lastNl = screenTail.lastIndexOf("\n");
+        screenTail = lastNl >= evicted ? screenTail.slice(evicted, lastNl + 1) : "";
+        pending.length = 0;
+        pendingLen = 0;
+      }
+      carriageReturn = false;
+    }
+
     for (const [token, incomplete] of text.matchAll(SCREEN_TOKEN_RE)) {
       if (incomplete) {
         // A control string should never retain an unbounded amount of output.
         partialEscape = incomplete.length <= 4096 ? incomplete : "";
       } else if (token === "\x1b[2J" || token === "\x1b[3J") {
         screenTail = "";
+        pending.length = 0;
+        pendingLen = 0;
         carriageReturn = false;
         oscNotice = "";
       } else if (token === "\x1b[2K" || (carriageReturn && /^\x1b\[0?K$/.test(token))) {
         eraseLine();
       } else if (token.startsWith("\x1b")) {
-        const notice = token.match(OSC_NOTIFY_RE)?.[1];
-        if (notice) oscNotice = notice.trim().slice(0, 48);
+        if (token.charCodeAt(1) === 0x5d) {
+          const notice = token.match(OSC_NOTIFY_RE)?.[1];
+          if (notice) oscNotice = notice.trim().slice(0, 48);
+        }
       } else if (token === "\r") {
         carriageReturn = true;
       } else {
         if (carriageReturn && token !== "\n") eraseLine();
         carriageReturn = false;
-        screenTail = (screenTail + token).slice(-4096);
+        pending.push(token);
+        pendingLen += token.length;
+      }
+    }
+
+    if (pendingLen > 0) {
+      if (pendingLen >= 4096) {
+        screenTail = pending.join("").slice(-4096);
+      } else {
+        const keep = 4096 - pendingLen;
+        screenTail = (screenTail.length > keep ? screenTail.slice(-keep) : screenTail) + pending.join("");
       }
     }
     if (!isAgentPreset && !fgIsShell) hadWork = true;
