@@ -6,6 +6,7 @@ export { Checkbox, type UiCheckboxProps } from "./checkbox";
 export { RowContextMenu, type RowContextMenuProps } from "./context-menu";
 export { EmptyState, type EmptyStateProps } from "./empty-state";
 export { Icon, type IconName, type IconProps, type IconSize, type IconTone } from "./icon";
+export { InlineConfirm, type InlineConfirmProps } from "./inline-confirm";
 export { Kbd, type KbdProps } from "./kbd";
 export { CascadeMenu, type CascadeMenuItem } from "./menu";
 export { OtpCodeInput, type OtpCodeInputProps } from "./otp-input";

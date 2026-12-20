@@ -186,7 +186,7 @@ export function resolveComposerCaptureKeys(options: {
   readonly composerTextLength: number;
   readonly recentPromptCount: number;
 }): readonly string[] {
-  const keys: string[] = ["shift+tab"];
+  const keys: string[] = ["mod+shift+m"];
   const canRecallUp = options.recentPromptCount > 0 && (options.composerTextLength === 0 || options.promptHistoryIndex >= 0);
   const canRecallDown = options.promptHistoryIndex >= 0;
 
