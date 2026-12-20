@@ -1,9 +1,10 @@
-import { horizontalSizeClass, keymap, Scroll, setColorScheme, Text, View } from "nsh";
+import { horizontalSizeClass, keymap, Scroll, setColorScheme, Text, View, type ViewRef } from "nsh";
 import { ARIA_LABELS, ariaOpenSettingsSection } from "../copy";
 import { prepareSettingsPage, requestCloseSettings, seedSettingsFormsFromCache } from "../settings";
 import {
   connectionState,
   coreSettings,
+  focusComposer,
   settingsLoadError,
   settingsLoadState,
   settingsOpen,
@@ -11,10 +12,17 @@ import {
   type SettingsSection,
 } from "../store";
 import { textClasses } from "../theme";
-import { Badge, type BadgeTone } from "../ui/badge";
-import { Button } from "../ui/button";
-import { Icon, type IconName } from "../ui/icon";
-import { Surface } from "../ui/surface";
+import {
+  Badge,
+  type BadgeTone,
+  Button,
+  hasOpenOverlay,
+  Icon,
+  type IconName,
+  requestPendingFocusReturn,
+  scheduleFocus,
+  Surface,
+} from "../ui";
 import { GeneralSettings } from "./settings/GeneralSettings";
 import { IntegrationsSettings } from "./settings/IntegrationsSettings";
 import { ProviderSettings } from "./settings/ProviderSettings";
@@ -100,10 +108,11 @@ async function handleCloseSettings(): Promise<void> {
   await requestCloseSettings();
   if (!settingsOpen()) {
     setColorScheme(coreSettings()?.theme ?? "system");
+    requestPendingFocusReturn("settings", focusComposer);
   }
 }
 
-function SettingsRail() {
+function SettingsRail(props: { backButtonRef?: (ref: ViewRef) => void }) {
   return (
     <View
       class="h-full border-r border-border-subtle bg-sidebar py-4"
@@ -113,6 +122,7 @@ function SettingsRail() {
     >
       <View class="gap-3 px-4">
         <Button
+          ref={(el) => props.backButtonRef?.(el)}
           variant="ghost"
           size="xs"
           icon="arrow-left"
@@ -170,12 +180,13 @@ function SettingsContentHeader() {
   );
 }
 
-function CompactSettingsHeader() {
+function CompactSettingsHeader(props: { backButtonRef?: (ref: ViewRef) => void }) {
   const badge = () => statusBadge();
   return (
     <View class="gap-2 border-b border-border-subtle bg-background px-3 py-2">
       <View class="flex-row items-center justify-between gap-2">
         <Button
+          ref={(el) => props.backButtonRef?.(el)}
           variant="ghost"
           size="xs"
           icon="arrow-left"
@@ -239,16 +250,24 @@ function CompactSettingsHeader() {
 }
 
 export function SettingsScreen() {
+  let backButtonRef: ViewRef | undefined;
   queueMicrotask(() => {
     seedSettingsFormsFromCache();
     void prepareSettingsPage();
   });
-  keymap.bind("escape", () => void handleCloseSettings());
+  scheduleFocus(() => backButtonRef, { shouldFocus: () => settingsOpen() });
+  keymap.bind("escape", () => {
+    if (hasOpenOverlay()) return;
+    void handleCloseSettings();
+  });
   const isRegular = () => horizontalSizeClass() === "regular";
   return (
     <View class={`h-full w-full overflow-hidden bg-background ${isRegular() ? "flex-row" : "flex-col"}`}>
-      <If when={isRegular()} else={<CompactSettingsHeader />}>
-        <SettingsRail />
+      <If
+        when={isRegular()}
+        else={<CompactSettingsHeader backButtonRef={(ref) => { backButtonRef = ref; }} />}
+      >
+        <SettingsRail backButtonRef={(ref) => { backButtonRef = ref; }} />
       </If>
 
       <View class="min-h-0 min-w-0 flex-1 bg-background">

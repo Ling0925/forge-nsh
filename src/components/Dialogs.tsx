@@ -1,26 +1,26 @@
-import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Dialog, Input } from "nsh/base";
+import { effect, horizontalSizeClass, type InputRef, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { Button as BaseButton, Input } from "nsh/base";
 import { compactPath, errorText } from "../format";
-import { computeModalLayout } from "../header-model";
 import type { WorkspaceDirectoryPage } from "../protocol";
 import {
   browseDirectories,
   createSession,
+  focusComposer,
   registerWorkspace,
   renameSession,
   renameTargetSessionId,
   sessions,
   viewportHeight,
-  viewportWidth,
   workspaceBrowserOpen,
 } from "../store";
-import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, textClasses } from "../theme";
-import { Button, EmptyState, Icon } from "../ui";
+import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
+import { Button, EmptyState, Icon, ModalDialog } from "../ui";
 
 export function WorkspaceBrowserDialog() {
   const page = signal<WorkspaceDirectoryPage | undefined>();
   const loading = signal(false);
   const error = signal<string | undefined>();
+  let closeButtonRef: ViewRef | undefined;
 
   const loadPath = async (targetPath?: string) => {
     loading.set(true);
@@ -55,37 +55,36 @@ export function WorkspaceBrowserDialog() {
 
   const isRegular = () => horizontalSizeClass() === "regular";
   const tight = () => !isRegular() || viewportHeight() < 760;
-  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
-    preferredMaxWidth: 540,
-    preferredTopMargin: 48,
-    preferredScrollMaxHeight: 280,
-    chromeHeight: tight() ? 204 : 236,
-  });
 
   return (
-    <Dialog
+    <ModalDialog
       open={workspaceBrowserOpen()}
-      animation="fade"
       accessibilityLabel="添加工作区目录"
-      onOpenChange={(event) => {
-        if (!event.open) close();
-      }}
-      backdropClass={modalScrimClass}
-      class="mx-auto"
-      style={{
-        width: modal().dialogWidth,
-        maxWidth: modal().dialogWidth,
-        marginTop: modal().marginTop,
-        marginBottom: modal().marginBottom,
-      }}
+      onClose={close}
+      initialFocusRef={() => closeButtonRef}
+      focusScope="workspace-browser"
+      fallbackFocus={focusComposer}
+      layout={() => ({
+        preferredMaxWidth: 540,
+        preferredTopMargin: 48,
+        preferredScrollMaxHeight: 280,
+        chromeHeight: tight() ? 204 : 236,
+      })}
     >
+      {(modal) => (
       <View
         class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${tight() ? "gap-3.5 p-4" : "gap-5 p-6"}`}
-        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-3">
           <Text class={textClasses.heading}>添加工作区</Text>
-          <Button variant="ghost" size="icon" onPress={close} accessibilityLabel="关闭窗口">
+          <Button
+            ref={(el) => { closeButtonRef = el; }}
+            variant="ghost"
+            size="icon"
+            onPress={close}
+            accessibilityLabel="关闭窗口"
+          >
             <Icon name="close" size="sm" tone="muted" />
           </Button>
         </View>
@@ -115,7 +114,7 @@ export function WorkspaceBrowserDialog() {
           </Text>
         </If>
 
-        <Scroll class="w-full min-w-0" style={{ maxHeight: modal().scrollMaxHeight }} contentClass="gap-1 pb-2">
+        <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-1 pb-2">
           <If
             when={(page()?.directories.length ?? 0) > 0}
             else={(
@@ -166,13 +165,15 @@ export function WorkspaceBrowserDialog() {
           />
         </View>
       </View>
-    </Dialog>
+      )}
+    </ModalDialog>
   );
 }
 
 export function RenameThreadDialog() {
   const isRegular = () => horizontalSizeClass() === "regular";
   const draft = signal("");
+  let inputRef: InputRef | undefined;
 
   effect(() => {
     const id = renameTargetSessionId();
@@ -191,36 +192,29 @@ export function RenameThreadDialog() {
     await renameSession(id, title);
   };
 
-  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
-    preferredMaxWidth: 440,
-    preferredTopMargin: 72,
-    preferredScrollMaxHeight: 160,
-    chromeHeight: 180,
-  });
-
   return (
-    <Dialog
+    <ModalDialog
       open={renameTargetSessionId() !== undefined}
-      animation="fade"
       accessibilityLabel="重命名线程"
-      onOpenChange={(event) => {
-        if (!event.open) close();
-      }}
-      backdropClass={modalScrimClass}
-      class="mx-auto"
-      style={{
-        width: modal().dialogWidth,
-        maxWidth: modal().dialogWidth,
-        marginTop: modal().marginTop,
-        marginBottom: modal().marginBottom,
+      onClose={close}
+      initialFocusRef={() => inputRef}
+      focusScope="rename-thread"
+      fallbackFocus={focusComposer}
+      layout={{
+        preferredMaxWidth: 440,
+        preferredTopMargin: 72,
+        preferredScrollMaxHeight: 160,
+        chromeHeight: 180,
       }}
     >
+      {(modal) => (
       <View
-        class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${modal().compact ? "gap-4 p-4" : "gap-5 p-6"}`}
-        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
+        class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${modal.compact ? "gap-4 p-4" : "gap-5 p-6"}`}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <Text class={textClasses.heading}>重命名线程</Text>
         <Input
+          ref={(el) => { inputRef = el; }}
           autoFocus
           value={draft()}
           onChange={(event) => draft.set(event.value)}
@@ -240,6 +234,7 @@ export function RenameThreadDialog() {
           />
         </View>
       </View>
-    </Dialog>
+      )}
+    </ModalDialog>
   );
 }

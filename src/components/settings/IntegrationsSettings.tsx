@@ -25,9 +25,7 @@ import {
 } from "../../integrations";
 import { closeSettings } from "../../store";
 import { textClasses } from "../../theme";
-import { Badge } from "../../ui/badge";
-import { Button } from "../../ui/button";
-import { Icon } from "../../ui/icon";
+import { Badge, Button, InlineConfirm } from "../../ui";
 import { SettingsInput } from "./SettingsControls";
 
 export function IntegrationsSettings() {
@@ -183,33 +181,22 @@ export function IntegrationsSettings() {
                         disabled={integrationsBusy()}
                         onPress={() => void toggleMcpServer(server().id, !server().enabled)}
                       />
-                      <If
-                        when={confirmRemoveMcpId() === server().id}
-                        else={(
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            class="shrink-0"
-                            disabled={integrationsBusy()}
-                            onPress={() => confirmRemoveMcpId.set(server().id)}
-                            accessibilityLabel={`移除 MCP 服务 ${server().label}`}
-                          >
-                            <Icon name="close" size="xs" tone="danger" />
-                          </Button>
-                        )}
-                      >
-                        <Button variant="ghost" size="xs" label="取消" onPress={() => confirmRemoveMcpId.set(undefined)} />
-                        <Button
-                          variant="danger"
-                          size="xs"
-                          label="确认移除"
-                          disabled={integrationsBusy()}
-                          onPress={() => {
-                            confirmRemoveMcpId.set(undefined);
-                            void removeMcpServer(server().id);
-                          }}
-                        />
-                      </If>
+                      <InlineConfirm
+                        confirming={confirmRemoveMcpId() === server().id}
+                        onConfirmingChange={(next) => confirmRemoveMcpId.set(next ? server().id : undefined)}
+                        disabled={integrationsBusy()}
+                        triggerVariant="ghost"
+                        triggerSize="icon"
+                        triggerClass="shrink-0"
+                        triggerIcon="close"
+                        triggerIconTone="danger"
+                        triggerAccessibilityLabel={`移除 MCP 服务 ${server().label}`}
+                        confirmLabel="确认移除"
+                        actionSize="xs"
+                        onConfirm={() => {
+                          void removeMcpServer(server().id);
+                        }}
+                      />
                     </View>
                   </View>
                 );

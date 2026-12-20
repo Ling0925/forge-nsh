@@ -1,9 +1,8 @@
-import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Dialog, Input } from "nsh/base";
+import { effect, horizontalSizeClass, type InputRef, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ariaRemoveFolder } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { compactPath, errorText } from "../format";
-import { computeModalLayout } from "../header-model";
 import type { WorkspaceDirectoryPage } from "../protocol";
 import {
   allWorkspaces,
@@ -11,21 +10,18 @@ import {
   connectInfo,
   connectionState,
   editingProjectId,
+  focusComposer,
   projectById,
   projectDialogOpen,
   projectsBusy,
   removeProject,
   saveProject,
   viewportHeight,
-  viewportWidth,
   workspace,
 } from "../store";
-import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
-import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
-import { Checkbox } from "../ui/checkbox";
-import { Icon } from "../ui/icon";
+import { Badge, Button, Checkbox, Icon, ModalDialog, restoreFocus, scheduleFocus } from "../ui";
 
 function slugifyProjectId(name: string): string {
   const cleaned = name
@@ -61,6 +57,10 @@ export function ProjectDialog() {
   // Two-step delete confirmation.
   const confirmDelete = signal(false);
   const deleteMemory = signal(false);
+  let nameInputRef: InputRef | undefined;
+  let browseDoneButtonRef: ViewRef | undefined;
+  let primaryBrowseButtonRef: ViewRef | undefined;
+  let additionalBrowseButtonRef: ViewRef | undefined;
 
   const existingProject = () => projectById(editingProjectId());
   const isEditing = () => existingProject() !== undefined;
@@ -100,8 +100,16 @@ export function ProjectDialog() {
     projectDialogOpen.set(false);
   };
 
+  const closeBrowser = () => {
+    const previousTarget = browseTarget();
+    browseTarget.set(undefined);
+    const returnRef = previousTarget === "primary" ? primaryBrowseButtonRef : additionalBrowseButtonRef;
+    restoreFocus(returnRef, nameInputRef, { shouldRestore: () => projectDialogOpen() });
+  };
+
   const openBrowser = async (target: "primary" | "additional", startPath?: string) => {
     browseTarget.set(target);
+    scheduleFocus(() => browseDoneButtonRef, { shouldFocus: () => browseTarget() !== undefined });
     browseLoading.set(true);
     browseError.set(undefined);
     try {
@@ -237,33 +245,34 @@ export function ProjectDialog() {
   const isRegular = () => horizontalSizeClass() === "regular";
   const controlHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
   const tight = () => !isRegular() || viewportHeight() < 760;
-  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
-    preferredMaxWidth: 560,
-    preferredTopMargin: 40,
-    preferredScrollMaxHeight: tight() ? 420 : 520,
-    chromeHeight: tight() ? 172 : 200,
-  });
 
   return (
-    <Dialog
+    <ModalDialog
       open={projectDialogOpen()}
-      animation="fade"
       accessibilityLabel={isEditing() ? ARIA_LABELS.editProjectDialog : ARIA_LABELS.newProjectDialog}
-      onOpenChange={(event) => {
-        if (!event.open) close();
+      onClose={close}
+      closeOnEscape={browseTarget() === undefined}
+      onEscape={() => {
+        if (browseTarget() !== undefined) {
+          closeBrowser();
+          return true;
+        }
+        return false;
       }}
-      backdropClass={modalScrimClass}
-      class="mx-auto"
-      style={{
-        width: modal().dialogWidth,
-        maxWidth: modal().dialogWidth,
-        marginTop: modal().marginTop,
-        marginBottom: modal().marginBottom,
-      }}
+      initialFocusRef={() => nameInputRef}
+      focusScope="project"
+      fallbackFocus={focusComposer}
+      layout={() => ({
+        preferredMaxWidth: 560,
+        preferredTopMargin: 40,
+        preferredScrollMaxHeight: tight() ? 420 : 520,
+        chromeHeight: tight() ? 172 : 200,
+      })}
     >
+      {(modal) => (
       <View
         class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${tight() ? "gap-3.5 p-4" : "gap-5 p-6"}`}
-        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-2">
@@ -275,7 +284,7 @@ export function ProjectDialog() {
           </Button>
         </View>
 
-        <Scroll class="w-full min-w-0" style={{ maxHeight: modal().scrollMaxHeight }} contentClass="gap-5 px-0.5 pb-2 pt-0.5">
+        <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-5 px-0.5 pb-2 pt-0.5">
           <If when={browseTarget() !== undefined}>
             <View class="gap-3 rounded-(--radius-xl) border border-border bg-background p-4">
               <View class="flex-row items-center justify-between gap-2">
@@ -283,10 +292,11 @@ export function ProjectDialog() {
                   {browseTarget() === "primary" ? "选择主工作区目录" : "选择附加目录"}
                 </Text>
                 <Button
+                  ref={(el) => { browseDoneButtonRef = el; }}
                   variant="ghost"
                   size="xs"
                   label="完成"
-                  onPress={() => browseTarget.set(undefined)}
+                  onPress={closeBrowser}
                 />
               </View>
               <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle pb-2">
@@ -353,6 +363,8 @@ export function ProjectDialog() {
             <View class="min-w-0 flex-1 gap-1.5">
               <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">项目名称</Text>
               <Input
+                ref={(el) => { nameInputRef = el; }}
+                autoFocus
                 value={name()}
                 onChange={(event) => {
                   name.set(event.value);
@@ -401,6 +413,7 @@ export function ProjectDialog() {
               </Text>
               <If when={canBrowse()}>
                 <Button
+                  ref={(el) => { primaryBrowseButtonRef = el; }}
                   variant="ghost"
                   size="xs"
                   label="浏览…"
@@ -451,6 +464,7 @@ export function ProjectDialog() {
               </Text>
               <If when={canBrowse()}>
                 <Button
+                  ref={(el) => { additionalBrowseButtonRef = el; }}
                   variant="ghost"
                   size="xs"
                   icon="plus"
@@ -588,6 +602,7 @@ export function ProjectDialog() {
           />
         </View>
       </View>
-    </Dialog>
+      )}
+    </ModalDialog>
   );
 }

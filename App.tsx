@@ -1,5 +1,5 @@
 import "./src/fonts";
-import { effect, horizontalSizeClass, keymap, mount, Notifications, Text, View } from "nsh";
+import { effect, horizontalSizeClass, keymap, mount, Notifications, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { Head } from "nsh/web";
 import { CenterHeader } from "./src/components/CenterHeader";
@@ -79,8 +79,8 @@ import {
   visibleSessions,
   workspace,
 } from "./src/store";
-import { focusRingClass, modalScrimClass, motionClasses } from "./src/theme";
-import { Button } from "./src/ui/button";
+import { focusRingClass, motionClasses } from "./src/theme";
+import { Button, ModalDrawer } from "./src/ui";
 
 function CenterStage() {
   const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
@@ -190,6 +190,8 @@ function Workbench() {
   const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
   const dockSidebar = () => layout().dockSidebar;
   const dockInspector = () => layout().dockInspector;
+  let compactSidebarCloseRef: ViewRef | undefined;
+  let compactInspectorCloseRef: ViewRef | undefined;
 
   effect(() => {
     if (dockSidebar()) sidebarOpen.set(false);
@@ -459,27 +461,33 @@ function Workbench() {
         </If>
       </If>
 
-      <If when={!dockSidebar() && sidebarOpen()}>
-        <View class="absolute inset-0 z-20 flex-row">
-          <Sidebar compact />
-          <BaseButton
-            class={`flex-1 ${modalScrimClass}`}
-            accessibilityLabel="关闭侧边栏"
-            onPress={() => sidebarOpen.set(false)}
-          />
-        </View>
-      </If>
+      <ModalDrawer
+        open={!dockSidebar() && sidebarOpen()}
+        side="left"
+        accessibilityLabel="工作区与会话导航"
+        width={Math.min(300, Math.round(viewportWidth() * 0.84))}
+        maxWidth={300}
+        initialFocusRef={() => compactSidebarCloseRef}
+        focusScope="sidebar-drawer"
+        fallbackFocus={focusComposer}
+        onClose={() => sidebarOpen.set(false)}
+      >
+        <Sidebar compact closeButtonRef={(ref) => { compactSidebarCloseRef = ref; }} />
+      </ModalDrawer>
 
-      <If when={!dockInspector() && inspectorOpen()}>
-        <View class="absolute inset-0 z-20 flex-row">
-          <BaseButton
-            class={`flex-1 ${modalScrimClass}`}
-            accessibilityLabel="关闭审阅抽屉"
-            onPress={() => inspectorOpen.set(false)}
-          />
-          <Inspector compact />
-        </View>
-      </If>
+      <ModalDrawer
+        open={!dockInspector() && inspectorOpen()}
+        side="right"
+        accessibilityLabel="审阅抽屉"
+        width={Math.min(400, Math.round(viewportWidth() * 0.92))}
+        maxWidth={400}
+        initialFocusRef={() => compactInspectorCloseRef}
+        focusScope="inspector-drawer"
+        fallbackFocus={focusComposer}
+        onClose={() => inspectorOpen.set(false)}
+      >
+        <Inspector compact closeButtonRef={(ref) => { compactInspectorCloseRef = ref; }} />
+      </ModalDrawer>
 
       <CommandPalette />
       <QuickOpenDialog />

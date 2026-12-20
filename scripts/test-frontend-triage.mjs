@@ -396,6 +396,7 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
 
   it("wires CommandPalette self-grouped sections, recent threads, instant theme toggle, model/reasoning switchers, and single-Escape close", async () => {
     const src = await readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8");
+    const modalDialogSrc = await readFile(join(REPO_ROOT, "src/ui/dialog.tsx"), "utf8");
     assert.doesNotMatch(src, /<Command\b/, "CommandPalette must not use NSH <Command> which intercepts Escape and scrambles filtered group headers");
     assert.match(src, /filterAndGroupCommandPaletteItems/);
     assert.match(src, /<Each of=\{filtered\(\)\.sections\} key=\{\(section\) => section\.group\}>/);
@@ -409,9 +410,11 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
     assert.match(src, /selectableModels\(\)/);
     assert.match(src, /REASONING_OPTIONS_ZH/);
     assert.match(src, /captureKeys=\{\["up", "down", "home", "end", "escape"\]\}/);
-    assert.match(src, /keymap\.bind\("escape",\s*close,\s*\{\s*when:\s*"always",\s*overFocused:\s*true\s*\}\)/);
-    assert.match(src, /closeOnEscape/);
-    assert.match(src, /onCancel=\{close\}/);
+    assert.match(src, /<ModalDialog\b/);
+    assert.match(src, /onClose=\{close\}/);
+    assert.match(modalDialogSrc, /keymap\.bind\("escape",\s*handler,\s*\{\s*when:\s*"always",\s*overFocused:\s*true\s*\}\)/);
+    assert.match(modalDialogSrc, /closeOnEscape/);
+    assert.match(modalDialogSrc, /onCancel=\{controller\.handleEscape\}/);
     assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false);
   });
 

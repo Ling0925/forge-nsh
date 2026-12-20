@@ -287,13 +287,16 @@ describe("Phase 2B Track C wiring & design guardrails", () => {
 
   it("wires QuickOpenDialog fast fuzzy search, modified indicator, and single-Escape close", async () => {
     const quickOpenSrc = await readFile(join(REPO_ROOT, "src/components/QuickOpenDialog.tsx"), "utf8");
+    const modalDialogSrc = await readFile(join(REPO_ROOT, "src/ui/dialog.tsx"), "utf8");
     assert.match(quickOpenSrc, /searchWorkspaceFilesFast/);
     assert.doesNotMatch(quickOpenSrc, /gatewaySearchFiles/);
     assert.match(quickOpenSrc, /gitDiffData/);
     assert.match(quickOpenSrc, /已修改/);
-    assert.match(quickOpenSrc, /keymap\.bind\("escape"/);
-    assert.match(quickOpenSrc, /overFocused:\s*true/);
-    assert.match(quickOpenSrc, /onCancel=\{close\}/);
+    assert.match(quickOpenSrc, /<ModalDialog\b/);
+    assert.match(quickOpenSrc, /onClose=\{close\}/);
+    assert.match(modalDialogSrc, /keymap\.bind\("escape"/);
+    assert.match(modalDialogSrc, /overFocused:\s*true/);
+    assert.match(modalDialogSrc, /onCancel=\{controller\.handleEscape\}/);
   });
 
   it("obeys monochrome design guardrails across all Track C files", async () => {

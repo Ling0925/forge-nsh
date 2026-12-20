@@ -1,6 +1,5 @@
-import { effect, horizontalSizeClass, type KeyEvent, keymap, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Dialog, Input } from "nsh/base";
-import { computeModalLayout } from "../header-model";
+import { effect, horizontalSizeClass, type InputRef, type KeyEvent, Scroll, signal, Text, View } from "nsh";
+import { Button as BaseButton, Input } from "nsh/base";
 import { isAbortError } from "../http-client";
 import {
   citeFileSelectionIntoComposer,
@@ -12,16 +11,15 @@ import {
   activeSnapshot,
   activeThreadMeta,
   connectInfo,
+  focusComposer,
   openReview,
   quickOpenDialogOpen,
   viewportHeight,
-  viewportWidth,
   workspace,
 } from "../store";
-import { elevatedShadow, focusRingClass, intentRevealClass, modalScrimClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
-import { Button } from "../ui/button";
-import { Icon } from "../ui/icon";
+import { Button, Icon, isImeComposingEvent, ModalDialog } from "../ui";
 
 export function QuickOpenDialog() {
   const isRegular = () => horizontalSizeClass() === "regular";
@@ -30,6 +28,7 @@ export function QuickOpenDialog() {
   const selectedIndex = signal(0);
   const totalCount = signal(0);
   const loading = signal(false);
+  let searchInputRef: InputRef | undefined;
   let searchSeq = 0;
   let searchAbort: AbortController | undefined;
   let loadingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -117,12 +116,6 @@ export function QuickOpenDialog() {
     void runSearch(q);
   });
 
-  // Single Escape always closes QuickOpenDialog even while <Input autoFocus /> holds keyboard focus.
-  effect(() => {
-    if (!quickOpenDialogOpen()) return;
-    return keymap.bind("escape", () => close(), { when: "always", overFocused: true });
-  });
-
   const openFile = (relPath: string) => {
     close();
     void openWorkspaceFile(relPath).then((opened) => {
@@ -138,7 +131,7 @@ export function QuickOpenDialog() {
 
   const handleKeyDown = (event: KeyEvent) => {
     const list = results();
-    if (event.key === "Escape" || event.key === "escape") {
+    if ((event.key === "Escape" || event.key === "escape") && !isImeComposingEvent(event)) {
       close();
       return;
     }
@@ -158,46 +151,38 @@ export function QuickOpenDialog() {
   };
 
   const tight = () => !isRegular() || viewportHeight() < 760;
-  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
-    preferredMaxWidth: 540,
-    preferredTopMargin: 64,
-    preferredScrollMaxHeight: tight() ? 244 : 316,
-    chromeHeight: 140,
-  });
 
   return (
-    <Dialog
+    <ModalDialog
       open={quickOpenDialogOpen()}
-      animation="fade"
-      closeOnEscape
       accessibilityLabel="快速打开文件"
-      onCancel={close}
-      onOpenChange={(event) => {
-        if (!event.open) close();
-      }}
-      backdropClass={modalScrimClass}
-      class="mx-auto"
-      style={{
-        width: modal().dialogWidth,
-        maxWidth: modal().dialogWidth,
-        marginTop: modal().marginTop,
-        marginBottom: modal().marginBottom,
-      }}
+      onClose={close}
+      initialFocusRef={() => searchInputRef}
+      focusScope="quick-open"
+      fallbackFocus={focusComposer}
+      layout={() => ({
+        preferredMaxWidth: 540,
+        preferredTopMargin: 64,
+        preferredScrollMaxHeight: tight() ? 244 : 316,
+        chromeHeight: 140,
+      })}
     >
+      {(modal) => (
       <View
         captureKeys={["up", "down", "shift+enter", "escape"]}
         onKeyDown={handleKeyDown}
         class="w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
-        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <View class="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
           <Icon name="search" size="sm" tone="muted" />
           <Input
+            ref={(el) => { searchInputRef = el; }}
             autoFocus
             value={query()}
             onChange={(e) => query.set(e.value)}
             onKeyPress={(event) => {
-              if (event.key === "Escape") close();
+              if (event.key === "Escape" && !isImeComposingEvent(event)) close();
             }}
             onSubmit={() => {
               const list = results();
@@ -217,7 +202,7 @@ export function QuickOpenDialog() {
         </View>
 
         <View class="p-2">
-          <Scroll class="w-full min-w-0" style={{ maxHeight: modal().scrollMaxHeight }} contentClass="gap-1">
+          <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-1">
             <If
               when={results().length > 0}
               else={(
@@ -276,6 +261,7 @@ export function QuickOpenDialog() {
           </Scroll>
         </View>
       </View>
-    </Dialog>
+      )}
+    </ModalDialog>
   );
 }

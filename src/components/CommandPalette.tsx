@@ -1,8 +1,7 @@
-import { Clipboard, colorScheme, effect, horizontalSizeClass, type KeyEvent, keymap, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Dialog, Input } from "nsh/base";
+import { Clipboard, colorScheme, horizontalSizeClass, type InputRef, type KeyEvent, Scroll, signal, Text, View } from "nsh";
+import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh, REASONING_OPTIONS_ZH } from "../copy";
 import { attentionLabel, workspaceDisplayName } from "../fleet";
-import { computeModalLayout } from "../header-model";
 import type { ReasoningEffort } from "../protocol";
 import { focusPane, ptyPanes, ptyPresets, setStageMode, spawnThreadPane, stageMode, togglePaneZoom } from "../pty-store";
 import { projectScriptsData } from "../review-store";
@@ -25,6 +24,7 @@ import {
   effectivePermission,
   exportActiveSessionMarkdown,
   fleetCounts,
+  focusComposer,
   forkSession,
   inspectorOpen,
   isPtyThread,
@@ -53,12 +53,11 @@ import {
   togglePinSession,
   transcriptSearchOpen,
   viewportHeight,
-  viewportWidth,
   visibleSessions,
   workspace,
   workspaceBrowserOpen,
 } from "../store";
-import { elevatedShadow, focusRingClass, modalScrimClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
 import {
   type CommandPaletteItemLike,
@@ -67,22 +66,18 @@ import {
   resolveThemeToggleTarget,
   selectRecentThreadIds,
 } from "../triage-model";
-import { Button, Icon, Kbd } from "../ui";
+import { Button, Icon, isImeComposingEvent, Kbd, ModalDialog } from "../ui";
 
 export function CommandPalette() {
   const query = signal("");
   const highlightedId = signal<string | undefined>(undefined);
+  let searchInputRef: InputRef | undefined;
 
   const close = () => {
     commandPaletteOpen.set(false);
     query.set("");
     highlightedId.set(undefined);
   };
-
-  effect(() => {
-    if (!commandPaletteOpen()) return;
-    return keymap.bind("escape", close, { when: "always", overFocused: true });
-  });
 
   const rawItems = (): CommandPaletteItemLike[] => {
     const activeId = activeSessionId();
@@ -668,41 +663,33 @@ export function CommandPalette() {
 
   const isRegular = () => horizontalSizeClass() === "regular";
   const tight = () => !isRegular() || viewportHeight() < 760;
-  const modal = () => computeModalLayout(viewportWidth(), viewportHeight(), {
-    preferredMaxWidth: 540,
-    preferredTopMargin: 64,
-    preferredScrollMaxHeight: tight() ? 264 : 344,
-    chromeHeight: 140,
-  });
 
   return (
-    <Dialog
+    <ModalDialog
       open={commandPaletteOpen()}
-      animation="fade"
-      closeOnEscape
       accessibilityLabel={ARIA_LABELS.commandPalette}
-      onOpenChange={(event) => {
-        if (!event.open) close();
-      }}
-      onCancel={close}
-      backdropClass={modalScrimClass}
-      class="mx-auto"
-      style={{
-        width: modal().dialogWidth,
-        maxWidth: modal().dialogWidth,
-        marginTop: modal().marginTop,
-        marginBottom: modal().marginBottom,
-      }}
+      onClose={close}
+      initialFocusRef={() => searchInputRef}
+      focusScope="command-palette"
+      fallbackFocus={focusComposer}
+      layout={() => ({
+        preferredMaxWidth: 540,
+        preferredTopMargin: 64,
+        preferredScrollMaxHeight: tight() ? 264 : 344,
+        chromeHeight: 140,
+      })}
     >
+      {(modal) => (
       <View
         captureKeys={["up", "down", "home", "end", "escape"]}
         onKeyDown={handleKeyDown}
         class="w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
-        style={{ boxShadow: elevatedShadow(), maxHeight: modal().cardMaxHeight }}
+        style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <View class="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
           <Icon name="search" size="sm" tone="muted" />
           <Input
+            ref={(el) => { searchInputRef = el; }}
             autoFocus
             value={query()}
             onChange={(event) => {
@@ -710,7 +697,7 @@ export function CommandPalette() {
               highlightedId.set(undefined);
             }}
             onKeyPress={(event) => {
-              if (event.key === "Escape") close();
+              if (event.key === "Escape" && !isImeComposingEvent(event)) close();
             }}
             onSubmit={submitHighlighted}
             placeholder="跳转到线程、工作区或执行操作…"
@@ -733,7 +720,7 @@ export function CommandPalette() {
             role="listbox"
             accessibilityLabel={ARIA_LABELS.commandPalette}
             class="w-full min-w-0"
-            style={{ maxHeight: modal().scrollMaxHeight }}
+            style={{ maxHeight: modal.scrollMaxHeight }}
             contentClass="gap-2"
           >
             <If
@@ -802,6 +789,7 @@ export function CommandPalette() {
           </Scroll>
         </View>
       </View>
-    </Dialog>
+      )}
+    </ModalDialog>
   );
 }
