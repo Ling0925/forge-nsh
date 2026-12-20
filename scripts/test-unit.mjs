@@ -5,7 +5,7 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename
 import { createServer, request as httpRequest } from "node:http";
 import { createConnection, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { describe, it } from "node:test";
@@ -1176,7 +1176,61 @@ describe("Git/file and PTY workspace boundary", () => {
     await assert.rejects(pty.restartPane(pane.id), { statusCode: 403 });
     await assert.rejects(gitService.createScratch(), { statusCode: 403 });
     await assert.rejects(gitService.removeWorktree({ worktreePath: join(runDir, "worktrees") }), { statusCode: 403 });
+    await assert.rejects(gitService.removeWorktree({ worktreePath: join(runDir, "worktrees", "bucket", "leaf") }), { statusCode: 403 });
     assert.deepEqual(await readdir(outside), []);
+  });
+
+  it("enforces depth-2 leaf worktree paths and rejects bucket, nested, and symlinked targets in removeWorktree", async (t) => {
+    const { runDir, launchWorkspace, gitService, outside } = await workspaceFixture(t, { repo: true });
+    const handler = createControlPlaneHandler({ gitService, securityHeaders: () => ({}) });
+
+    const wtA = await callControl(handler, "/api/git/worktrees/create", { repoPath: launchWorkspace, slug: "canary-a" });
+    const wtB = await callControl(handler, "/api/git/worktrees/create", { repoPath: launchWorkspace, slug: "canary-b" });
+    assert.equal(wtA.status, 200);
+    assert.equal(wtB.status, 200);
+
+    const repoBucket = dirname(wtA.body.worktreePath);
+    const subdir = join(wtA.body.worktreePath, "subdir");
+    await mkdir(subdir);
+    await writeFile(join(subdir, "keep.txt"), "safe");
+
+    // Depth-1 repository bucket (with and without trailing slash) must be rejected with HTTP 403.
+    const bucketRes = await callControl(handler, "/api/git/worktrees/remove", { worktreePath: repoBucket });
+    assert.equal(bucketRes.status, 403);
+    await assert.rejects(gitService.removeWorktree({ worktreePath: `${repoBucket}/` }), { statusCode: 403 });
+
+    // Depth-3 nested subdirectory must be rejected with HTTP 403.
+    await assert.rejects(gitService.removeWorktree({ worktreePath: subdir }), { statusCode: 403 });
+
+    // Both sibling worktrees and nested subdirectory remain intact.
+    assert.equal((await stat(wtA.body.worktreePath)).isDirectory(), true);
+    assert.equal((await stat(wtB.body.worktreePath)).isDirectory(), true);
+    assert.equal(await readFile(join(subdir, "keep.txt"), "utf8"), "safe");
+
+    // Symlinked <repoHash> bucket and symlinked leaf must be rejected without touching outside targets.
+    const externalLeaf = join(outside, "external-leaf");
+    await mkdir(externalLeaf);
+    await writeFile(join(externalLeaf, "protected.txt"), "keep");
+    await symlink(outside, join(runDir, "worktrees", "symlink-bucket"));
+    await assert.rejects(
+      gitService.removeWorktree({ worktreePath: join(runDir, "worktrees", "symlink-bucket", "external-leaf") }),
+      { statusCode: 403 },
+    );
+    await symlink(externalLeaf, join(repoBucket, "symlink-leaf"));
+    await assert.rejects(
+      gitService.removeWorktree({ worktreePath: join(repoBucket, "symlink-leaf") }),
+      { statusCode: 403 },
+    );
+    assert.equal(await readFile(join(externalLeaf, "protected.txt"), "utf8"), "keep");
+
+    // Valid depth-2 leaf worktrees (including trailing slash) can still be removed, and removal is idempotent on ENOENT.
+    const removedA = await gitService.removeWorktree({ worktreePath: `${wtA.body.worktreePath}/`, repoRoot: launchWorkspace });
+    assert.deepEqual(removedA, { removed: true, path: wtA.body.worktreePath });
+    await assert.rejects(lstat(wtA.body.worktreePath), { code: "ENOENT" });
+    assert.equal((await stat(wtB.body.worktreePath)).isDirectory(), true);
+
+    const missingLeaf = join(repoBucket, "already-deleted-worktree");
+    assert.deepEqual(await gitService.removeWorktree({ worktreePath: missingLeaf }), { removed: true, path: missingLeaf });
   });
 
   it("keeps absolute and relative reads/writes inside the selected root and rejects symlink escapes", async (t) => {
