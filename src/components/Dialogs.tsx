@@ -13,8 +13,8 @@ import {
   viewportHeight,
   workspaceBrowserOpen,
 } from "../store";
-import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
-import { Button, EmptyState, Icon, ModalDialog } from "../ui";
+import { elevatedShadow, focusRingClass, motionClasses } from "../theme";
+import { Button, EmptyState, Heading, Icon, ModalDialog } from "../ui";
 
 export function WorkspaceBrowserDialog() {
   const page = signal<WorkspaceDirectoryPage | undefined>();
@@ -77,7 +77,7 @@ export function WorkspaceBrowserDialog() {
         style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-3">
-          <Text class={textClasses.heading}>添加工作区</Text>
+          <Heading level={2} variant="heading">添加工作区</Heading>
           <Button
             ref={(el) => { closeButtonRef = el; }}
             variant="ghost"
@@ -120,6 +120,7 @@ export function WorkspaceBrowserDialog() {
             else={(
               <EmptyState
                 icon="folder"
+                headingLevel={3}
                 title={loading() ? "正在加载目录…" : "暂无子目录"}
               />
             )}
@@ -212,7 +213,7 @@ export function RenameThreadDialog() {
         class={`w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay ${modal.compact ? "gap-4 p-4" : "gap-5 p-6"}`}
         style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
-        <Text class={textClasses.heading}>重命名线程</Text>
+        <Heading level={2} variant="heading">重命名线程</Heading>
         <Input
           ref={(el) => { inputRef = el; }}
           autoFocus

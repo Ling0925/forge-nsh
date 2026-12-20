@@ -324,3 +324,105 @@ export function createOverlayController(options: OverlayControllerOptions): Over
   return { overlayId, handleEscape, sync };
 }
 
+// ---------------------------------------------------------------------------
+// Web document language & programmatic landmark focus helpers (WCAG 3.1.1 / 2.4.1)
+// ---------------------------------------------------------------------------
+
+interface DomElementLike {
+  tabIndex?: number;
+  getAttribute?(name: string): string | null;
+  setAttribute?(name: string, value: string): void;
+  focus?(options?: { preventScroll?: boolean }): void;
+}
+
+interface DomDocumentLike {
+  documentElement?: { lang: string } | null;
+  querySelector?(selector: string): DomElementLike | null;
+}
+
+interface DomWindowLike {
+  document?: DomDocumentLike;
+  parent?: DomWindowLike;
+}
+
+interface DomGlobalsLike {
+  window?: DomWindowLike;
+  document?: DomDocumentLike;
+}
+
+function collectReachableDocuments(globals: DomGlobalsLike | undefined): DomDocumentLike[] {
+  if (!globals) return [];
+  const docs: DomDocumentLike[] = [];
+  const add = (doc: DomDocumentLike | undefined | null) => {
+    if (doc && !docs.includes(doc)) docs.push(doc);
+  };
+  const win = globals.window;
+  if (win) {
+    try {
+      add(win.parent?.document);
+    } catch {
+      // Ignore cross-origin parent frame access errors.
+    }
+    try {
+      add(win.document);
+    } catch {
+      // Ignore restricted window document access.
+    }
+  }
+  add(globals.document);
+  return docs;
+}
+
+/**
+ * Sets `document.documentElement.lang` on all reachable same-origin documents
+ * (covering both direct web mounts and iframe-hosted NSH web shells) to satisfy
+ * WCAG 2.2 SC 3.1.1 / H57. Safely no-ops in non-DOM/native runtimes.
+ */
+export function applyDocumentLanguage(
+  lang = "zh-CN",
+  globals: DomGlobalsLike | undefined = typeof globalThis !== "undefined" ? (globalThis as unknown as DomGlobalsLike) : undefined,
+): boolean {
+  let applied = false;
+  for (const doc of collectReachableDocuments(globals)) {
+    if (doc.documentElement) {
+      doc.documentElement.lang = lang;
+      applied = true;
+    }
+  }
+  return applied;
+}
+
+/**
+ * Moves programmatic focus to a landmark container (such as `role="main"`).
+ * On web runtimes, ensures `tabindex="-1"` on the resolved DOM element so screen
+ * readers announce the jump target reliably without adding the container to the
+ * natural Tab order; falls back to the NSH `ViewRef` when DOM lookup is unavailable.
+ */
+export function focusLandmarkTarget(
+  ref?: FocusableRef | null,
+  testId?: string,
+  globals: DomGlobalsLike | undefined = typeof globalThis !== "undefined" ? (globalThis as unknown as DomGlobalsLike) : undefined,
+): boolean {
+  const selectors = testId ? [`[data-testid="${testId}"]`, '[role="main"]'] : ['[role="main"]'];
+  for (const doc of collectReachableDocuments(globals)) {
+    if (typeof doc.querySelector !== "function") continue;
+    for (const selector of selectors) {
+      const el = doc.querySelector(selector);
+      if (!el || typeof el.focus !== "function") continue;
+      if (typeof el.getAttribute === "function" && el.getAttribute("tabindex") === null && typeof el.setAttribute === "function") {
+        el.setAttribute("tabindex", "-1");
+      } else if (typeof el.tabIndex === "number" && el.tabIndex < -1) {
+        el.tabIndex = -1;
+      }
+      try {
+        el.focus();
+        return true;
+      } catch {
+        // Fall through to ViewRef fallback.
+      }
+    }
+  }
+  return invokeFocus(ref);
+}
+
+

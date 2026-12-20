@@ -21,7 +21,7 @@ import {
 } from "../store";
 import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
-import { Badge, Button, Checkbox, Icon, ModalDialog, restoreFocus, scheduleFocus } from "../ui";
+import { Badge, Button, Checkbox, Heading, Icon, ModalDialog, restoreFocus, scheduleFocus } from "../ui";
 
 function slugifyProjectId(name: string): string {
   const cleaned = name
@@ -276,7 +276,7 @@ export function ProjectDialog() {
       >
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-2">
-            <Text class={textClasses.heading}>{isEditing() ? "编辑项目" : "新建项目"}</Text>
+            <Heading level={2} variant="heading">{isEditing() ? "编辑项目" : "新建项目"}</Heading>
             <Badge tone="outline" label="独立记忆" />
           </View>
           <Button variant="ghost" size="icon" onPress={close} accessibilityLabel="关闭窗口">
@@ -288,9 +288,9 @@ export function ProjectDialog() {
           <If when={browseTarget() !== undefined}>
             <View class="gap-3 rounded-(--radius-xl) border border-border bg-background p-4">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[13px] font-semibold leading-5 text-foreground">
+                <Heading level={3} variant="title" class="text-[13px] tracking-normal">
                   {browseTarget() === "primary" ? "选择主工作区目录" : "选择附加目录"}
-                </Text>
+                </Heading>
                 <Button
                   ref={(el) => { browseDoneButtonRef = el; }}
                   variant="ghost"
