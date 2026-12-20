@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
+import { lstatSync, statSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { createConnection, createServer as createNetServer } from "node:net";
@@ -807,6 +808,65 @@ describe("Local orchestration via control.sock, ctl and MCP", () => {
     await client.call("panes.kill", { paneId: running.id });
     assert.deepEqual(await removing, { pane: null, matched: true, reason: "removed" });
     assert.equal(listeners.size, 0);
+  });
+
+  it("tightens a pre-existing 0755 runDir to 0700 and binds control.sock as 0600 without a group/world window", { timeout: 5000 }, async (t) => {
+    const parent = await tempDirectory(t, "control-perms");
+    const originalUmask = process.umask();
+    t.after(() => process.umask(originalUmask));
+
+    for (const mask of [0o022, 0o002]) {
+      const runDir = join(parent, `run-${mask.toString(8)}`);
+      await mkdir(runDir, { recursive: true });
+      await chmod(runDir, 0o755);
+      assert.equal((await stat(runDir)).mode & 0o777, 0o755);
+
+      process.umask(mask);
+      const control = createControlSocket({ runDir, ptyManager: {} });
+      t.after(() => control.close());
+
+      const observed = [];
+      let polling = true;
+      const poll = () => {
+        if (!polling) return;
+        try {
+          const sockMode = lstatSync(control.socketPath).mode & 0o777;
+          const dirMode = statSync(runDir).mode & 0o777;
+          observed.push({ sockMode, dirMode });
+        } catch {
+          // Socket not yet created.
+        }
+        setImmediate(poll);
+      };
+      setImmediate(poll);
+
+      try {
+        await control.start();
+      } finally {
+        polling = false;
+      }
+
+      assert.equal(process.umask(), mask, "start() must restore the caller umask");
+      assert.equal((await stat(runDir)).mode & 0o777, 0o700);
+      assert.equal((await lstat(control.socketPath)).mode & 0o777, 0o600);
+      for (const sample of observed) {
+        assert.equal(sample.dirMode, 0o700, `runDir mode during start() under umask ${mask.toString(8)}`);
+        assert.equal(sample.sockMode & 0o077, 0, `control.sock exposed group/world bits (${sample.sockMode.toString(8)}) under umask ${mask.toString(8)}`);
+        assert.equal(sample.sockMode, 0o600, `control.sock mode during start() under umask ${mask.toString(8)}`);
+      }
+
+      const client = await controlConnection(t, control.socketPath);
+      assert.equal((await client.call("ping")).ok, true);
+      await control.close();
+    }
+
+    process.umask(0o022);
+    const nestedRunDir = join(parent, "missing", "run");
+    const nestedControl = createControlSocket({ runDir: nestedRunDir, ptyManager: {} });
+    t.after(() => nestedControl.close());
+    await nestedControl.start();
+    assert.equal((await stat(nestedRunDir)).mode & 0o777, 0o700);
+    assert.equal((await lstat(nestedControl.socketPath)).mode & 0o777, 0o600);
   });
 
   it("enforces the request byte cap and preserves UTF-8 when a character spans socket chunks", { timeout: 5000 }, async (t) => {
