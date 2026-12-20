@@ -1,4 +1,4 @@
-import { batch, computed, effect, setColorScheme, setTheme, signal, Storage } from "nsh";
+import { batch, computed, effect, setColorScheme, signal, Storage } from "nsh";
 import { describeToolTitleZh, ptyReasonLabelZh } from "./copy";
 import {
   type AggregatedFileChange,
@@ -82,13 +82,14 @@ import {
   type WorkItem,
   type WorkspaceDirectoryPage,
 } from "./protocol";
+import { syncRuntimeThemePreset, themePreset } from "./theme";
 import {
   normalizeThemePreset,
-  resolveRuntimeTheme,
   THEME_PRESET_STORAGE_KEY,
   type ThemePreset,
 } from "./theme-presets";
 
+export { themePreset };
 export type { ThreadIsolation, ThreadMeta };
 import {
   buildWorkspaceCards,
@@ -329,15 +330,8 @@ function writeLocalStorageItem(key: string, value: string): void {
 }
 
 const initialThemePreset = normalizeThemePreset(readLocalStorageItem(THEME_PRESET_STORAGE_KEY));
-export const themePreset = signal<ThemePreset>(initialThemePreset);
 let themePresetTouched = false;
-if (initialThemePreset !== "default") {
-  try {
-    setTheme(resolveRuntimeTheme(initialThemePreset));
-  } catch {
-    // Keep built-in theme if runtime theme initialization fails before mount.
-  }
-}
+syncRuntimeThemePreset(initialThemePreset);
 export const connectionState = signal<ConnectionState>("connecting");
 export const socketState = signal<SocketState>("connecting");
 export const connectInfo = signal<ConnectResponse | undefined>();
@@ -553,11 +547,11 @@ async function hydrateFleetMeta(): Promise<void> {
       const storedPreset = await Storage.getItem(THEME_PRESET_STORAGE_KEY);
       if (storedPreset !== null && storedPreset !== undefined && !themePresetTouched) {
         const nextPreset = normalizeThemePreset(storedPreset);
-        if (nextPreset !== themePreset()) {
-          themePreset.set(nextPreset);
+        const changed = nextPreset !== themePreset();
+        syncRuntimeThemePreset(nextPreset);
+        if (changed) {
           writeLocalStorageItem(THEME_PRESET_STORAGE_KEY, nextPreset);
         }
-        if (nextPreset !== "default") setTheme(resolveRuntimeTheme(nextPreset));
       }
     }
     const raw = await Storage.getItem(STORAGE_FLEET_KEY);
@@ -2732,10 +2726,8 @@ export async function applyThemePreference(theme: ThemePreference): Promise<void
 }
 
 export function applyThemePreset(preset: ThemePreset): void {
-  const next = normalizeThemePreset(preset);
   themePresetTouched = true;
-  themePreset.set(next);
-  setTheme(resolveRuntimeTheme(next));
+  const next = syncRuntimeThemePreset(preset);
   writeLocalStorageItem(THEME_PRESET_STORAGE_KEY, next);
   void Storage.setItem(THEME_PRESET_STORAGE_KEY, next).catch(() => {
     // Storage quota or private browsing errors should not interrupt the workbench.
@@ -4277,13 +4269,7 @@ function bindFleetSync(): void {
 }
 
 export async function boot(): Promise<void> {
-  if (themePreset() !== "default") {
-    try {
-      setTheme(resolveRuntimeTheme(themePreset()));
-    } catch {
-      // Ignore if runtime theme hook is unavailable in test hosts.
-    }
-  }
+  syncRuntimeThemePreset(themePreset());
   bindFleetSync();
   bindNetworkLifecycle();
   bindComposerPersistence();

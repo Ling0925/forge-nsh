@@ -30,7 +30,7 @@ const SHORTCUT_GROUPS: readonly {
       { keys: "⌘/Ctrl L", label: "聚焦输入框" },
       { keys: "⌘/Ctrl N", label: "新建线程（工作树 / 终端 / 临时）" },
       { keys: "⌘/Ctrl ↵", label: "后台提交并开启新草稿" },
-      { keys: "Shift+Tab", label: "切换构建 / 规划模式" },
+      { keys: "⌘/Ctrl ⇧ M", label: "切换构建 / 规划模式" },
       { keys: "↑ / ↓", label: "回溯历史提示" },
       { keys: "⌘/Ctrl V", label: "粘贴截图或图片附件" },
       { keys: "/命令", label: "斜杠命令（支持 /plan 消息、/model、/effort 等行内参数）" },
@@ -50,6 +50,7 @@ const SHORTCUT_GROUPS: readonly {
       { keys: "⌘/Ctrl `", label: "展开或收起底部终端" },
       { keys: "⌘/Ctrl D / ⇧D", label: "向右 / 向下分屏终端" },
       { keys: "⌘/Ctrl ⇧ Z", label: "放大或还原当前终端窗格" },
+      { keys: "Ctrl+Shift+Esc", label: "退出终端或编辑器焦点（备用：Esc 后按 Tab）" },
     ],
   },
 ];
