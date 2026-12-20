@@ -626,16 +626,42 @@ export function createGitService({
     };
   }
 
+  function isLeafWorktreePath(targetPath, rootPath) {
+    if (!isInside(targetPath, rootPath) || targetPath === rootPath) return false;
+    const rel = relative(rootPath, targetPath);
+    const segments = rel.split(sep);
+    return segments.length === 2 && segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+  }
+
   async function removeWorktree({ worktreePath, repoRoot }) {
     if (typeof worktreePath !== "string" || !isAbsolute(worktreePath) || worktreePath.includes("\0")) {
       throw new Error("Expected absolute worktreePath");
     }
+    const managedRoot = resolve(worktreesRoot);
     const candidate = resolve(worktreePath);
+    if (!isLeafWorktreePath(candidate, managedRoot)) {
+      throw forbidden("Refusing to remove a directory outside managed worktrees");
+    }
+    const realWorktreesRoot = await realpath(managedRoot).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (realWorktreesRoot && realWorktreesRoot !== managedRoot) {
+      throw forbidden("Refusing to remove a directory outside managed worktrees");
+    }
+    const repoBucket = dirname(candidate);
+    const realBucket = await realpath(repoBucket).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (realBucket && realBucket !== repoBucket) {
+      throw forbidden("Refusing to remove a directory outside managed worktrees");
+    }
     const realTarget = await realpath(candidate).catch((error) => {
       if (error.code !== "ENOENT") throw error;
       return undefined;
     });
-    if (!isInside(candidate, worktreesRoot) || candidate === worktreesRoot || (realTarget && realTarget !== candidate)) {
+    if (realTarget && (realTarget !== candidate || !realWorktreesRoot || !isLeafWorktreePath(realTarget, realWorktreesRoot))) {
       throw forbidden("Refusing to remove a directory outside managed worktrees");
     }
     if (!realTarget) return { removed: true, path: candidate };
