@@ -22,7 +22,7 @@ const variantClasses: Record<ButtonVariant, string> = {
   monochrome: "border border-transparent bg-foreground text-background enabled:hover:bg-foreground/90 enabled:active:bg-foreground/80 disabled:bg-control-disabled",
   secondary: "border border-border bg-secondary text-secondary-foreground enabled:hover:border-border-strong enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed disabled:border-transparent disabled:bg-control-disabled",
   outline: "border border-border bg-transparent text-foreground enabled:hover:border-border-strong enabled:hover:bg-surface-soft enabled:active:bg-surface-hover disabled:border-border-subtle disabled:bg-transparent",
-  ghost: "border border-transparent bg-transparent text-muted-foreground enabled:hover:bg-surface-hover enabled:hover:text-foreground enabled:active:bg-surface-pressed",
+  ghost: "border border-transparent bg-transparent text-muted-foreground enabled:hover:bg-surface-hover enabled:hover:text-foreground enabled:active:bg-surface-pressed enabled:active:text-foreground",
   danger: "border border-danger-border bg-danger-soft text-danger-foreground enabled:hover:bg-danger-hover disabled:border-border-subtle disabled:bg-control-disabled",
   nav: "w-full items-stretch justify-start border border-transparent bg-transparent px-3 py-2 text-left enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed selected:bg-sidebar-accent selected:hover:bg-sidebar-accent",
 };
@@ -60,7 +60,7 @@ const labelVariantClasses: Record<ButtonVariant, string> = {
   monochrome: "text-background group-disabled:text-control-disabled-foreground",
   secondary: "text-secondary-foreground group-disabled:text-control-disabled-foreground",
   outline: "text-foreground group-disabled:text-control-disabled-foreground",
-  ghost: "text-muted-foreground group-hover:text-foreground group-disabled:text-control-disabled-foreground",
+  ghost: "text-muted-foreground group-hover:text-foreground group-active:text-foreground group-disabled:text-control-disabled-foreground",
   danger: "text-danger-foreground group-disabled:text-control-disabled-foreground",
   nav: "text-foreground group-disabled:text-control-disabled-foreground",
 };
