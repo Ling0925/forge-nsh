@@ -142,8 +142,44 @@ export const Storage = {
   async removeItem(k) { memStorage.delete(k); },
 };
 
-export function setColorScheme() {}
-export function setTheme() {}
+const currentScheme = signal("dark");
+export function colorScheme() {
+  return currentScheme();
+}
+export function setColorScheme(next) {
+  currentScheme.set(next === "light" ? "light" : "dark");
+}
+
+let defaultPalette = { light: {}, dark: {} };
+let runtimeThemeOverride = null;
+const setThemeCalls = [];
+
+export function setTheme(next) {
+  setThemeCalls.push(next);
+  runtimeThemeOverride = next ?? null;
+}
+
+export function token(name) {
+  const mode = currentScheme();
+  const overrideVars = runtimeThemeOverride?.cssVars?.[mode];
+  if (overrideVars && name in overrideVars) return overrideVars[name];
+  const baseVars = defaultPalette?.[mode];
+  if (baseVars && name in baseVars) return baseVars[name];
+  return "";
+}
+
+export function __configureDefaultThemePalette(palette) {
+  defaultPalette = palette ?? { light: {}, dark: {} };
+}
+
+export function __getSetThemeCalls() {
+  return setThemeCalls.slice();
+}
+
+export function __clearSetThemeCalls() {
+  setThemeCalls.length = 0;
+}
+
 export const UrlScheme = { url: () => undefined };
 `,
       };
@@ -299,7 +335,7 @@ describe("nsh.json monochrome palette & WCAG AA contrast", () => {
     assert.match(buttonSrc, /variant === "monochrome"\) return "background"/);
 
     const iconSrc = await readFile(join(REPO_ROOT, "src/ui/icon.tsx"), "utf8");
-    assert.match(iconSrc, /case "background":\s*return token\("background"\)/);
+    assert.match(iconSrc, /case "background":\s*return reactiveToken\("background"\)/);
 
     const transcriptSrc = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
     assert.match(transcriptSrc, /variant="monochrome"[\s\S]{0,120}label="打开调度中心"/);
@@ -361,7 +397,7 @@ describe("nsh.json monochrome palette & WCAG AA contrast", () => {
     assert.match(centerHeaderSrc, /bg-primary-soft[\s\S]{0,200}text-accent-text/);
 
     const iconSrc = await readFile(join(REPO_ROOT, "src/ui/icon.tsx"), "utf8");
-    assert.match(iconSrc, /case "accent":\s*return token\("accent-text"\)/);
+    assert.match(iconSrc, /case "accent":\s*return reactiveToken\("accent-text"\)/);
   });
 });
 
@@ -3834,11 +3870,14 @@ describe("Claude independent theme preset & WCAG AA contrast", () => {
 
   it("wires runtime setTheme preset switching and persistence cleanly without design guardrail violations", async () => {
     const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+    const themeSrc = await readFile(join(REPO_ROOT, "src/theme.ts"), "utf8");
     const generalSrc = await readFile(join(REPO_ROOT, "src/components/settings/GeneralSettings.tsx"), "utf8");
     const headerSrc = await readFile(join(REPO_ROOT, "src/components/CenterHeader.tsx"), "utf8");
     const paletteSrc = await readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8");
 
-    assert.match(storeSrc, /setTheme\(resolveRuntimeTheme\(/);
+    assert.match(themeSrc, /setTheme\(resolveRuntimeTheme\(/);
+    assert.match(storeSrc, /syncRuntimeThemePreset\(/);
+    assert.doesNotMatch(storeSrc, /if\s*\(\s*nextPreset\s*!==\s*"default"\s*\)\s*setTheme\(/);
     assert.match(storeSrc, /THEME_PRESET_STORAGE_KEY/);
     assert.match(generalSrc, /applyThemePreset/);
     assert.match(generalSrc, /配色方案/);
@@ -3854,6 +3893,107 @@ describe("Claude independent theme preset & WCAG AA contrast", () => {
       assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false, `${name} must not use bare text-primary`);
       assert.doesNotMatch(src, /bg-gradient-/, `${name} must not use gradients`);
     }
+  });
+
+  it("centralizes reactiveToken and syncRuntimeThemePreset so icons, emblems, shadows, and diffs update in the same render pass", async () => {
+    const nshRuntime = await import("nsh");
+    const nshConfig = JSON.parse(await readFile(join(REPO_ROOT, "nsh.json"), "utf8"));
+    const { CLAUDE_THEME } = await import("../src/theme-presets.ts");
+    const themeMod = await import("../src/theme.ts");
+
+    nshRuntime.__configureDefaultThemePalette(nshConfig.theme.cssVars);
+    nshRuntime.__clearSetThemeCalls();
+    nshRuntime.setColorScheme("light");
+    themeMod.syncRuntimeThemePreset("default");
+    nshRuntime.__clearSetThemeCalls();
+
+    const observed = [];
+    const dispose = nshRuntime.effect(() => {
+      observed.push({
+        preset: themeMod.themePreset(),
+        scheme: nshRuntime.colorScheme(),
+        accent: themeMod.reactiveToken("accent-text"),
+        diffAdded: themeMod.reactiveToken("diff-line-added"),
+        diffWordDeleted: themeMod.reactiveToken("diff-word-deleted"),
+        shadow: themeMod.cardShadow(),
+      });
+    });
+
+    try {
+      assert.equal(observed.length, 1);
+      assert.equal(observed.at(-1).preset, "default");
+      assert.equal(observed.at(-1).accent, nshConfig.theme.cssVars.light["accent-text"]);
+      assert.equal(observed.at(-1).diffAdded, nshConfig.theme.cssVars.light["diff-line-added"]);
+      assert.equal(observed.at(-1).diffWordDeleted, nshConfig.theme.cssVars.light["diff-word-deleted"]);
+      assert.ok(observed.at(-1).shadow.includes(nshConfig.theme.cssVars.light["shadow-color"]));
+
+      // Default -> Claude (light): setTheme(CLAUDE_THEME) must finish before reactiveToken() re-evaluates
+      themeMod.syncRuntimeThemePreset("claude");
+      assert.equal(observed.length, 2);
+      assert.equal(observed.at(-1).preset, "claude");
+      assert.equal(observed.at(-1).accent, CLAUDE_THEME.cssVars.light["accent-text"]);
+      assert.equal(observed.at(-1).diffAdded, CLAUDE_THEME.cssVars.light["diff-line-added"]);
+      assert.equal(observed.at(-1).diffWordDeleted, CLAUDE_THEME.cssVars.light["diff-word-deleted"]);
+      assert.ok(observed.at(-1).shadow.includes(CLAUDE_THEME.cssVars.light["shadow-color"]));
+      assert.equal(nshRuntime.__getSetThemeCalls().at(-1), CLAUDE_THEME);
+
+      // Switch light -> dark while in Claude
+      nshRuntime.setColorScheme("dark");
+      assert.equal(observed.length, 3);
+      assert.equal(observed.at(-1).accent, CLAUDE_THEME.cssVars.dark["accent-text"]);
+      assert.equal(observed.at(-1).diffAdded, CLAUDE_THEME.cssVars.dark["diff-line-added"]);
+      assert.equal(observed.at(-1).diffWordDeleted, CLAUDE_THEME.cssVars.dark["diff-word-deleted"]);
+
+      // Claude -> Default (dark): must call setTheme(null) before notifying subscribers
+      themeMod.syncRuntimeThemePreset("default");
+      assert.equal(observed.length, 4);
+      assert.equal(observed.at(-1).preset, "default");
+      assert.equal(observed.at(-1).accent, nshConfig.theme.cssVars.dark["accent-text"]);
+      assert.equal(observed.at(-1).diffAdded, nshConfig.theme.cssVars.dark["diff-line-added"]);
+      assert.equal(observed.at(-1).diffWordDeleted, nshConfig.theme.cssVars.dark["diff-word-deleted"]);
+      assert.equal(nshRuntime.__getSetThemeCalls().at(-1), null);
+
+      // Simulate runtime Claude override active while themePreset() is already "default":
+      // hydrating "default" must still call setTheme(null) and notify reactive token consumers.
+      nshRuntime.setTheme(CLAUDE_THEME);
+      nshRuntime.__clearSetThemeCalls();
+      themeMod.syncRuntimeThemePreset("default");
+      assert.equal(observed.length, 5);
+      assert.deepEqual(nshRuntime.__getSetThemeCalls(), [null]);
+      assert.equal(observed.at(-1).accent, nshConfig.theme.cssVars.dark["accent-text"]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("enforces zero hardcoded RGBA diff colors, zero store imports in src/ui and src/theme.ts, and zero bare token() calls", async () => {
+    const changesSrc = await readFile(join(REPO_ROOT, "src/components/review/ChangesTab.tsx"), "utf8");
+    assert.doesNotMatch(changesSrc, /rgba\(/, "ChangesTab.tsx must not contain hardcoded rgba() diff colors");
+    for (const diffToken of [
+      "diff-line-added",
+      "diff-word-added",
+      "diff-indicator-added",
+      "diff-word-deleted",
+    ]) {
+      assert.ok(changesSrc.includes(`reactiveToken("${diffToken}")`), `ChangesTab.tsx should read ${diffToken} via reactiveToken()`);
+    }
+
+    const themeSrc = await readFile(join(REPO_ROOT, "src/theme.ts"), "utf8");
+    assert.doesNotMatch(themeSrc, /from\s+["']\.\/store["']/, "src/theme.ts must not import from src/store.ts");
+
+    const uiEntries = await readdir(join(REPO_ROOT, "src/ui"), { withFileTypes: true });
+    for (const entry of uiEntries) {
+      if (!entry.isFile() || (!entry.name.endsWith(".ts") && !entry.name.endsWith(".tsx"))) continue;
+      const src = await readFile(join(REPO_ROOT, "src/ui", entry.name), "utf8");
+      assert.doesNotMatch(src, /from\s+["']\.\.\/store["']/, `src/ui/${entry.name} must not import from src/store.ts`);
+      assert.doesNotMatch(src, /\btoken\(/, `src/ui/${entry.name} must not call bare token()`);
+    }
+
+    const emblemsSrc = await readFile(join(REPO_ROOT, "src/ui/animated-emblems.tsx"), "utf8");
+    assert.match(emblemsSrc, /import\s+\{\s*reactiveToken\s*\}\s+from\s+["']\.\.\/theme["']/);
+
+    const iconSrc = await readFile(join(REPO_ROOT, "src/ui/icon.tsx"), "utf8");
+    assert.match(iconSrc, /import\s+\{\s*reactiveToken\s*\}\s+from\s+["']\.\.\/theme["']/);
   });
 });
 
