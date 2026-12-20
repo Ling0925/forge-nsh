@@ -25,7 +25,7 @@ import {
 } from "../../integrations";
 import { closeSettings } from "../../store";
 import { textClasses } from "../../theme";
-import { Badge, Button, InlineConfirm } from "../../ui";
+import { Badge, Button, InlineConfirm, StatusMessage } from "../../ui";
 import { SettingsInput } from "./SettingsControls";
 
 export function IntegrationsSettings() {
@@ -64,18 +64,19 @@ export function IntegrationsSettings() {
 
   return (
     <View class="gap-8">
-      <If when={integrationsError() !== undefined}>
-        <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">
-          {integrationsError()}
-        </Text>
-      </If>
-      <If when={integrationsNotice() !== undefined}>
-        <Text class="text-[12px] leading-4 text-accent-text">
-          {integrationsNotice()}
-        </Text>
-      </If>
+      <View>
+        <StatusMessage
+          politeness="assertive"
+          message={integrationsError()}
+          textClass="mb-3 text-[12px] leading-4 text-danger-foreground"
+        />
+        <StatusMessage
+          politeness="polite"
+          message={integrationsNotice()}
+          textClass="mb-3 text-[12px] leading-4 text-accent-text"
+        />
 
-      <View class="gap-3">
+        <View class="gap-3">
         <View class="flex-row flex-wrap items-center justify-between gap-2">
           <Text class={textClasses.subheading}>MCP 服务</Text>
           <View class="flex-row flex-wrap items-center gap-1.5">
@@ -204,6 +205,7 @@ export function IntegrationsSettings() {
             </Each>
           </View>
         </If>
+        </View>
       </View>
 
       <View class="gap-3 border-t border-border-subtle pt-6">

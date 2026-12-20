@@ -90,7 +90,7 @@ import {
 } from "../store";
 import { cardShadow, composerShadow, elevatedShadow, focusRingClass, motionClasses, subtleShadow } from "../theme";
 import { showToast } from "../toast";
-import { Button, Icon, type IconName, Kbd, ProgressBar, SegmentedControl, Surface } from "../ui";
+import { Button, createStatusAnnouncer, Icon, type IconName, Kbd, ProgressBar, SegmentedControl, StatusMessage, Surface } from "../ui";
 
 const PERMISSION_MODES: readonly {
   value: PermissionPreference;
@@ -489,7 +489,7 @@ function ApprovalCard() {
   const approval = () => activeRun().pendingApproval;
   const busy = () => isBusy("approval") || isBusy("permission");
   return (
-    <If when={approval() !== undefined}>
+    <StatusMessage politeness="assertive" when={approval() !== undefined}>
       <View class="mx-auto mb-3 w-full max-w-[780px]">
         <Surface variant="bordered" class="gap-3 rounded-(--radius-xl) border-border-strong bg-surface-overlay p-4" style={{ boxShadow: cardShadow() }}>
           <View class="flex-row items-center gap-2">
@@ -550,7 +550,7 @@ function ApprovalCard() {
           </View>
         </Surface>
       </View>
-    </If>
+    </StatusMessage>
   );
 }
 
@@ -558,7 +558,7 @@ function AdvisorAlertBar() {
   const requests = () => activeAdvisorRequests();
   const first = () => requests()[0];
   return (
-    <If when={first() !== undefined}>
+    <StatusMessage politeness="assertive" when={first() !== undefined}>
       <View class="mx-auto mb-3 w-full max-w-[780px]">
         <View class="flex-row items-center justify-between gap-3 rounded-(--radius-xl) border border-border-subtle bg-card px-4 py-3">
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
@@ -575,7 +575,7 @@ function AdvisorAlertBar() {
           />
         </View>
       </View>
-    </If>
+    </StatusMessage>
   );
 }
 
@@ -667,9 +667,17 @@ function StatusLine() {
         ? "accent"
         : "neutral";
 
+  const announcer = createStatusAnnouncer({ debounceMs: 180 });
+  effect(() => {
+    const next = text();
+    const urgent = tone() === "danger" || isOffline();
+    announcer.update(next, { immediate: urgent });
+    return () => announcer.dispose();
+  });
+
   return (
-    <If when={text().length > 0 || isOffline()}>
-      <View class="min-h-8 flex-row items-center justify-between gap-2 px-1">
+    <StatusMessage politeness="polite" when={announcer.value().length > 0 || isOffline()}>
+      <View class="mb-2 min-h-8 flex-row items-center justify-between gap-2 px-1">
         <View class="min-w-0 flex-1 flex-row items-center gap-2">
           <View
             class={`size-1.5 shrink-0 rounded-full ${statusDotClasses[tone()]} ${isWorkingStatus(run().status) ? "animate-pulse motion-reduce:animate-none" : ""}`}
@@ -678,7 +686,7 @@ function StatusLine() {
             class={`min-w-0 flex-1 text-[12px] leading-4 ${statusTextClasses[tone()]}`}
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
           >
-            {text()}
+            {announcer.value()}
           </Text>
         </View>
         <If when={isOffline()}>
@@ -704,7 +712,7 @@ function StatusLine() {
           />
         </If>
       </View>
-    </If>
+    </StatusMessage>
   );
 }
 
@@ -1339,7 +1347,7 @@ export function Composer() {
         onPick={pickMentionFile}
       />
       <View
-        class="mx-auto w-full max-w-[780px] gap-2"
+        class="mx-auto w-full max-w-[780px]"
         captureKeys={captureKeys()}
         onKeyDown={handleComposerKeyDown}
       >

@@ -29,7 +29,7 @@ import {
   workItems,
 } from "../../store";
 import { textClasses } from "../../theme";
-import { Badge, Button, Icon, InlineConfirm, Switch } from "../../ui";
+import { Badge, Button, Icon, InlineConfirm, StatusMessage, Switch } from "../../ui";
 import { Field, SettingsGroup, SettingsInput } from "./SettingsControls";
 
 export function SuperAgentSettings() {
@@ -49,29 +49,31 @@ export function SuperAgentSettings() {
 
   return (
     <View class="gap-8">
-      <If when={superAgentError() !== undefined}>
-        <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">
-          {superAgentError()}
-        </Text>
-      </If>
-      <If when={superAgentNotice() !== undefined}>
-        <Text class="text-[12px] leading-4 text-accent-text">
-          {superAgentNotice()}
-        </Text>
-      </If>
+      <View>
+        <StatusMessage
+          politeness="assertive"
+          message={superAgentError()}
+          textClass="mb-3 text-[12px] leading-4 text-danger-foreground"
+        />
+        <StatusMessage
+          politeness="polite"
+          message={superAgentNotice()}
+          textClass="mb-3 text-[12px] leading-4 text-accent-text"
+        />
 
-      <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius-xl) border border-border-subtle bg-background px-4 py-3">
-        <View class="flex-row items-center gap-2">
-          <Text class={textClasses.title}>超级代理运行状态</Text>
-          <Badge
-            dot
-            tone={superAgentState()?.enabled ? "outline" : "neutral"}
-            label={superAgentState()?.enabled ? "运行中" : "未启用"}
-          />
+        <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius-xl) border border-border-subtle bg-background px-4 py-3">
+          <View class="flex-row items-center gap-2">
+            <Text class={textClasses.title}>超级代理运行状态</Text>
+            <Badge
+              dot
+              tone={superAgentState()?.enabled ? "outline" : "neutral"}
+              label={superAgentState()?.enabled ? "运行中" : "未启用"}
+            />
+          </View>
+          <Text class={`${textClasses.stat} text-muted-foreground`}>
+            {workItems().length} 个工作项 · {suggestions().length} 条建议 · {outboxItems().length} 项待审批外发
+          </Text>
         </View>
-        <Text class={`${textClasses.stat} text-muted-foreground`}>
-          {workItems().length} 个工作项 · {suggestions().length} 条建议 · {outboxItems().length} 项待审批外发
-        </Text>
       </View>
 
       <SettingsGroup

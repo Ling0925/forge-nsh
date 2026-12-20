@@ -80,7 +80,7 @@ import {
   workspace,
 } from "./src/store";
 import { focusRingClass, motionClasses } from "./src/theme";
-import { Button, ModalDrawer } from "./src/ui";
+import { Button, ModalDrawer, StatusMessage } from "./src/ui";
 
 function CenterStage() {
   const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
@@ -98,7 +98,7 @@ function CenterStage() {
   return (
     <View class="relative h-full min-w-0 flex-1 bg-background">
       <CenterHeader />
-      <If when={isCompact() && fleetCounts().blocked > 0}>
+      <StatusMessage politeness="polite" when={isCompact() && fleetCounts().blocked > 0}>
         <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-3 py-1">
           <BaseButton
             onPress={() => void jumpToNextBlocked()}
@@ -134,7 +134,7 @@ function CenterStage() {
             />
           </View>
         </View>
-      </If>
+      </StatusMessage>
       <If when={effectiveStage() === "chat"}>
         <View class="min-h-0 flex-1">
           <Transcript />
