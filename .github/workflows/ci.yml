@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  backend-tests:
+    name: Backend Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: package.json
+
+      - name: Verify runtime versions
+        run: |
+          node --version
+          python3 --version
+
+      - name: Run backend unit tests
+        run: npm test
+
+  frontend-tests:
+    name: Frontend Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: package.json
+
+      # Runs self-contained pure-TS frontend unit test suites via Node 22 native
+      # type-stripping without requiring the `nsh` CLI binary or a built
+      # `vendor/forge-core` submodule. (scripts/test-frontend-unit.mjs is excluded
+      # because its VAL-STAGE-002 case imports vendor/forge-core/dist/shared/index.js.)
+      - name: Run standalone frontend unit tests
+        run: >-
+          node --test
+          scripts/test-frontend-composer.mjs
+          scripts/test-frontend-review.mjs
+          scripts/test-frontend-transcript.mjs
+          scripts/test-frontend-triage.mjs
+
+  syntax-check:
+    name: Syntax Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: package.json
+
+      - name: Validate JavaScript module syntax
+        run: |
+          set -euo pipefail
+          find scripts server -type f -name '*.mjs' -print0 | xargs -0 -n 1 node --check
+
+      - name: Validate Python PTY bridge syntax
+        run: python3 -B -c "import ast; ast.parse(open('server/pty/pty_bridge.py', encoding='utf-8').read())"
+
+      - name: Validate JSON configuration files
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            for (const file of ["package.json", "nsh.json", "tsconfig.json"]) {
+              JSON.parse(fs.readFileSync(file, "utf8"));
+            }
+          '

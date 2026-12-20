@@ -216,6 +216,11 @@ describe("Phase 2B Track C wiring & design guardrails", () => {
     assert.match(paneSrc, /overflowMenuItems/);
     assert.match(paneSrc, /CascadeMenu/);
     assert.match(paneSrc, /MOBILE_QUICK_KEYS\.map[\s\S]{0,450}min-w-9/);
+    assert.doesNotMatch(paneSrc, /<BaseButton[\s\S]{0,300}<Terminal/);
+    assert.match(paneSrc, /resolveFocusExitCaptureKeys/);
+    assert.match(paneSrc, /handleTerminalKeyDown/);
+    assert.match(paneSrc, /formatTerminalAccessibilityLabel/);
+    assert.match(paneSrc, /聚焦输入/);
 
     const dockSrc = await readFile(join(REPO_ROOT, "src/components/terminal/TerminalDock.tsx"), "utf8");
     assert.match(dockSrc, /singleUnifiedPane/);
@@ -274,17 +279,24 @@ describe("Phase 2B Track C wiring & design guardrails", () => {
     assert.match(filesSrc, /findNext/);
     assert.match(filesSrc, /findPrevious/);
     assert.match(filesSrc, /editorSoftWrap = signal\(false\)/);
+    assert.match(filesSrc, /resolveFocusExitCaptureKeys/);
+    assert.match(filesSrc, /handleEditorKeyDown/);
+    assert.match(filesSrc, /formatEditorAccessibilityLabel/);
+    assert.match(filesSrc, /EDITOR_EXIT_HINT_ZH/);
   });
 
   it("wires QuickOpenDialog fast fuzzy search, modified indicator, and single-Escape close", async () => {
     const quickOpenSrc = await readFile(join(REPO_ROOT, "src/components/QuickOpenDialog.tsx"), "utf8");
+    const modalDialogSrc = await readFile(join(REPO_ROOT, "src/ui/dialog.tsx"), "utf8");
     assert.match(quickOpenSrc, /searchWorkspaceFilesFast/);
     assert.doesNotMatch(quickOpenSrc, /gatewaySearchFiles/);
     assert.match(quickOpenSrc, /gitDiffData/);
     assert.match(quickOpenSrc, /已修改/);
-    assert.match(quickOpenSrc, /keymap\.bind\("escape"/);
-    assert.match(quickOpenSrc, /overFocused:\s*true/);
-    assert.match(quickOpenSrc, /onCancel=\{close\}/);
+    assert.match(quickOpenSrc, /<ModalDialog\b/);
+    assert.match(quickOpenSrc, /onClose=\{close\}/);
+    assert.match(modalDialogSrc, /keymap\.bind\("escape"/);
+    assert.match(modalDialogSrc, /overFocused:\s*true/);
+    assert.match(modalDialogSrc, /onCancel=\{controller\.handleEscape\}/);
   });
 
   it("obeys monochrome design guardrails across all Track C files", async () => {

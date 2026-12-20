@@ -23,6 +23,7 @@ import {
   authChecked,
   authState,
   gitPulseTick,
+  holdPairingGate,
   lastGitPulse,
   panesForThread,
   setStageMode,
@@ -504,7 +505,7 @@ function Workbench() {
 function App() {
   // Components run once in NSH; boot is idempotent and owned by the store.
   queueMicrotask(() => void boot());
-  const needsPairing = () => authChecked() && authState().required && !authState().authenticated;
+  const needsPairing = () => authChecked() && authState().required && !authState().authenticated && !holdPairingGate();
 
   let prevBlocked = 0;
   effect(() => {

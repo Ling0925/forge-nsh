@@ -1,4 +1,4 @@
-import { effect, keymap, signal, View, type JSX, type ViewRef } from "nsh";
+import { effect, type JSX, type KeyEvent, keymap, signal, View, type ViewRef } from "nsh";
 import { Button, type ButtonSize, type ButtonVariant } from "./button";
 import {
   createOverlayId,
@@ -10,96 +10,116 @@ import {
 import { Icon, type IconName, type IconTone } from "./icon";
 
 export interface InlineConfirmProps {
-  /** Controlled confirmation state; omit to manage state internally. */
+  /** Controlled armed/confirming state (recommended in lists so only one row stays armed at a time). */
+  armed?: boolean;
+  onArmedChange?: (armed: boolean) => void;
+  /** Alias for `armed`. */
   confirming?: boolean;
+  /** Alias for `onArmedChange`. */
   onConfirmingChange?: (next: boolean) => void;
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<void>;
   onCancel?: () => void;
-  disabled?: boolean;
-  triggerVariant?: ButtonVariant;
-  triggerSize?: ButtonSize;
+  label?: string;
   triggerLabel?: string;
+  icon?: IconName;
   triggerIcon?: IconName;
   triggerIconTone?: IconTone;
   triggerChildren?: JSX.Element;
-  triggerClass?: string;
-  triggerAccessibilityLabel?: string;
-  triggerTooltip?: string;
-  cancelLabel?: string;
-  confirmLabel: string;
-  confirmVariant?: ButtonVariant;
+  variant?: ButtonVariant;
+  triggerVariant?: ButtonVariant;
+  size?: ButtonSize;
+  triggerSize?: ButtonSize;
+  confirmSize?: ButtonSize;
   actionSize?: ButtonSize;
+  confirmLabel: string;
+  cancelLabel?: string;
+  confirmVariant?: ButtonVariant;
+  disabled?: boolean;
+  busy?: boolean;
+  accessibilityLabel?: string;
+  triggerAccessibilityLabel?: string;
+  confirmAccessibilityLabel?: string;
+  cancelAccessibilityLabel?: string;
+  tooltip?: string;
+  triggerTooltip?: string;
   class?: string;
+  triggerClass?: string;
 }
 
 /**
- * Shared inline destructive confirmation primitive.
- * Swaps the invoking trigger button for Cancel + Confirm buttons while
- * moving focus to the safe Cancel button, supporting Escape to cancel,
+ * Shared inline two-step confirmation control.
+ * First press arms the control and switches in-place to adjacent Cancel and danger Confirm buttons,
+ * moving focus to the safe Cancel button, supporting Escape to disarm via the overlay stack,
  * and restoring focus to the original trigger button on cancel.
  */
 export function InlineConfirm(props: InlineConfirmProps) {
   const overlayId = createOverlayId("inline-confirm");
-  const internalOpen = signal(false);
+  const internalArmed = signal(false);
   let triggerRef: ViewRef | undefined;
   let cancelRef: ViewRef | undefined;
-  let wasConfirming = false;
+  let wasArmed = false;
   let pendingRestoreTrigger = false;
 
-  const isConfirming = () => (props.confirming !== undefined ? props.confirming : internalOpen());
+  const isControlled = () => props.armed !== undefined || props.confirming !== undefined;
+  const isArmed = () =>
+    props.armed !== undefined
+      ? Boolean(props.armed)
+      : props.confirming !== undefined
+        ? Boolean(props.confirming)
+        : internalArmed();
 
-  const setConfirming = (next: boolean) => {
-    if (props.confirming === undefined) {
-      internalOpen.set(next);
-    }
+  const isDisabled = () => Boolean(props.disabled || props.busy);
+
+  const setArmed = (next: boolean) => {
+    if (!isControlled()) internalArmed.set(next);
+    props.onArmedChange?.(next);
     props.onConfirmingChange?.(next);
   };
 
-  const handleOpen = () => {
-    if (props.disabled) return;
+  const arm = () => {
+    if (isDisabled()) return;
     pendingRestoreTrigger = false;
-    setConfirming(true);
+    setArmed(true);
   };
 
   const handleCancel = () => {
-    if (!isConfirming()) return;
+    if (!isArmed()) return;
     pendingRestoreTrigger = true;
-    setConfirming(false);
+    setArmed(false);
     props.onCancel?.();
   };
 
-  const handleConfirm = () => {
+  const disarm = () => {
+    if (!isTopOverlay(overlayId)) return;
+    handleCancel();
+  };
+
+  const confirm = () => {
+    if (isDisabled()) return;
     pendingRestoreTrigger = false;
-    setConfirming(false);
-    props.onConfirm();
+    setArmed(false);
+    void props.onConfirm();
   };
 
   effect(() => {
-    const active = isConfirming();
+    const active = isArmed();
     if (!active) {
-      if (wasConfirming) {
-        wasConfirming = false;
+      if (wasArmed) {
+        wasArmed = false;
         if (pendingRestoreTrigger) {
           pendingRestoreTrigger = false;
           scheduleFocus(() => triggerRef, {
-            shouldFocus: () => !isConfirming(),
+            shouldFocus: () => !isArmed(),
           });
         }
       }
       return;
     }
-    wasConfirming = true;
+    wasArmed = true;
     pushOverlay(overlayId);
-    const unbindEscape = keymap.bind(
-      "escape",
-      () => {
-        if (!isTopOverlay(overlayId)) return;
-        handleCancel();
-      },
-      { when: "always", overFocused: true },
-    );
+    const unbindEscape = keymap.bind("escape", disarm, { when: "always", overFocused: true });
     scheduleFocus(() => cancelRef, {
-      shouldFocus: () => isConfirming() && isTopOverlay(overlayId),
+      shouldFocus: () => isArmed() && isTopOverlay(overlayId),
     });
     return () => {
       unbindEscape();
@@ -107,45 +127,72 @@ export function InlineConfirm(props: InlineConfirmProps) {
     };
   });
 
-  const actionSize = () => props.actionSize ?? "xs";
+  const handleKeyDown = (event: KeyEvent) => {
+    if (event.key === "Escape" || event.key === "escape") {
+      disarm();
+    }
+  };
+
+  const resolvedTriggerLabel = () => props.triggerLabel ?? props.label;
+  const triggerSize = (): ButtonSize =>
+    props.triggerSize
+    ?? props.size
+    ?? (props.triggerIcon !== undefined && resolvedTriggerLabel() === undefined ? "icon" : "xs");
+  const resolvedConfirmSize = (): ButtonSize => {
+    if (props.actionSize) return props.actionSize;
+    if (props.confirmSize) return props.confirmSize;
+    const size = triggerSize();
+    return size === "icon" ? "xs" : size;
+  };
 
   return (
     <If
-      when={isConfirming()}
+      when={isArmed()}
       else={(
         <Button
           ref={(el) => { triggerRef = el; }}
-          variant={props.triggerVariant ?? "ghost"}
-          size={props.triggerSize ?? "icon"}
-          class={props.triggerClass}
-          label={props.triggerLabel}
-          disabled={props.disabled}
-          onPress={handleOpen}
-          accessibilityLabel={props.triggerAccessibilityLabel}
-          tooltip={props.triggerTooltip}
+          variant={props.triggerVariant ?? props.variant ?? "ghost"}
+          size={triggerSize()}
+          icon={props.icon}
+          label={resolvedTriggerLabel()}
+          busy={props.busy}
+          disabled={isDisabled()}
+          accessibilityLabel={props.triggerAccessibilityLabel ?? props.accessibilityLabel}
+          tooltip={props.triggerTooltip ?? props.tooltip}
+          class={`shrink-0 ${props.triggerClass ?? ""}`}
+          onPress={arm}
         >
           {props.triggerChildren !== undefined
             ? props.triggerChildren
-            : props.triggerIcon !== undefined && props.triggerLabel === undefined
+            : props.triggerIcon !== undefined && resolvedTriggerLabel() === undefined
               ? <Icon name={props.triggerIcon} size="xs" tone={props.triggerIconTone ?? "danger"} />
               : undefined}
         </Button>
       )}
     >
-      <View class={props.class ?? "flex-row items-center gap-1.5"}>
+      <View
+        class={`flex-row flex-wrap items-center gap-1.5 ${props.class ?? ""}`}
+        onKeyDown={handleKeyDown}
+      >
         <Button
           ref={(el) => { cancelRef = el; }}
           variant="ghost"
-          size={actionSize()}
+          size={resolvedConfirmSize()}
           label={props.cancelLabel ?? "取消"}
+          disabled={props.busy}
+          accessibilityLabel={props.cancelAccessibilityLabel ?? props.cancelLabel ?? "取消"}
+          class="shrink-0"
           onPress={handleCancel}
         />
         <Button
           variant={props.confirmVariant ?? "danger"}
-          size={actionSize()}
+          size={resolvedConfirmSize()}
           label={props.confirmLabel}
-          disabled={props.disabled}
-          onPress={handleConfirm}
+          busy={props.busy}
+          disabled={isDisabled()}
+          accessibilityLabel={props.confirmAccessibilityLabel ?? props.confirmLabel}
+          class="shrink-0"
+          onPress={confirm}
         />
       </View>
     </If>
