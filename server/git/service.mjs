@@ -86,6 +86,21 @@ function assertSafeRemote(value) {
   return value;
 }
 
+export function parseSafeHttpUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return undefined;
+    }
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
+
 async function requireConfiguredRemote(remote, repoRoot) {
   const remotes = await runGit(["remote"], repoRoot);
   if (!remotes.ok || !remotes.stdout.split(/\r?\n/).includes(remote)) {
@@ -1305,11 +1320,12 @@ export function createGitService({
         else if (conclusion === "FAILURE" || conclusion === "ERROR" || conclusion === "TIMED_OUT" || state === "FAILURE") failed += 1;
         else pending += 1;
       }
+      const safeUrl = parseSafeHttpUrl(data.url);
       return {
         hasPr: true,
         number: data.number,
         title: data.title,
-        url: data.url,
+        ...(safeUrl ? { url: safeUrl } : {}),
         state: data.state,
         isDraft: Boolean(data.isDraft),
         headRefName: data.headRefName,

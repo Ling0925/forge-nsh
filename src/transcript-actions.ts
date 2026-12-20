@@ -48,6 +48,25 @@ function looksLikeWorkspacePath(path: string): boolean {
 }
 
 /**
+ * Validates that a URL uses an explicit `http:` or `https:` scheme and returns
+ * the normalized URL string, or `undefined` when empty, malformed, or disallowed.
+ */
+export function parseSafeHttpUrl(rawUrl: string | undefined): string | undefined {
+  if (typeof rawUrl !== "string") return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return undefined;
+    }
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Classifies a Markdown link target into:
  * - `external`: `http://`, `https://`, or `mailto:`
  * - `anchor`: `#...` in-document anchor

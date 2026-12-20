@@ -127,6 +127,46 @@ describe("transcript-actions.ts: link target classification & file:line parsing"
       assert.equal(result.kind, "unknown", `Expected "${bad}" to classify as unknown, got ${JSON.stringify(result)}`);
     }
   });
+
+  it("validates external URLs with parseSafeHttpUrl allowing only http: and https:", async () => {
+    const mod = await import("../src/transcript-actions.ts");
+
+    assert.equal(
+      mod.parseSafeHttpUrl("https://example.com/docs?q=1#top"),
+      "https://example.com/docs?q=1#top",
+    );
+    assert.equal(
+      mod.parseSafeHttpUrl("  http://127.0.0.1:21911/api  "),
+      "http://127.0.0.1:21911/api",
+    );
+    assert.equal(
+      mod.parseSafeHttpUrl("HTTPS://Example.COM/path"),
+      "https://example.com/path",
+    );
+
+    for (const bad of [
+      undefined,
+      "",
+      "   ",
+      "not a url",
+      "https://",
+      "http://[::1",
+      "javascript:alert(1)",
+      "JAVASCRIPT:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "vbscript:msgbox(1)",
+      "file:///etc/passwd",
+      "mailto:dev@example.com",
+      "ftp://example.com/archive.tar.gz",
+      "custom+scheme://open/something",
+    ]) {
+      assert.equal(
+        mod.parseSafeHttpUrl(bad),
+        undefined,
+        `Expected ${JSON.stringify(bad)} to be rejected by parseSafeHttpUrl`,
+      );
+    }
+  });
 });
 
 describe("transcript-actions.ts: shell detection, command normalization & quote formatting", () => {
@@ -352,6 +392,10 @@ describe("Track B UI wiring & Design Guardrails (MessageRows, ToolActivity, Tran
     assert.match(src, /insertTextIntoComposer/);
     assert.match(src, /focusComposer\(\)/);
     assert.match(src, /spawnThreadPane/);
+    assert.match(src, /parseSafeHttpUrl\(citation\(\)\.url\)/);
+
+    const changesSrc = await readFile(join(REPO_ROOT, "src/components/review/ChangesTab.tsx"), "utf8");
+    assert.match(changesSrc, /parseSafeHttpUrl\(existingUrl\)/);
   });
 
   it("wires clickable tool file paths and failed-command terminal repro in ToolActivity.tsx", async () => {
