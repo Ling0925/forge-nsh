@@ -43,6 +43,13 @@ import {
   restoreScopedFocus,
   scheduleFocus,
 } from "../src/ui/focus.ts";
+import {
+  buildHistoryMetadataIndex,
+  findTranscriptMatches,
+  groupTranscriptEntries,
+  mergeGroupedTranscriptTail,
+  stepSearchIndex,
+} from "../src/transcript-actions.ts";
 import { createControlClient } from "./ctl.mjs";
 
 async function tempDirectory(t, label) {
@@ -3094,5 +3101,398 @@ describe("Theme token WCAG 2.2 AA contrast", () => {
     assert.ok(!segmentedSrc.includes("border-border-subtle"), "SegmentedControl must not use border-border-subtle on track/active pill");
     assert.ok(!progressSrc.includes("border-border-subtle"), "ProgressBar track must not use border-border-subtle");
     assert.ok(buttonSrc.includes("enabled:active:text-foreground"), "Ghost Button pressed state should enforce foreground text");
+  });
+});
+
+describe("Transcript grouping, history metadata index, search memoization, and benchmark", () => {
+  function createReactiveRuntime() {
+    let activeComputed = null;
+    function signal(initial) {
+      let value = initial;
+      const subs = new Set();
+      function read() {
+        if (activeComputed) {
+          subs.add(activeComputed);
+          activeComputed.deps.add(subs);
+        }
+        return value;
+      }
+      read.set = (next) => {
+        if (Object.is(value, next)) return;
+        value = next;
+        for (const sub of Array.from(subs)) sub.markDirty();
+      };
+      return read;
+    }
+    function computed(fn) {
+      let value;
+      let dirty = true;
+      const subs = new Set();
+      const node = {
+        deps: new Set(),
+        markDirty() {
+          if (dirty) return;
+          dirty = true;
+          for (const sub of Array.from(subs)) sub.markDirty();
+        },
+      };
+      return function read() {
+        if (activeComputed) {
+          subs.add(activeComputed);
+          activeComputed.deps.add(subs);
+        }
+        if (dirty) {
+          for (const depSet of node.deps) depSet.delete(node);
+          node.deps.clear();
+          const prev = activeComputed;
+          activeComputed = node;
+          try {
+            value = fn();
+            dirty = false;
+          } finally {
+            activeComputed = prev;
+          }
+        }
+        return value;
+      };
+    }
+    return { signal, computed };
+  }
+
+  function makeSyntheticTranscript(count) {
+    const items = [];
+    for (let i = 0; i < count; i += 1) {
+      const mod = i % 4;
+      if (mod === 0) {
+        items.push({
+          id: `s1:user-${i}`,
+          kind: "user",
+          text: `Turn ${i}: investigate RetryPolicy latency spike in src/store.ts`,
+        });
+      } else if (mod === 1) {
+        items.push({
+          id: `s1:reasoning-${i}`,
+          kind: "reasoning",
+          text: `Analyzing trace step ${i} for RetryPolicy and grouping cache behavior`,
+          charCount: 70,
+        });
+      } else if (mod === 2) {
+        items.push({
+          id: `s1:tool-${i}`,
+          kind: "tool_group",
+          calls: [
+            {
+              id: `call-${i}-a`,
+              name: "read_file",
+              label: "读取文件",
+              icon: "file",
+              category: "read",
+              summary: `src/module-${i % 17}.ts`,
+              output: `export function handler${i}() { return "RetryPolicy-${i}"; }`,
+              status: "done",
+              changes: [{ path: `src/module-${i % 17}.ts`, kind: "modified", added: 4, removed: 1 }],
+            },
+            {
+              id: `call-${i}-b`,
+              name: "run_command",
+              label: "执行命令",
+              icon: "terminal",
+              category: "command",
+              summary: "npm test",
+              command: "npm test",
+              commandResult: { stdout: `pass ${i} RetryPolicy ok`, stderr: "", exitCode: 0, signal: null },
+              status: "done",
+            },
+          ],
+        });
+      } else {
+        items.push({
+          id: `s1:assistant-${i}`,
+          kind: "assistant",
+          text: `Completed turn ${i}: updated RetryPolicy memoization and verified output.`,
+        });
+      }
+    }
+    return items;
+  }
+
+  it("matches groupTranscriptEntries identically across empty, history-only, trailing-trace, and live-streaming transcripts", () => {
+    const u0 = { id: "s1:user-0", kind: "user", text: "Hello" };
+    const r1 = { id: "s1:reasoning-1", kind: "reasoning", text: "Thinking 1", charCount: 10 };
+    const t1 = {
+      id: "s1:tool-1",
+      kind: "tool_group",
+      calls: [{ id: "c1", name: "read_file", label: "读取", icon: "file", category: "read", summary: "a.ts", status: "done" }],
+    };
+    const a1 = { id: "s1:assistant-1", kind: "assistant", text: "Done 1" };
+    const optUser = { id: "s1:user-2", kind: "user", text: "Follow up", optimistic: true };
+    const liveReasoning = { id: "s1:reasoning-gen:g2", kind: "reasoning", text: "Live thinking", charCount: 13, live: true };
+    const liveAssistant = { id: "s1:assistant-gen:g2", kind: "assistant", text: "Live reply", live: true };
+
+    const cases = [
+      { name: "empty", history: [], liveTail: [] },
+      { name: "empty + live reasoning & assistant", history: [], liveTail: [liveReasoning, liveAssistant] },
+      { name: "history-only", history: [u0, r1, t1, a1], liveTail: [] },
+      { name: "trailing-trace + live reasoning", history: [u0, r1, t1], liveTail: [liveReasoning] },
+      { name: "trailing-trace + live reasoning + live assistant", history: [u0, r1, t1], liveTail: [liveReasoning, liveAssistant] },
+      { name: "trailing-trace + optimistic user + live reasoning + live assistant", history: [u0, r1, t1], liveTail: [optUser, liveReasoning, liveAssistant] },
+      { name: "trailing-single + live reasoning + live assistant", history: [u0, a1], liveTail: [liveReasoning, liveAssistant] },
+    ];
+
+    for (const tc of cases) {
+      const groupedHistory = groupTranscriptEntries(tc.history);
+      const merged = mergeGroupedTranscriptTail(groupedHistory, tc.liveTail);
+      const expected = groupTranscriptEntries([...tc.history, ...tc.liveTail]);
+      assert.deepEqual(merged, expected, `Mismatch for case: ${tc.name}`);
+      if (tc.liveTail.length === 0) {
+        assert.equal(merged, groupedHistory, `Expected zero-copy identity for ${tc.name}`);
+      }
+    }
+
+    // Verify trace:<firstId> stability and object identity preservation for earlier entries.
+    const trailingTraceHistory = groupTranscriptEntries([u0, r1, t1]);
+    const withLiveReasoning = mergeGroupedTranscriptTail(trailingTraceHistory, [liveReasoning]);
+    assert.equal(withLiveReasoning.length, 2);
+    assert.equal(withLiveReasoning[0], trailingTraceHistory[0], "Preceding history entry reference must be preserved");
+    assert.equal(withLiveReasoning[1].id, `trace:${r1.id}`, "Trailing trace must preserve exact trace:<firstId> key");
+    assert.equal(withLiveReasoning[1].steps.length, 3);
+  });
+
+  it("builds O(1) history metadata index and caches extracted searchable text in WeakMap", () => {
+    const history = makeSyntheticTranscript(20);
+    const index = buildHistoryMetadataIndex(history);
+    assert.equal(index.itemIds.size, 20);
+    assert.equal(index.itemIds.has("s1:assistant-19"), true);
+    assert.equal(index.itemIds.has("s1:missing"), false);
+    assert.equal(index.lastUserText, history[16].text);
+    assert.equal(index.lastReasoning, history[17]);
+    assert.equal(index.lastAssistant, history[19]);
+
+    const emptyIndex = buildHistoryMetadataIndex([]);
+    assert.equal(emptyIndex.itemIds.size, 0);
+    assert.equal(emptyIndex.lastAssistant, undefined);
+    assert.equal(emptyIndex.lastReasoning, undefined);
+    assert.equal(emptyIndex.lastUserText, undefined);
+
+    // Verify WeakMap avoids re-reading entry text across repeated search keystrokes.
+    let textReads = 0;
+    const trackedEntry = {
+      id: "tracked:0",
+      kind: "single",
+      item: {
+        id: "tracked:0",
+        kind: "assistant",
+        get text() {
+          textReads += 1;
+          return "Memoized RetryPolicy Search Target";
+        },
+      },
+    };
+    const m1 = findTranscriptMatches([trackedEntry], "retry");
+    const m2 = findTranscriptMatches([trackedEntry], "retrypolicy");
+    const m3 = findTranscriptMatches([trackedEntry], "target");
+    assert.equal(m1.length, 1);
+    assert.equal(m2.length, 1);
+    assert.equal(m3.length, 1);
+    assert.equal(textReads, 1, "WeakMap cache should extract searchable text only once per entry reference");
+  });
+
+  it("memoizes groupedEntries, searchMatches, and activeSearchEntryId on a 500-entry transcript", async () => {
+    const { signal, computed } = createReactiveRuntime();
+    const history = makeSyntheticTranscript(500);
+    const historySig = signal(history);
+    const liveAssistantSig = signal(undefined);
+    const searchOpenSig = signal(true);
+    const searchQuerySig = signal("");
+    const searchMatchIndexSig = signal(0);
+
+    let groupHistoryCalls = 0;
+    let mergeTailCalls = 0;
+    let findMatchesCalls = 0;
+    let activeIdCalls = 0;
+
+    const groupedHistoryEntries = computed(() => {
+      groupHistoryCalls += 1;
+      return groupTranscriptEntries(historySig());
+    });
+    const groupedEntries = computed(() => {
+      const assistant = liveAssistantSig();
+      if (!assistant) return groupedHistoryEntries();
+      mergeTailCalls += 1;
+      return mergeGroupedTranscriptTail(groupedHistoryEntries(), [assistant]);
+    });
+    const searchMatches = computed(() => {
+      if (!searchOpenSig()) return [];
+      findMatchesCalls += 1;
+      return findTranscriptMatches(groupedEntries(), searchQuerySig());
+    });
+    const activeSearchEntryId = computed(() => {
+      activeIdCalls += 1;
+      const matches = searchMatches();
+      if (matches.length === 0) return undefined;
+      const idx = Math.max(0, Math.min(searchMatchIndexSig(), matches.length - 1));
+      return matches[idx]?.entryId;
+    });
+
+    // Simulate typing a query with 5 search bar bindings + N row closures reading activeSearchEntryId().
+    searchQuerySig.set("retrypolicy");
+    const entries = groupedEntries();
+    for (let i = 0; i < 5; i += 1) searchMatches();
+    for (let i = 0; i < entries.length; i += 1) activeSearchEntryId();
+
+    assert.equal(groupHistoryCalls, 1, "History should be grouped once");
+    assert.equal(findMatchesCalls, 1, "findTranscriptMatches must run once per keystroke, not N + 5 times");
+    assert.equal(activeIdCalls, 1, "activeSearchEntryId must run once per keystroke, not once per row");
+
+    // Stepping searchMatchIndex recomputes only activeSearchEntryId, not grouping or matching.
+    const matches = searchMatches();
+    assert.ok(matches.length > 100);
+    const nextIdx = stepSearchIndex(searchMatchIndexSig(), matches.length, 1);
+    searchMatchIndexSig.set(nextIdx);
+    for (let i = 0; i < 5; i += 1) searchMatches();
+    for (let i = 0; i < entries.length; i += 1) activeSearchEntryId();
+
+    assert.equal(groupHistoryCalls, 1, "Stepping search index must not re-group history");
+    assert.equal(findMatchesCalls, 1, "Stepping search index must not re-run findTranscriptMatches");
+    assert.equal(activeIdCalls, 2, "Stepping search index must recompute only activeSearchEntryId once");
+    assert.equal(activeSearchEntryId(), matches[nextIdx].entryId);
+
+    // Streaming updates merge only the live tail without re-grouping committed history.
+    liveAssistantSig.set({ id: "s1:assistant-gen:live", kind: "assistant", text: "chunk 1", live: true });
+    groupedEntries();
+    liveAssistantSig.set({ id: "s1:assistant-gen:live", kind: "assistant", text: "chunk 1 chunk 2", live: true });
+    groupedEntries();
+    assert.equal(groupHistoryCalls, 1, "Live streaming chunks must not re-group committed history");
+    assert.equal(mergeTailCalls, 2, "Live streaming chunks should only merge the trailing live item");
+
+    // Source-level regression guards: fail if memoization in Transcript.tsx or store.ts is reverted.
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const [transcriptSrc, storeSrc] = await Promise.all([
+      readFile(join(repoRoot, "src/components/Transcript.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/store.ts"), "utf8"),
+    ]);
+    assert.match(transcriptSrc, /const\s+groupedHistoryEntries\s*=\s*computed\(/);
+    assert.match(transcriptSrc, /const\s+groupedEntries\s*=\s*computed\(/);
+    assert.match(transcriptSrc, /const\s+searchMatches\s*=\s*computed\(/);
+    assert.match(transcriptSrc, /const\s+activeSearchEntryId\s*=\s*computed\(/);
+    assert.doesNotMatch(transcriptSrc, /const\s+groupedEntries\s*=\s*\(\)\s*=>/);
+    assert.doesNotMatch(transcriptSrc, /const\s+searchMatches\s*=\s*\(\)\s*=>/);
+    assert.doesNotMatch(transcriptSrc, /const\s+activeSearchEntryId\s*=\s*\(\)\s*=>/);
+    assert.match(storeSrc, /export\s+const\s+historyMetadataIndex\s*=\s*computed</);
+    assert.match(storeSrc, /export\s+const\s+optimisticUserItem\s*=\s*computed</);
+    assert.match(storeSrc, /const\s*\{\s*itemIds,\s*lastReasoning\s*\}\s*=\s*historyMetadataIndex\(\)/);
+    assert.match(storeSrc, /const\s*\{\s*itemIds,\s*lastAssistant\s*\}\s*=\s*historyMetadataIndex\(\)/);
+  });
+
+  it("benchmark: 100 streaming flushes and 20 search keystrokes on a 500-item transcript", (t) => {
+    const { signal, computed } = createReactiveRuntime();
+    const history = makeSyntheticTranscript(500);
+    const liveId = "s1:assistant-gen:bench";
+    const queries = [
+      "r", "re", "ret", "retr", "retry", "retryp", "retrypo", "retrypol", "retrypoli", "retrypolic",
+      "retrypolicy", "src", "src/", "src/m", "src/mo", "src/mod", "npm", "npm ", "npm t", "npm test",
+    ];
+
+    // --- 1. Streaming flush benchmark (100 flushes on 500-item history) ---
+    let baselineScanOps = 0;
+    const t0StreamBase = performance.now();
+    for (let f = 0; f < 100; f += 1) {
+      let found = false;
+      for (let i = history.length - 1; i >= 0; i -= 1) {
+        baselineScanOps += 1;
+        if (history[i].id === liveId) {
+          found = true;
+          break;
+        }
+      }
+      const liveItem = found ? undefined : { id: liveId, kind: "assistant", text: `Streaming token ${f}`, live: true };
+      const all = liveItem ? [...history, liveItem] : history;
+      groupTranscriptEntries(all);
+    }
+    const streamBaselineMs = performance.now() - t0StreamBase;
+
+    const historySig = signal(history);
+    const historyIndex = computed(() => buildHistoryMetadataIndex(historySig()));
+    const groupedHistory = computed(() => groupTranscriptEntries(historySig()));
+    // Prime committed history caches once (prior to streaming).
+    historyIndex();
+    groupedHistory();
+
+    let optimizedScanOps = 0;
+    const t0StreamOpt = performance.now();
+    for (let f = 0; f < 100; f += 1) {
+      optimizedScanOps += 1;
+      const found = historyIndex().itemIds.has(liveId);
+      const liveItem = found ? undefined : { id: liveId, kind: "assistant", text: `Streaming token ${f}`, live: true };
+      mergeGroupedTranscriptTail(groupedHistory(), liveItem ? [liveItem] : []);
+    }
+    const streamOptimizedMs = performance.now() - t0StreamOpt;
+
+    // --- 2. Search keystroke benchmark (20 keystrokes on 500-item transcript) ---
+    // Baseline: unmemoized groupedEntries/searchMatches/activeSearchEntryId evaluated across 5 search bar bindings + N rows.
+    const rawGroupedCount = groupTranscriptEntries(history).length;
+    let baselineSearchCalls = 0;
+    const t0SearchBase = performance.now();
+    for (const q of queries) {
+      const unmemoGrouped = () => groupTranscriptEntries(history);
+      const unmemoMatches = () => {
+        baselineSearchCalls += 1;
+        return findTranscriptMatches(unmemoGrouped(), q);
+      };
+      const unmemoActiveId = () => {
+        const m = unmemoMatches();
+        return m.length > 0 ? m[0].entryId : undefined;
+      };
+      for (let b = 0; b < 5; b += 1) unmemoMatches();
+      for (let r = 0; r < rawGroupedCount; r += 1) unmemoActiveId();
+    }
+    const searchBaselineMs = performance.now() - t0SearchBase;
+
+    const searchQuerySig = signal("");
+    const searchMatchIndexSig = signal(0);
+    let optimizedSearchCalls = 0;
+    const memoMatches = computed(() => {
+      optimizedSearchCalls += 1;
+      return findTranscriptMatches(groupedHistory(), searchQuerySig());
+    });
+    const memoActiveId = computed(() => {
+      const m = memoMatches();
+      if (m.length === 0) return undefined;
+      const idx = Math.max(0, Math.min(searchMatchIndexSig(), m.length - 1));
+      return m[idx]?.entryId;
+    });
+
+    const t0SearchOpt = performance.now();
+    for (const q of queries) {
+      searchMatchIndexSig.set(0);
+      searchQuerySig.set(q);
+      for (let b = 0; b < 5; b += 1) memoMatches();
+      for (let r = 0; r < rawGroupedCount; r += 1) memoActiveId();
+    }
+    const searchOptimizedMs = performance.now() - t0SearchOpt;
+
+    t.diagnostic(
+      `[benchmark 500 items] streaming(100 flushes): baseline=${streamBaselineMs.toFixed(2)}ms (${baselineScanOps} history scans) vs optimized=${streamOptimizedMs.toFixed(2)}ms (${optimizedScanOps} O(1) lookups)`,
+    );
+    t.diagnostic(
+      `[benchmark 500 items] search(20 keystrokes, ${rawGroupedCount} rows): baseline=${searchBaselineMs.toFixed(2)}ms (${baselineSearchCalls} findTranscriptMatches calls) vs optimized=${searchOptimizedMs.toFixed(2)}ms (${optimizedSearchCalls} findTranscriptMatches calls)`,
+    );
+
+    assert.equal(baselineScanOps, 500 * 100);
+    assert.equal(optimizedScanOps, 100);
+    assert.equal(baselineSearchCalls, 20 * (rawGroupedCount + 5));
+    assert.equal(optimizedSearchCalls, 20);
+    assert.ok(
+      baselineSearchCalls / optimizedSearchCalls >= 100,
+      `Expected >=100x reduction in search calls, got ${baselineSearchCalls} vs ${optimizedSearchCalls}`,
+    );
+    assert.ok(
+      searchOptimizedMs < searchBaselineMs / 10,
+      `Expected >=10x faster search keystrokes: baseline=${searchBaselineMs.toFixed(2)}ms, optimized=${searchOptimizedMs.toFixed(2)}ms`,
+    );
+    assert.ok(
+      streamOptimizedMs < streamBaselineMs,
+      `Expected faster streaming flushes: baseline=${streamBaselineMs.toFixed(2)}ms, optimized=${streamOptimizedMs.toFixed(2)}ms`,
+    );
   });
 });

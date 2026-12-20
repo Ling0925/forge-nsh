@@ -1,4 +1,9 @@
-import type { ToolExecutionItem, TranscriptItem } from "./transcript";
+import type {
+  AssistantTranscriptItem,
+  ReasoningTranscriptItem,
+  ToolExecutionItem,
+  TranscriptItem,
+} from "./transcript";
 
 export type ClassifiedLinkTarget =
   | { readonly kind: "external"; readonly url: string }
@@ -354,6 +359,105 @@ export function isFailedCommandTool(
   return false;
 }
 
+export type TraceStep = Extract<TranscriptItem, { kind: "reasoning" | "tool_group" }>;
+
+export type GroupedTranscriptEntry =
+  | { readonly id: string; readonly kind: "single"; readonly item: TranscriptItem }
+  | { readonly id: string; readonly kind: "trace"; readonly steps: readonly TraceStep[] };
+
+export interface HistoryMetadataIndex {
+  readonly itemIds: ReadonlySet<string>;
+  readonly lastAssistant: AssistantTranscriptItem | undefined;
+  readonly lastReasoning: ReasoningTranscriptItem | undefined;
+  readonly lastUserText: string | undefined;
+}
+
+/**
+ * Builds an O(1)-lookup metadata index over committed history items so live
+ * streaming updates avoid reverse-scanning history on every flush.
+ */
+export function buildHistoryMetadataIndex(history: readonly TranscriptItem[]): HistoryMetadataIndex {
+  const itemIds = new Set<string>();
+  let lastAssistant: AssistantTranscriptItem | undefined;
+  let lastReasoning: ReasoningTranscriptItem | undefined;
+  let lastUserText: string | undefined;
+  for (let i = 0; i < history.length; i += 1) {
+    const item = history[i];
+    if (!item) continue;
+    itemIds.add(item.id);
+    if (item.kind === "assistant") {
+      lastAssistant = item;
+    } else if (item.kind === "reasoning") {
+      lastReasoning = item;
+    } else if (item.kind === "user") {
+      lastUserText = item.text;
+    }
+  }
+  return { itemIds, lastAssistant, lastReasoning, lastUserText };
+}
+
+/**
+ * Groups consecutive reasoning/tool_group items into trace blocks using a
+ * stable `trace:<firstId>` key.
+ */
+export function groupTranscriptEntries(items: readonly TranscriptItem[]): readonly GroupedTranscriptEntry[] {
+  const entries: GroupedTranscriptEntry[] = [];
+  let traceBuffer: TraceStep[] = [];
+
+  const flushTrace = () => {
+    if (traceBuffer.length === 0) return;
+    // Always use a stable `trace:<firstId>` key so adding a 2nd step after a live
+    // reasoning/tool item never remounts the existing step.
+    entries.push({
+      id: `trace:${traceBuffer[0]!.id}`,
+      kind: "trace",
+      steps: traceBuffer,
+    });
+    traceBuffer = [];
+  };
+
+  for (const item of items) {
+    if (item.kind === "reasoning" || item.kind === "tool_group") {
+      traceBuffer.push(item);
+    } else {
+      flushTrace();
+      entries.push({ id: item.id, kind: "single", item });
+    }
+  }
+  flushTrace();
+  return entries;
+}
+
+/**
+ * Merges only trailing live items onto pre-grouped committed history entries,
+ * preserving object identity for unchanged history entries and keeping the
+ * exact `trace:<firstId>` key when a live reasoning/trace step appends to a
+ * trailing history trace block.
+ */
+export function mergeGroupedTranscriptTail(
+  historyEntries: readonly GroupedTranscriptEntry[],
+  liveTail: readonly TranscriptItem[],
+): readonly GroupedTranscriptEntry[] {
+  if (liveTail.length === 0) return historyEntries;
+  const tailEntries = groupTranscriptEntries(liveTail);
+  if (tailEntries.length === 0) return historyEntries;
+  const lastHistory = historyEntries[historyEntries.length - 1];
+  const firstTail = tailEntries[0]!;
+  if (lastHistory && lastHistory.kind === "trace" && firstTail.kind === "trace") {
+    const merged = historyEntries.slice(0, -1);
+    merged.push({
+      id: lastHistory.id,
+      kind: "trace",
+      steps: [...lastHistory.steps, ...firstTail.steps],
+    });
+    for (let i = 1; i < tailEntries.length; i += 1) {
+      merged.push(tailEntries[i]!);
+    }
+    return merged;
+  }
+  return [...historyEntries, ...tailEntries];
+}
+
 export interface SearchableTranscriptEntry {
   readonly id: string;
   readonly kind: "single" | "trace";
@@ -407,6 +511,24 @@ function buildMatchPreview(haystack: string, matchIndex: number, queryLength: nu
   return `${prefix}${slice}${suffix}`;
 }
 
+interface CachedSearchableText {
+  readonly text: string;
+  readonly lower: string;
+}
+
+const searchableEntryTextCache = new WeakMap<SearchableTranscriptEntry, CachedSearchableText>();
+
+function getSearchableEntryText(entry: SearchableTranscriptEntry): CachedSearchableText {
+  const cached = searchableEntryTextCache.get(entry);
+  if (cached !== undefined) return cached;
+  const text = entry.kind === "trace"
+    ? (entry.steps ?? []).map(collectTranscriptItemText).filter(Boolean).join("\n")
+    : (entry.item ? collectTranscriptItemText(entry.item) : "");
+  const extracted: CachedSearchableText = { text, lower: text.toLowerCase() };
+  searchableEntryTextCache.set(entry, extracted);
+  return extracted;
+}
+
 /**
  * Matches an in-transcript search query across grouped transcript entries
  * (user messages, assistant replies, reasoning disclosures, tool groups, and cards).
@@ -420,11 +542,8 @@ export function findTranscriptMatches(
 
   const matches: TranscriptSearchMatch[] = [];
   for (const entry of entries) {
-    const text = entry.kind === "trace"
-      ? (entry.steps ?? []).map(collectTranscriptItemText).filter(Boolean).join("\n")
-      : (entry.item ? collectTranscriptItemText(entry.item) : "");
+    const { text, lower } = getSearchableEntryText(entry);
     if (!text) continue;
-    const lower = text.toLowerCase();
     const firstIndex = lower.indexOf(needle);
     if (firstIndex < 0) continue;
 
