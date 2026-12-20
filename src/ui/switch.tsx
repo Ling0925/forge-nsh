@@ -24,7 +24,7 @@ export function Switch(props: UiSwitchProps) {
         horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
       } ${focusRingClass} ${props.class ?? ""}`}
       trackClass={`h-5 w-9 shrink-0 flex-row items-center rounded-full border border-border-strong bg-input p-0.5 ${motionClasses.color} checked:border-primary checked:bg-primary disabled:opacity-50`}
-      thumbClass="size-4 rounded-full bg-background transition-transform duration-150 motion-reduce:transition-none checked:translate-x-4"
+      thumbClass="size-4 rounded-full bg-primary-foreground transition-transform duration-150 motion-reduce:transition-none checked:translate-x-4"
       thumbStyle={{ boxShadow: subtleShadow() }}
     >
       <If when={props.label !== undefined || props.description !== undefined}>

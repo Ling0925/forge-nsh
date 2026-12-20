@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { createConnection } from "node:net";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer, request as httpRequest } from "node:http";
+import { createConnection, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -10,7 +11,8 @@ import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { gunzipSync } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
+import { serveStatic } from "./forge-nsh.mjs";
 import { acceptWebSocket } from "../server/ws.mjs";
 import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
@@ -40,6 +42,7 @@ import {
   restoreScopedFocus,
   scheduleFocus,
 } from "../src/ui/focus.ts";
+import { createControlClient } from "./ctl.mjs";
 
 async function tempDirectory(t, label) {
   const dir = await mkdtemp(join(tmpdir(), `forge-${label}-`));
@@ -332,6 +335,56 @@ describe("PTY 4-state detector", () => {
     const capped = stripAnsiForTail(huge, { maxLines: 500 });
     assert.ok(capped.length <= 32 * 1024);
     assert.ok(capped.includes("row-449:"));
+  });
+
+  it("matches exact 4096-char screenTail semantics across chunked ANSI, overwrites, >4096-char lines, split escapes, and OSC notices", () => {
+    // 1. Chunked ANSI output and intra-chunk / cross-chunk carriage-return + eraseLine overwrites.
+    const det = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    det.onOutput("\x1b[32mStep 1\x1b[0m\r\n\x1b[33mLoading 10%\x1b[0m\r\x1b[33mLoading 50%\x1b[0m\r");
+    det.onOutput("\x1b[K\x1b[32mDone!\x1b[0m\n\x1b[31mTemp line\x1b[2KReplaced");
+    assert.equal(det.getScreenTail(), "Step 1\nDone!\nReplaced");
+
+    // 2. Single line >4096 chars before CR or \x1b[2K evicts earlier newlines before erasing.
+    const longSingle = createPaneDetector({ isAgentPreset: true });
+    longSingle.onOutput("prefix\n" + "a".repeat(5000) + "\rfinal");
+    assert.equal(longSingle.getScreenTail(), "final");
+
+    const longEraseK = createPaneDetector({ isAgentPreset: true });
+    longEraseK.onOutput("header\n" + "b".repeat(4090));
+    // Adding 10 more chars evicts "header\n" (7 chars) before \x1b[2K runs.
+    longEraseK.onOutput("c".repeat(10) + "\x1b[2Kafter");
+    assert.equal(longEraseK.getScreenTail(), "after");
+
+    // 3. Partial eviction before eraseLine preserves the exact surviving prefix.
+    const partialEvict = createPaneDetector({ isAgentPreset: true });
+    partialEvict.onOutput("A".repeat(4096));
+    partialEvict.onOutput("\n" + "B".repeat(3000) + "\rX");
+    assert.equal(partialEvict.getScreenTail(), "A".repeat(1095) + "\nX");
+
+    // Partial eviction entirely inside a single chunk with multiple lines before eraseLine.
+    const intraChunkEvict = createPaneDetector({ isAgentPreset: true });
+    intraChunkEvict.onOutput("A".repeat(100));
+    intraChunkEvict.onOutput("B".repeat(3000) + "\n" + "C".repeat(2000) + "\n" + "D".repeat(1000) + "\rX");
+    assert.equal(intraChunkEvict.getScreenTail(), "B".repeat(1094) + "\n" + "C".repeat(2000) + "\nX");
+
+    // 4. Split CSI and OSC 9 / 777 escapes across chunk boundaries interleaved with CSI colors.
+    const oscDet = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    oscDet.onOutput("\x1b[36mWorking\x1b[0m\x1b]9;Need ");
+    assert.notEqual(oscDet.evaluate(Date.now() + 100).state, "blocked");
+    oscDet.onOutput("approval\x07\x1b[32m...\x1b[0m");
+    const osc9 = oscDet.evaluate(Date.now() + 100);
+    assert.equal(osc9.state, "blocked");
+    assert.equal(osc9.reason, "Need approval");
+    assert.equal(oscDet.getScreenTail(), "Working...");
+
+    // Clear screen resets both pending buffer and oscNotice; split OSC 777 with ST terminator works.
+    oscDet.onOutput("buffered-before-clear\x1b[2JFresh\x1b]777;notify;Paused\x1b");
+    assert.equal(oscDet.getScreenTail(), "Fresh");
+    assert.notEqual(oscDet.evaluate(Date.now() + 100).state, "blocked");
+    oscDet.onOutput("\\");
+    const osc777 = oscDet.evaluate(Date.now() + 100);
+    assert.equal(osc777.state, "blocked");
+    assert.equal(osc777.reason, "notify;Paused");
   });
 });
 
@@ -819,11 +872,248 @@ describe("Local orchestration via control.sock, ctl and MCP", () => {
       ["2.0", "unknown", -32601, undefined], ["2.0", "params", -32602, undefined],
     ]);
     assert.equal(replies.length, 8);
-    assert.equal(replies[6].id, "business");
-    assert.equal(replies[6].result.isError, true);
-    assert.equal(replies[6].error, undefined);
-    assert.equal(replies[7].id, "success");
-    assert.deepEqual(JSON.parse(replies[7].result.content[0].text), { panes: [{ id: "pane" }] });
+    const toolReplies = new Map(replies.slice(6).map((reply) => [reply.id, reply]));
+    assert.equal(toolReplies.get("business")?.result.isError, true);
+    assert.equal(toolReplies.get("business")?.error, undefined);
+    assert.deepEqual(JSON.parse(toolReplies.get("success")?.result.content[0].text), { panes: [{ id: "pane" }] });
+  });
+
+  it("dispatches MCP ping and tool calls concurrently while forge_pane_wait is active", { timeout: 5000 }, async (t) => {
+    const runDir = await tempDirectory(t, "mcp-concurrent");
+    let pane = { id: "slow-pane", state: "working", exited: false };
+    const listeners = new Set();
+    const subscribed = new EventEmitter();
+    const control = createControlSocket({
+      runDir,
+      ptyManager: {
+        getPane: (id) => (id === pane.id ? pane : undefined),
+        listPanes: () => [pane],
+        readTail: () => "done output",
+        subscribePane(id, listener) {
+          if (id === pane.id) {
+            listeners.add(listener);
+            subscribed.emit("added");
+          }
+          return () => listeners.delete(listener);
+        },
+      },
+    });
+    await control.start();
+    t.after(() => control.close());
+
+    const child = spawn(process.execPath, [
+      fileURLToPath(new URL("./ctl.mjs", import.meta.url)),
+      "mcp", "--socket", control.socketPath,
+    ], { stdio: ["pipe", "pipe", "pipe"] });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+
+    const rl = createInterface({ input: child.stdout });
+    const pending = new Map();
+    const order = [];
+    rl.on("line", (line) => {
+      const msg = JSON.parse(line);
+      order.push(msg.id);
+      const resolveReply = pending.get(msg.id);
+      if (resolveReply) {
+        pending.delete(msg.id);
+        resolveReply(msg);
+      }
+    });
+    const send = (id, method, params) => new Promise((resolveReply) => {
+      pending.set(id, resolveReply);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+
+    let waitSettled = false;
+    const waitSubscribed = once(subscribed, "added");
+    const waitPromise = send("wait", "tools/call", {
+      name: "forge_pane_wait",
+      arguments: { paneId: pane.id, states: ["done"], timeoutMs: 2500 },
+    }).then((reply) => {
+      waitSettled = true;
+      return reply;
+    });
+    await waitSubscribed;
+
+    const [pingReply, listReply] = await Promise.all([
+      send("ping", "ping", {}),
+      send("list", "tools/call", { name: "forge_pane_list" }),
+    ]);
+    assert.equal(waitSettled, false);
+    assert.deepEqual(pingReply, { jsonrpc: "2.0", id: "ping", result: {} });
+    assert.deepEqual(JSON.parse(listReply.result.content[0].text), { panes: [pane] });
+
+    pane = { ...pane, state: "done" };
+    for (const listener of [...listeners]) listener(pane);
+    const waitReply = await waitPromise;
+    assert.equal(waitReply.result.isError, undefined);
+    assert.equal(JSON.parse(waitReply.result.content[0].text).matched, true);
+    assert.equal(order[2], "wait");
+
+    child.stdin.end();
+    const [code] = await once(child, "exit");
+    assert.equal(code, 0);
+  });
+
+  it("reuses one persistent control socket across sequential and concurrent MCP calls and reconnects after drops", { timeout: 5000 }, async (t) => {
+    const runDir = await tempDirectory(t, "mcp-reuse");
+    const socketPath = join(runDir, "control.sock");
+    let connectionCount = 0;
+    const activeSockets = new Set();
+    const heldEvents = new EventEmitter();
+    let holdNextRead = false;
+
+    const server = createNetServer((conn) => {
+      connectionCount += 1;
+      activeSockets.add(conn);
+      conn.once("close", () => activeSockets.delete(conn));
+      let buf = "";
+      conn.setEncoding("utf8");
+      conn.on("data", (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, idx);
+          buf = buf.slice(idx + 1);
+          if (!line.trim()) continue;
+          const req = JSON.parse(line);
+          if (req.method === "panes.read" && holdNextRead) {
+            holdNextRead = false;
+            heldEvents.emit("held", conn);
+            continue;
+          }
+          if (req.method === "panes.list") {
+            conn.write(`${JSON.stringify({ id: req.id, ok: true, result: { panes: [{ id: "p1" }] } })}\n`);
+          } else {
+            conn.write(`${JSON.stringify({ id: req.id, ok: true, result: { text: "ok" } })}\n`);
+          }
+        }
+      });
+    });
+    await new Promise((done, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, done);
+    });
+    t.after(() => new Promise((done) => {
+      server.close(done);
+      for (const s of activeSockets) s.destroy();
+    }));
+
+    const child = spawn(process.execPath, [
+      fileURLToPath(new URL("./ctl.mjs", import.meta.url)),
+      "mcp", "--socket", socketPath,
+    ], { stdio: ["pipe", "pipe", "pipe"] });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+
+    const rl = createInterface({ input: child.stdout });
+    const pending = new Map();
+    rl.on("line", (line) => {
+      const msg = JSON.parse(line);
+      const resolveReply = pending.get(msg.id);
+      if (resolveReply) {
+        pending.delete(msg.id);
+        resolveReply(msg);
+      }
+    });
+    const send = (id, method, params) => new Promise((resolveReply) => {
+      pending.set(id, resolveReply);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+
+    // Sequential calls reuse a single socket connection.
+    await send("seq-1", "tools/call", { name: "forge_pane_list" });
+    await send("seq-2", "tools/call", { name: "forge_pane_list" });
+    assert.equal(connectionCount, 1);
+
+    // Concurrent burst reuses the same single socket connection.
+    const burst = await Promise.all([
+      send("c-1", "tools/call", { name: "forge_pane_list" }),
+      send("c-2", "tools/call", { name: "forge_pane_read", arguments: { paneId: "p1" } }),
+      send("c-3", "tools/call", { name: "forge_pane_list" }),
+    ]);
+    assert.equal(burst.every((reply) => !reply.result.isError), true);
+    assert.equal(connectionCount, 1);
+
+    // Drop the socket while a call is in-flight: rejects only the dropped call, then reconnects cleanly.
+    holdNextRead = true;
+    const held = once(heldEvents, "held");
+    const droppedCall = send("drop-1", "tools/call", { name: "forge_pane_read", arguments: { paneId: "p1" } });
+    const [heldConn] = await held;
+    heldConn.destroy();
+    const droppedReply = await droppedCall;
+    assert.equal(droppedReply.result.isError, true);
+    assert.match(droppedReply.result.content[0].text, /Control socket closed unexpectedly|Cannot connect/);
+
+    const recovered = await send("rec-1", "tools/call", { name: "forge_pane_list" });
+    assert.equal(recovered.result.isError, undefined);
+    assert.deepEqual(JSON.parse(recovered.result.content[0].text), { panes: [{ id: "p1" }] });
+    assert.equal(connectionCount, 2);
+
+    // Drop the idle socket and verify the next call transparently reconnects.
+    for (const s of [...activeSockets]) s.destroy();
+    await new Promise((r) => setTimeout(r, 30));
+    const afterIdleDrop = await send("rec-2", "tools/call", { name: "forge_pane_list" });
+    assert.equal(afterIdleDrop.result.isError, undefined);
+    assert.equal(connectionCount, 3);
+
+    child.stdin.end();
+    const [code] = await once(child, "exit");
+    assert.equal(code, 0);
+  });
+
+  it("isolates per-call RPC timeouts without closing the shared control socket", { timeout: 5000 }, async (t) => {
+    const runDir = await tempDirectory(t, "mcp-timeout");
+    const socketPath = join(runDir, "control.sock");
+    let connectionCount = 0;
+    const activeSockets = new Set();
+
+    const server = createNetServer((conn) => {
+      connectionCount += 1;
+      activeSockets.add(conn);
+      conn.once("close", () => activeSockets.delete(conn));
+      let buf = "";
+      conn.setEncoding("utf8");
+      conn.on("data", (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, idx);
+          buf = buf.slice(idx + 1);
+          if (!line.trim()) continue;
+          const req = JSON.parse(line);
+          const delay = req.method === "panes.read" ? 140 : req.method === "panes.list" ? 90 : 0;
+          setTimeout(() => {
+            if (!conn.destroyed) {
+              conn.write(`${JSON.stringify({ id: req.id, ok: true, result: { method: req.method } })}\n`);
+            }
+          }, delay);
+        }
+      });
+    });
+    await new Promise((done, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, done);
+    });
+    t.after(() => new Promise((done) => {
+      server.close(done);
+      for (const s of activeSockets) s.destroy();
+    }));
+
+    const client = createControlClient(socketPath, {
+      resolveTimeoutMs: (method) => (method === "panes.read" ? 40 : 2000),
+    });
+    t.after(() => client.close());
+
+    const timedOut = client.call("panes.read", { paneId: "p1" });
+    const sibling = client.call("panes.list", {});
+    await assert.rejects(timedOut, /Control RPC panes\.read timed out after 40ms/);
+    assert.deepEqual(await sibling, { method: "panes.list" });
+    assert.equal(connectionCount, 1);
+
+    // Wait past the late reply for the timed-out call and verify the shared socket stays usable.
+    await new Promise((r) => setTimeout(r, 80));
+    assert.deepEqual(await client.call("ping", {}), { method: "ping" });
+    assert.equal(connectionCount, 1);
   });
 });
 
@@ -1258,6 +1548,165 @@ describe("Git large output and literal paths", () => {
     assert.equal(indexRes.status, 200);
     assert.ok(indexRes.body.files.includes("large.txt"));
     assert.equal(typeof indexRes.body.indexVersion, "number");
+  });
+
+  it("parses porcelain v2 headers, skips diff --numstat on clean repos, and caches summaryBatch in gitReadCache", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 100000 });
+    const execFileAsync = promisify(execFile);
+    const gitCalls = [];
+    const spyRunGit = async (args, cwd, timeoutMs = 20000) => {
+      gitCalls.push({ args: [...args], cwd });
+      try {
+        const result = await execFileAsync("git", ["-c", "core.quotepath=false", ...args], {
+          cwd,
+          timeout: timeoutMs,
+          maxBuffer: 2 * 1024 * 1024,
+          env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+        });
+        return { ok: true, stdout: result.stdout ?? "", stderr: result.stderr ?? "", exitCode: 0 };
+      } catch (error) {
+        const err = error ?? {};
+        return {
+          ok: false,
+          stdout: typeof err.stdout === "string" ? err.stdout : "",
+          stderr: typeof err.stderr === "string" ? err.stderr : (err.message ?? String(error)),
+          exitCode: typeof err.code === "number" ? err.code : 1,
+        };
+      }
+    };
+
+    const root = await tempDirectory(t, "git-summary-cache");
+    const runDir = join(root, "run");
+    const remoteRepo = join(root, "remote.git");
+    const mainRepo = join(root, "main");
+    const unbornRepo = join(root, "unborn");
+    await mkdir(runDir, { recursive: true });
+    await mkdir(remoteRepo, { recursive: true });
+    await mkdir(mainRepo, { recursive: true });
+    await mkdir(unbornRepo, { recursive: true });
+
+    git(remoteRepo, "init", "--bare", "-q", "-b", "main");
+    git(mainRepo, "init", "-q", "-b", "main");
+    git(mainRepo, "config", "user.name", "Test");
+    git(mainRepo, "config", "user.email", "test@example.com");
+    await writeFile(join(mainRepo, "tracked.txt"), "line1\nline2\nline3\n");
+    git(mainRepo, "add", ".");
+    git(mainRepo, "commit", "-q", "-m", "initial");
+    git(mainRepo, "remote", "add", "origin", remoteRepo);
+    git(mainRepo, "push", "-q", "-u", "origin", "main");
+
+    // Advance mainRepo by 1 commit so ahead=1, behind=0 against origin/main.
+    await writeFile(join(mainRepo, "ahead.txt"), "a\n");
+    git(mainRepo, "add", "ahead.txt");
+    git(mainRepo, "commit", "-q", "-m", "ahead commit");
+
+    // Create unborn repo (no commits yet) with an untracked file.
+    git(unbornRepo, "init", "-q", "-b", "main");
+    await writeFile(join(unbornRepo, "hello.txt"), "one\ntwo\n");
+
+    const service = createGitService({
+      runDir,
+      launchWorkspace: root,
+      getAllowedRoots: () => [root],
+      cacheTtlMs: 1500,
+      runGit: spyRunGit,
+    });
+
+    // 1. Verify porcelain v2 parsing: upstream + ahead/behind, unborn, detached HEAD, and rename.
+    const mainSt = await service.status(mainRepo);
+    assert.equal(mainSt.isGitRepo, true);
+    assert.equal(mainSt.branch, "main");
+    assert.equal(mainSt.upstream, "origin/main");
+    assert.equal(mainSt.ahead, 1);
+    assert.equal(mainSt.behind, 0);
+    assert.match(mainSt.head, /^[0-9a-f]{40}$/);
+
+    const unbornSt = await service.status(unbornRepo);
+    assert.equal(unbornSt.isGitRepo, true);
+    assert.equal(unbornSt.branch, "main");
+    assert.equal(unbornSt.head, undefined);
+    assert.equal(unbornSt.upstream, undefined);
+    assert.equal(unbornSt.ahead, 0);
+    assert.equal(unbornSt.behind, 0);
+    assert.deepEqual(unbornSt.untracked, ["hello.txt"]);
+
+    const renameWt = join(root, "wt-rename");
+    git(mainRepo, "worktree", "add", "-q", "--detach", renameWt, "HEAD");
+    git(renameWt, "mv", "tracked.txt", "renamed file.txt");
+    await writeFile(join(renameWt, "renamed file.txt"), "line1\nchanged\nline3\n");
+    const detachedSt = await service.status(renameWt);
+    assert.equal(detachedSt.branch, "HEAD");
+    assert.equal(detachedSt.head, mainSt.head);
+    assert.deepEqual(detachedSt.staged, [{ path: "renamed file.txt", status: "R" }]);
+    assert.deepEqual(detachedSt.unstaged, [{ path: "renamed file.txt", status: "M" }]);
+
+    // 2. Build 16-worktree fixture: 10 clean, 4 modified, 2 with 20 untracked 50-line files each.
+    const worktreesDir = join(root, "wts");
+    await mkdir(worktreesDir, { recursive: true });
+    const wtPaths = [];
+    for (let i = 0; i < 16; i += 1) {
+      const wtPath = join(worktreesDir, `wt-${String(i).padStart(2, "0")}`);
+      git(mainRepo, "worktree", "add", "-q", "-b", `wt-${i}`, wtPath, "HEAD");
+      if (i >= 10 && i < 14) {
+        await writeFile(join(wtPath, "tracked.txt"), `line1\nmod-${i}-a\nmod-${i}-b\nline3\n`);
+      } else if (i >= 14) {
+        const body = Array.from({ length: 50 }, (_, n) => `line ${n + 1}`).join("\n") + "\n";
+        for (let f = 0; f < 20; f += 1) {
+          await writeFile(join(wtPath, `untracked-${f}.txt`), body);
+        }
+      }
+      wtPaths.push(wtPath);
+    }
+
+    gitCalls.length = 0;
+    const cold = await service.summaryBatch({ paths: wtPaths });
+    assert.equal(Object.keys(cold.summaries).length, 16);
+    assert.deepEqual(cold.summaries[wtPaths[0]], {
+      branch: "wt-0", ahead: 0, behind: 0, changedFiles: 0, added: 0, removed: 0,
+    });
+    assert.deepEqual(cold.summaries[wtPaths[10]], {
+      branch: "wt-10", ahead: 0, behind: 0, changedFiles: 1, added: 2, removed: 1,
+    });
+    assert.deepEqual(cold.summaries[wtPaths[14]], {
+      branch: "wt-14", ahead: 0, behind: 0, changedFiles: 20, added: 1000, removed: 0,
+    });
+
+    // Clean (10) + untracked-only (2) run 1 status call each and skip diff --numstat;
+    // Modified (4) run 1 status + 1 diff --numstat each -> 20 total subprocesses (no rev-parse).
+    const statusCalls = gitCalls.filter((c) => c.args[0] === "status");
+    const diffCalls = gitCalls.filter((c) => c.args[0] === "diff");
+    const revParseCalls = gitCalls.filter((c) => c.args[0] === "rev-parse");
+    assert.equal(statusCalls.length, 16);
+    assert.equal(diffCalls.length, 4);
+    assert.equal(revParseCalls.length, 0);
+    assert.equal(gitCalls.length, 20);
+    for (let i = 0; i < 10; i += 1) {
+      assert.equal(diffCalls.some((c) => c.cwd === wtPaths[i]), false);
+    }
+    for (let i = 14; i < 16; i += 1) {
+      assert.equal(diffCalls.some((c) => c.cwd === wtPaths[i]), false);
+    }
+
+    // 3. Repeated summaryBatch within cacheTtlMs hits gitReadCache with 0 git subprocesses.
+    await writeFile(join(wtPaths[0], "new-untracked.txt"), "cached-out\n");
+    gitCalls.length = 0;
+    const warm = await service.summaryBatch({ paths: wtPaths });
+    assert.equal(gitCalls.length, 0);
+    assert.deepEqual(warm.summaries[wtPaths[0]], cold.summaries[wtPaths[0]]);
+
+    // 4. invalidateCache(wtPaths[0]) evicts only that repo's cached summary.
+    service.invalidateCache(wtPaths[0]);
+    gitCalls.length = 0;
+    const afterInvalidate = await service.summaryBatch({ paths: wtPaths });
+    assert.equal(gitCalls.length, 1);
+    assert.equal(afterInvalidate.summaries[wtPaths[0]].changedFiles, 1);
+    assert.equal(afterInvalidate.summaries[wtPaths[0]].added, 1);
+
+    // 5. Cache expires naturally after cacheTtlMs.
+    t.mock.timers.tick(1501);
+    gitCalls.length = 0;
+    await service.summaryBatch({ paths: [wtPaths[0]] });
+    assert.equal(gitCalls.length, 1);
   });
 });
 
@@ -1838,3 +2287,582 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
   });
 });
 
+async function allocateFreePort() {
+  const srv = createNetServer();
+  await new Promise((resolve, reject) => {
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = srv.address();
+  await new Promise((resolve) => srv.close(resolve));
+  return port;
+}
+
+async function createStartupFixture(t) {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+  const root = await tempDirectory(t, "startup-perms");
+  await mkdir(join(root, "scripts"), { recursive: true });
+  await mkdir(join(root, ".nsh", "out", "Forge NSH"), { recursive: true });
+  await mkdir(join(root, "vendor", "forge-core", "dist", "web"), { recursive: true });
+  await symlink(join(repoRoot, "server"), join(root, "server"));
+  await Promise.all(["start.mjs", "forge-nsh.mjs", "ctl.mjs"].map((name) =>
+    copyFile(join(repoRoot, "scripts", name), join(root, "scripts", name)),
+  ));
+  await writeFile(join(root, ".nsh", "out", "Forge NSH", "index.html"), "<!doctype html><html></html>\n");
+  const stubCore = [
+    'import { createServer } from "node:http";',
+    'const args = process.argv.slice(2);',
+    'const port = Number(args[args.indexOf("--port") + 1]);',
+    'const server = createServer((req, res) => {',
+    '  let body = "";',
+    '  req.on("data", (c) => { body += c; });',
+    '  req.on("end", () => {',
+    '    res.writeHead(200, { "Content-Type": "application/json" });',
+    '    if (req.url === "/api/version") return res.end(JSON.stringify({ version: "stub" }));',
+    '    if (req.url === "/api/connect") return res.end(JSON.stringify({ clientId: "stub-client", cursor: 0 }));',
+    '    if (req.url === "/api/rpc") {',
+    '      const parsed = JSON.parse(body || "{}");',
+    '      const result = parsed.method === "listMcpServers" ? [] : { ok: true };',
+    '      return res.end(JSON.stringify({ ok: true, result }));',
+    '    }',
+    '    res.end("{}");',
+    '  });',
+    '});',
+    'server.listen(port, "127.0.0.1");',
+    'process.on("SIGTERM", () => server.close(() => process.exit(0)));',
+  ].join("\n");
+  await writeFile(join(root, "vendor", "forge-core", "dist", "web", "serve.js"), stubCore);
+  return root;
+}
+
+async function stopPid(pid) {
+  if (!pid) return;
+  try { process.kill(pid, "SIGTERM"); } catch { return; }
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    try { process.kill(pid, 0); } catch { return; }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+  try { process.kill(pid, "SIGKILL"); } catch {}
+}
+
+describe("Runtime log permissions and pairing secret redaction", { skip: process.platform === "win32" }, () => {
+  const leakPattern = /LAN pairing enabled[^\n]*code:\s*\d{6}\s*\|\s*one-click URL:\s*\S+\/\?pair=([A-Za-z0-9_-]+)/;
+
+  it("tightens pre-existing runDir/service.log via start.mjs under umask 0022 and omits pairing secrets from service.log", { timeout: 15000 }, async (t) => {
+    const fixtureRoot = await createStartupFixture(t);
+    const runDir = join(fixtureRoot, "run");
+    const workspace = join(fixtureRoot, "workspace");
+    const logPath = join(runDir, "service.log");
+    const pidPath = join(runDir, "service.pid");
+    await mkdir(runDir, { recursive: true });
+    await chmod(runDir, 0o755);
+    await writeFile(logPath, "pre-existing log\n", { mode: 0o644 });
+    await chmod(logPath, 0o644);
+    await mkdir(workspace, { recursive: true });
+
+    const port = await allocateFreePort();
+    let pidInfo;
+    t.after(async () => {
+      await stopPid(pidInfo?.servicePid);
+      await stopPid(pidInfo?.corePid);
+    });
+
+    const { stdout } = await promisify(execFile)(
+      "/bin/sh",
+      [
+        "-c",
+        'umask 0022 && exec "$@"',
+        "sh",
+        process.execPath,
+        join(fixtureRoot, "scripts", "start.mjs"),
+        "--host", "127.0.0.1",
+        "--port", String(port),
+        "--workspace", workspace,
+        "--public-origin", "https://forge.example.test",
+      ],
+      {
+        cwd: fixtureRoot,
+        env: { ...process.env, FORGE_NSH_RUN_DIR: runDir },
+      },
+    );
+
+    pidInfo = JSON.parse(await readFile(pidPath, "utf8"));
+    const runDirMode = (await stat(runDir)).mode & 0o777;
+    const logMode = (await stat(logPath)).mode & 0o777;
+    const pidMode = (await stat(pidPath)).mode & 0o777;
+    const logText = await readFile(logPath, "utf8");
+
+    assert.equal(runDirMode, 0o700);
+    assert.equal(runDirMode & 0o077, 0);
+    assert.equal(logMode, 0o600);
+    assert.equal(logMode & 0o077, 0);
+    assert.equal(pidMode, 0o600);
+
+    assert.ok(pidInfo.pairingCode && pidInfo.pairingUrl);
+    assert.ok(stdout.includes(`Pairing code: ${pidInfo.pairingCode}`));
+    assert.ok(stdout.includes(`Pairing URL:  ${pidInfo.pairingUrl}`));
+
+    assert.match(logText, /LAN pairing enabled/);
+    assert.equal(logText.includes("?pair="), false);
+    assert.equal(logText.includes(pidInfo.pairingCode), false);
+    assert.equal(logText.includes(pidInfo.pairingUrl), false);
+    assert.equal(leakPattern.test(logText), false);
+  });
+
+  it("enforces 0700 runDir and 0600 service.log when forge-nsh.mjs is launched directly under umask 0022", { timeout: 15000 }, async (t) => {
+    const fixtureRoot = await createStartupFixture(t);
+    const runDir = join(fixtureRoot, "run-direct");
+    const workspace = join(fixtureRoot, "workspace");
+    const logPath = join(runDir, "service.log");
+    const pidPath = join(runDir, "service.pid");
+    await mkdir(runDir, { recursive: true });
+    await chmod(runDir, 0o755);
+    await mkdir(workspace, { recursive: true });
+
+    const port = await allocateFreePort();
+    const child = spawn(
+      "/bin/sh",
+      [
+        "-c",
+        'umask 0022 && exec "$@"',
+        "sh",
+        process.execPath,
+        join(fixtureRoot, "scripts", "forge-nsh.mjs"),
+        "--host", "127.0.0.1",
+        "--port", String(port),
+        "--workspace", workspace,
+        "--run-dir", runDir,
+        "--public-origin", "https://forge.example.test",
+      ],
+      { cwd: fixtureRoot, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let pidInfo;
+    t.after(async () => {
+      if (child.exitCode === null) await stopPid(child.pid);
+      await stopPid(pidInfo?.corePid);
+    });
+
+    let stdout = "";
+    const ready = new Promise((resolve, reject) => {
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk.toString("utf8");
+        if (stdout.includes("LAN pairing enabled")) resolve();
+      });
+      child.once("exit", (code) => reject(new Error(`forge-nsh exited early (${code}): ${stdout}`)));
+    });
+    await ready;
+
+    pidInfo = JSON.parse(await readFile(pidPath, "utf8"));
+    const runDirMode = (await stat(runDir)).mode & 0o777;
+    const logMode = (await stat(logPath)).mode & 0o777;
+    const logText = await readFile(logPath, "utf8");
+
+    assert.equal(runDirMode, 0o700);
+    assert.equal(runDirMode & 0o077, 0);
+    assert.equal(logMode, 0o600);
+    assert.equal(logMode & 0o077, 0);
+
+    assert.match(logText, /LAN pairing enabled/);
+    assert.equal(logText.includes("?pair="), false);
+    assert.equal(logText.includes(pidInfo.pairingCode), false);
+    assert.equal(logText.includes(pidInfo.pairingUrl), false);
+    assert.equal(leakPattern.test(logText), false);
+    assert.equal(stdout.includes("?pair="), false);
+    assert.equal(stdout.includes(pidInfo.pairingCode), false);
+  });
+});
+
+async function startStaticServer(t, appRoot) {
+  const server = createServer((req, res) => {
+    void serveStatic(req, res, req.url ?? "/", appRoot, "default-src 'self'");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = server.address();
+  const get = (path, headers = {}) => new Promise((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path, method: "GET", headers }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => {
+        const raw = Buffer.concat(chunks);
+        resolve({ status: res.statusCode, headers: res.headers, raw, body: raw.toString("utf8") });
+      });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  return { get };
+}
+
+describe("Static asset precompressed sidecar containment", () => {
+  it("refuses symlinked .gz and .br sidecars escaping appRoot and falls back to the base file", async (t) => {
+    const base = await tempDirectory(t, "static-sidecar");
+    const appRoot = join(base, "app");
+    const outsideDir = join(base, "app-outside");
+    await Promise.all([mkdir(appRoot), mkdir(outsideDir)]);
+
+    const canary = "CANARY_OUTSIDE_APP_ROOT_9f8e7d6c";
+    const canaryPath = join(outsideDir, "outside-canary.txt");
+    await writeFile(canaryPath, canary);
+
+    const plainContent = "hello-plain-content";
+    await writeFile(join(appRoot, "hello.txt"), plainContent);
+    await symlink(canaryPath, join(appRoot, "hello.txt.gz"));
+    await symlink(canaryPath, join(appRoot, "hello.txt.br"));
+
+    await writeFile(join(appRoot, "dangling.txt"), "dangling-base");
+    await symlink(join(outsideDir, "missing.gz"), join(appRoot, "dangling.txt.gz"));
+
+    const { get } = await startStaticServer(t, appRoot);
+
+    assert.equal((await get("/hello.txt.gz")).status, 404);
+    assert.equal((await get("/hello.txt.br")).status, 404);
+
+    for (const acceptEncoding of ["gzip", "br", "br, gzip"]) {
+      const res = await get("/hello.txt", { "Accept-Encoding": acceptEncoding });
+      assert.equal(res.status, 200, acceptEncoding);
+      assert.equal(res.headers["content-encoding"], undefined, acceptEncoding);
+      assert.equal(res.body, plainContent, acceptEncoding);
+      assert.ok(!res.body.includes(canary), acceptEncoding);
+      assert.equal(res.headers["content-length"], String(Buffer.byteLength(plainContent)), acceptEncoding);
+    }
+
+    const dangling = await get("/dangling.txt", { "Accept-Encoding": "gzip" });
+    assert.equal(dangling.status, 200);
+    assert.equal(dangling.headers["content-encoding"], undefined);
+    assert.equal(dangling.body, "dangling-base");
+  });
+
+  it("falls through from an escaping .br sidecar to a valid in-root .gz sidecar and serves valid in-root sidecars", async (t) => {
+    const base = await tempDirectory(t, "static-sidecar-valid");
+    const appRoot = join(base, "app");
+    const outsideDir = join(base, "outside");
+    await Promise.all([mkdir(appRoot), mkdir(outsideDir)]);
+
+    const canaryPath = join(outsideDir, "secret.txt");
+    await writeFile(canaryPath, "OUTSIDE_SECRET");
+
+    // Case 1: .br escapes appRoot, .gz is valid inside appRoot
+    const fallbackText = "fallback-to-gzip-content";
+    const fallbackGz = gzipSync(Buffer.from(fallbackText));
+    await writeFile(join(appRoot, "mixed.txt"), fallbackText);
+    await symlink(canaryPath, join(appRoot, "mixed.txt.br"));
+    await writeFile(join(appRoot, "mixed.txt.gz"), fallbackGz);
+
+    // Case 2: Both .br and .gz are valid inside appRoot
+    const validText = "valid-compressed-asset";
+    const validBr = brotliCompressSync(Buffer.from(validText));
+    const validGz = gzipSync(Buffer.from(validText));
+    await writeFile(join(appRoot, "valid.txt"), validText);
+    await writeFile(join(appRoot, "valid.txt.br"), validBr);
+    await writeFile(join(appRoot, "valid.txt.gz"), validGz);
+
+    const { get } = await startStaticServer(t, appRoot);
+
+    const mixed = await get("/mixed.txt", { "Accept-Encoding": "br, gzip" });
+    assert.equal(mixed.status, 200);
+    assert.equal(mixed.headers["content-encoding"], "gzip");
+    assert.equal(mixed.headers["content-length"], String(fallbackGz.length));
+    assert.equal(gunzipSync(mixed.raw).toString("utf8"), fallbackText);
+
+    const brRes = await get("/valid.txt", { "Accept-Encoding": "br, gzip" });
+    assert.equal(brRes.status, 200);
+    assert.equal(brRes.headers["content-encoding"], "br");
+    assert.equal(brRes.headers["content-length"], String(validBr.length));
+    assert.equal(brotliDecompressSync(brRes.raw).toString("utf8"), validText);
+
+    const gzRes = await get("/valid.txt", { "Accept-Encoding": "gzip" });
+    assert.equal(gzRes.status, 200);
+    assert.equal(gzRes.headers["content-encoding"], "gzip");
+    assert.equal(gzRes.headers["content-length"], String(validGz.length));
+    assert.equal(gunzipSync(gzRes.raw).toString("utf8"), validText);
+  });
+});
+
+describe("Project script discovery and argv execution", () => {
+  it("filters unsafe package.json script keys and returns validated argv arrays across runners and Makefile", async (t) => {
+    const runners = [
+      { lockFile: null, expectedRunner: "npm", expectedArgv: (name) => ["npm", "run", "--", name] },
+      { lockFile: "pnpm-lock.yaml", expectedRunner: "pnpm", expectedArgv: (name) => ["pnpm", "run", "--", name] },
+      { lockFile: "yarn.lock", expectedRunner: "yarn", expectedArgv: (name) => ["yarn", "run", name] },
+      { lockFile: "bun.lock", expectedRunner: "bun", expectedArgv: (name) => ["bun", "run", "--", name] },
+    ];
+
+    for (const { lockFile, expectedRunner, expectedArgv } of runners) {
+      const { launchWorkspace, gitService } = await workspaceFixture(t);
+      if (lockFile) await writeFile(join(launchWorkspace, lockFile), "");
+      await writeFile(join(launchWorkspace, "package.json"), JSON.stringify({
+        name: "script-discovery-fixture",
+        scripts: {
+          dev: "echo dev",
+          "build:web": "echo build-web",
+          "test:unit": "echo test-unit",
+          "lint/check": "echo lint-check",
+          "v1.0_release": "echo release",
+          "pkg@1": "echo pkg",
+          "-bad-flag": "true",
+          "--evil": "true",
+          "check; touch /tmp/pwn #": "true",
+          "cmd$(whoami)": "true",
+          "back`tick`": "true",
+          "has space": "true",
+          "pipe|cat": "true",
+          "ctrl\nline": "true",
+          "nul\0byte": "true",
+          "   ": "true",
+          "": "true",
+        },
+      }));
+      await writeFile(join(launchWorkspace, "Makefile"), [
+        ".PHONY: test",
+        "build-all: deps",
+        "\t@echo build",
+        "check_1.0:",
+        "\t@echo check",
+        "bad;target:",
+        "\t@echo bad",
+      ].join("\n"));
+
+      const result = await gitService.discoverScripts({ path: launchWorkspace });
+      assert.equal(result.runner, expectedRunner);
+      const pkgScripts = result.scripts.filter((s) => s.source === "package.json");
+      assert.deepEqual(
+        pkgScripts.map((s) => s.name),
+        ["dev", "build:web", "test:unit", "lint/check", "v1.0_release", "pkg@1"],
+      );
+      for (const script of pkgScripts) {
+        assert.deepEqual(script.argv, expectedArgv(script.name));
+      }
+
+      const makeScripts = result.scripts.filter((s) => s.source === "Makefile");
+      assert.deepEqual(makeScripts.map((s) => s.name), ["make build-all", "make check_1.0"]);
+      assert.deepEqual(makeScripts.map((s) => s.argv), [
+        ["make", "--", "build-all"],
+        ["make", "--", "check_1.0"],
+      ]);
+    }
+  });
+
+  it("blocks shell metacharacter script keys from creating a canary file and runs valid scripts via argv", { timeout: 10000 }, async (t) => {
+    const config = await workspaceFixture(t);
+    const { launchWorkspace, gitService } = config;
+    const canaryFile = join(launchWorkspace, "canary-pwned");
+    const payloadKey = `check; touch ${canaryFile} #`;
+
+    await writeFile(join(launchWorkspace, "package.json"), JSON.stringify({
+      name: "canary-fixture",
+      scripts: {
+        [payloadKey]: "true",
+        "build:web": "echo BUILD_WEB_OK",
+      },
+    }));
+
+    const events = new EventEmitter();
+    const ptyManager = createPtyManager({
+      ...config,
+      onFleetEvent: ({ pane }) => {
+        if (pane?.exited) events.emit(`exit:${pane.id}`, pane);
+      },
+    });
+    t.after(() => ptyManager.disposeAll());
+
+    const handler = createControlPlaneHandler({ gitService, ptyManager, securityHeaders: () => ({}) });
+    const scriptsRes = await callControl(handler, "/api/git/scripts", { path: launchWorkspace });
+    assert.equal(scriptsRes.status, 200);
+    assert.equal(scriptsRes.body.scripts.some((s) => s.name === payloadKey), false);
+
+    const validScript = scriptsRes.body.scripts.find((s) => s.name === "build:web");
+    assert.ok(validScript);
+    assert.deepEqual(validScript.argv, ["npm", "run", "--", "build:web"]);
+
+    for (const script of scriptsRes.body.scripts) {
+      const spawnRes = await callControl(handler, "/api/pty/panes/spawn", {
+        cwd: launchWorkspace,
+        workspace: launchWorkspace,
+        argv: script.argv,
+        title: script.name,
+      });
+      assert.equal(spawnRes.status, 200);
+      const paneId = spawnRes.body.pane.id;
+      const pane = ptyManager.listPanes().find((p) => p.id === paneId);
+      if (!pane?.exited) {
+        await once(events, `exit:${paneId}`);
+      }
+      const exitedPane = ptyManager.listPanes().find((p) => p.id === paneId);
+      assert.equal(exitedPane?.exitCode, 0);
+      if (script.name === "build:web") {
+        assert.match(ptyManager.readTail(paneId, 50), /BUILD_WEB_OK/);
+      }
+    }
+
+    await assert.rejects(lstat(canaryFile), { code: "ENOENT" });
+  });
+});
+
+describe("Theme token WCAG 2.2 AA contrast", () => {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+
+  function parseHexRgb(hex) {
+    assert.match(hex, /^#[0-9a-fA-F]{6}$/, `Expected opaque 6-digit hex color, got ${hex}`);
+    return [
+      Number.parseInt(hex.slice(1, 3), 16),
+      Number.parseInt(hex.slice(3, 5), 16),
+      Number.parseInt(hex.slice(5, 7), 16),
+    ];
+  }
+
+  function relativeLuminance(hex) {
+    const [r, g, b] = parseHexRgb(hex).map((channel) => {
+      const s = channel / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function contrastRatio(fgHex, bgHex) {
+    const l1 = relativeLuminance(fgHex);
+    const l2 = relativeLuminance(bgHex);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  function parseClaudePalette(tsSource, scheme) {
+    const match = tsSource.match(new RegExp(`CLAUDE_THEME[\\s\\S]*?\\b${scheme}:\\s*\\{([\\s\\S]*?)\\n\\s*\\},`));
+    assert.ok(match, `Could not parse CLAUDE_THEME.${scheme} from src/theme-presets.ts`);
+    const tokens = {};
+    for (const line of match[1].split("\n")) {
+      const pair = line.match(/"([^"]+)":\s*"([^"]+)"/);
+      if (pair) tokens[pair[1]] = pair[2];
+    }
+    return tokens;
+  }
+
+  async function loadPalettes() {
+    const nsh = JSON.parse(await readFile(join(repoRoot, "nsh.json"), "utf8"));
+    const presetsSource = await readFile(join(repoRoot, "src/theme-presets.ts"), "utf8");
+    return [
+      ["default-light", nsh.theme.cssVars.light],
+      ["default-dark", nsh.theme.cssVars.dark],
+      ["claude-light", parseClaudePalette(presetsSource, "light")],
+      ["claude-dark", parseClaudePalette(presetsSource, "dark")],
+    ];
+  }
+
+  it("passes all 60 non-text UI contrast checks (>= 3.0:1) across all four themes (WCAG 2.2 SC 1.4.11)", async () => {
+    const palettes = await loadPalettes();
+    const nonTextPairs = [
+      ["border", "background"],
+      ["border", "card"],
+      ["border", "surface-inset"],
+      ["border-strong", "background"],
+      ["border-strong", "card"],
+      ["border-strong", "surface-inset"],
+      ["input", "background"],
+      ["input", "card"],
+      ["input", "surface-inset"],
+      ["ring", "background"],
+      ["ring", "card"],
+      ["ring", "surface-hover"],
+      ["ring", "surface-pressed"],
+      ["primary", "card"],
+      ["danger", "card"],
+    ];
+
+    assert.equal(palettes.length * nonTextPairs.length, 60);
+    const failures = [];
+    for (const [themeName, tokens] of palettes) {
+      for (const [fg, bg] of nonTextPairs) {
+        const ratio = contrastRatio(tokens[fg], tokens[bg]);
+        if (ratio < 3.0) {
+          failures.push(`${themeName}: ${fg} (${tokens[fg]}) on ${bg} (${tokens[bg]}) = ${ratio.toFixed(2)}:1 (< 3.0:1)`);
+        }
+      }
+    }
+    assert.deepEqual(failures, [], `Non-text contrast failures:\n${failures.join("\n")}`);
+  });
+
+  it("passes all 36 interactive text contrast checks (>= 4.5:1) across all four themes (WCAG 2.2 SC 1.4.3)", async () => {
+    const palettes = await loadPalettes();
+    const textPairs = [
+      ["foreground", "background"],
+      ["foreground", "card"],
+      ["muted-foreground", "background"],
+      ["muted-foreground", "card"],
+      ["muted-foreground", "surface-pressed"],
+      ["accent-text", "surface-hover"],
+      ["accent-text", "primary-soft"],
+      ["primary-foreground", "primary"],
+      ["destructive-foreground", "danger"],
+    ];
+
+    assert.equal(palettes.length * textPairs.length, 36);
+    const failures = [];
+    for (const [themeName, tokens] of palettes) {
+      for (const [fg, bg] of textPairs) {
+        const ratio = contrastRatio(tokens[fg], tokens[bg]);
+        if (ratio < 4.5) {
+          failures.push(`${themeName}: ${fg} (${tokens[fg]}) on ${bg} (${tokens[bg]}) = ${ratio.toFixed(2)}:1 (< 4.5:1)`);
+        }
+      }
+    }
+    assert.deepEqual(failures, [], `Text contrast failures:\n${failures.join("\n")}`);
+  });
+
+  it("maintains AA contrast for Switch, OtpCodeInput, SegmentedControl, ProgressBar, and Button primitives", async () => {
+    const palettes = await loadPalettes();
+    for (const [themeName, tokens] of palettes) {
+      // Switch thumb (bg-primary-foreground) against unchecked (bg-input) and checked (bg-primary) tracks.
+      assert.ok(
+        contrastRatio(tokens["primary-foreground"], tokens.input) >= 3.0,
+        `${themeName}: Switch thumb on unchecked track < 3.0:1`,
+      );
+      assert.ok(
+        contrastRatio(tokens["primary-foreground"], tokens.primary) >= 4.5,
+        `${themeName}: Switch thumb on checked track < 4.5:1`,
+      );
+      // SegmentedControl active pill border (border-strong / border-ring) and OtpCodeInput focus ring on surface-inset.
+      assert.ok(
+        contrastRatio(tokens["border-strong"], tokens["surface-raised"]) >= 3.0,
+        `${themeName}: border-strong on surface-raised < 3.0:1`,
+      );
+      assert.ok(
+        contrastRatio(tokens.ring, tokens["surface-inset"]) >= 3.0,
+        `${themeName}: ring on surface-inset < 3.0:1`,
+      );
+      assert.ok(
+        contrastRatio(tokens.ring, tokens["primary-soft"]) >= 3.0,
+        `${themeName}: ring on primary-soft < 3.0:1`,
+      );
+      // Additional interactive text states (hover/active buttons, danger buttons, popovers).
+      for (const [fg, bg] of [
+        ["foreground", "surface-hover"],
+        ["foreground", "surface-pressed"],
+        ["popover-foreground", "popover"],
+        ["primary-foreground", "primary-hover"],
+        ["primary-foreground", "primary-active"],
+        ["danger-foreground", "danger-soft"],
+        ["danger-foreground", "danger-hover"],
+      ]) {
+        assert.ok(
+          contrastRatio(tokens[fg], tokens[bg]) >= 4.5,
+          `${themeName}: ${fg} on ${bg} < 4.5:1`,
+        );
+      }
+    }
+
+    const [switchSrc, otpSrc, segmentedSrc, progressSrc, buttonSrc] = await Promise.all([
+      readFile(join(repoRoot, "src/ui/switch.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/otp-input.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/segmented-control.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/progress.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/button.tsx"), "utf8"),
+    ]);
+
+    assert.ok(switchSrc.includes("bg-primary-foreground"), "Switch thumb should use bg-primary-foreground");
+    assert.ok(!otpSrc.includes("outline-ring/40"), "OtpCodeInput must not use translucent focus:outline-ring/40");
+    assert.ok(otpSrc.includes("focus:outline-ring"), "OtpCodeInput must use opaque focus:outline-ring");
+    assert.ok(!segmentedSrc.includes("border-border-subtle"), "SegmentedControl must not use border-border-subtle on track/active pill");
+    assert.ok(!progressSrc.includes("border-border-subtle"), "ProgressBar track must not use border-border-subtle");
+    assert.ok(buttonSrc.includes("enabled:active:text-foreground"), "Ghost Button pressed state should enforce foreground text");
+  });
+});

@@ -33,6 +33,9 @@ import {
 } from "../../review-citation";
 import {
   citeFileSelectionIntoComposer,
+  fileEditDraft,
+  fileEditing,
+  fileEditorDirty,
   fileEntriesByDir,
   fileExpandedDirs,
   filePreview,
@@ -41,8 +44,12 @@ import {
   loadWorkspaceDirectory,
   openWorkspaceFile,
   pendingJumpLine,
+  requestCancelFileEdit,
+  requestCloseFilePreview,
   saveEditedWorkspaceFile,
   selectedFilePath,
+  startEditingWorkspaceFile,
+  updateFileEditDraft,
 } from "../../review-store";
 import { activeProject, activeSessionId, inspectorOpen, quickOpenDialogOpen, reviewTab, workspace } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
@@ -78,8 +85,6 @@ export function FilesTab() {
   let ancestorSyncSeq = 0;
   const requestedAncestorDirs = new Set<string>();
 
-  const editing = signal(false);
-  const editDraft = signal("");
   const treeDrawerOpen = signal(false);
   const editorSoftWrap = signal(false);
   const editorSelectionRange = signal<OneBasedLineRange | undefined>(undefined);
@@ -152,8 +157,6 @@ export function FilesTab() {
 
   effect(() => {
     const preview = filePreview();
-    editing.set(false);
-    editDraft.set(preview?.content ?? "");
     editorSelectionRange.set(undefined);
     findResult.set({ count: 0, current: null });
     if (!preview) {
@@ -229,7 +232,7 @@ export function FilesTab() {
     });
   });
 
-  const isDirty = () => editing() && editDraft() !== (filePreview()?.content ?? "");
+  const isDirty = () => fileEditorDirty();
 
   const treeItems = (): TreeItem[] => {
     const root = fileRootPath();
@@ -396,9 +399,9 @@ export function FilesTab() {
               editorRef = ref;
               flushQueuedJumpLine();
             }}
-            value={editing() ? editDraft() : filePreview()!.content}
+            value={fileEditing() ? fileEditDraft() : filePreview()!.content}
             language={filePreview()!.path}
-            readOnly={!editing()}
+            readOnly={!fileEditing()}
             softWrap={editorSoftWrap()}
             fontSize={12}
             lineHeight={19}
@@ -413,7 +416,7 @@ export function FilesTab() {
               editorSelectionRange.set(editorSelectionToLineRange(primary));
             }}
             onChange={(e) => {
-              if (editing()) editDraft.set(e.value);
+              updateFileEditDraft(e.value);
             }}
             class="h-full w-full"
           />
@@ -465,12 +468,13 @@ export function FilesTab() {
               variant="ghost"
               size="icon"
               onPress={() => {
-                editing.set(false);
-                findOpen.set(false);
-                findQuery.set("");
-                editorSelectionRange.set(undefined);
-                selectedFilePath.set(undefined);
-                filePreview.set(undefined);
+                void requestCloseFilePreview().then((closed) => {
+                  if (!closed) return;
+                  findOpen.set(false);
+                  findQuery.set("");
+                  findResult.set({ count: 0, current: null });
+                  editorSelectionRange.set(undefined);
+                });
               }}
               accessibilityLabel="返回文件列表"
               tooltip="返回文件列表"
@@ -522,17 +526,14 @@ export function FilesTab() {
             </If>
             <If when={!filePreview()!.binary && !filePreview()!.truncated && Boolean(filePreview()!.path)}>
               <If
-                when={editing()}
+                when={fileEditing()}
                 else={(
                   <Button
                     variant="ghost"
                     size="xs"
                     icon="edit"
                     label="编辑"
-                    onPress={() => {
-                      editDraft.set(filePreview()!.content);
-                      editing.set(true);
-                    }}
+                    onPress={() => startEditingWorkspaceFile()}
                   />
                 )}
               >
@@ -541,10 +542,7 @@ export function FilesTab() {
                   variant="ghost"
                   size="xs"
                   label="取消"
-                  onPress={() => {
-                    editDraft.set(filePreview()!.content);
-                    editing.set(false);
-                  }}
+                  onPress={() => void requestCancelFileEdit()}
                 />
                 <Button
                   variant="primary"
@@ -553,9 +551,7 @@ export function FilesTab() {
                   disabled={!isDirty() || filesLoading()}
                   onPress={() => {
                     const path = selectedFilePath() || filePreview()!.path;
-                    void saveEditedWorkspaceFile(path, editDraft()).then((ok) => {
-                      if (ok) editing.set(false);
-                    });
+                    void saveEditedWorkspaceFile(path, fileEditDraft());
                   }}
                 />
               </If>

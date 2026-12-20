@@ -280,6 +280,7 @@ export async function gatewayListFiles(input: {
 export interface ProjectScript {
   name: string;
   command: string;
+  argv?: readonly string[];
   detail?: string;
   source: "package.json" | "Makefile";
 }

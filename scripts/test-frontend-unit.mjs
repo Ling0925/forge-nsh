@@ -12,6 +12,9 @@ registerHooks({
     if (specifier === "nsh") {
       return { url: "nsh-test-runtime:nsh", shortCircuit: true };
     }
+    if (specifier === "nsh/base") {
+      return { url: "nsh-test-runtime:nsh-base", shortCircuit: true };
+    }
     if (
       context.parentURL?.includes("/src/") &&
       specifier.startsWith(".") &&
@@ -25,6 +28,23 @@ registerHooks({
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
+    if (url === "nsh-test-runtime:nsh-base") {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `
+let alertHandler = async () => ({ action: "discard" });
+export function __setAlertDialogHandler(fn) {
+  alertHandler = fn;
+}
+export const AlertDialog = {
+  async show(options) {
+    return await alertHandler(options);
+  },
+};
+`,
+      };
+    }
     if (url === "nsh-test-runtime:nsh") {
       return {
         format: "module",
@@ -3976,3 +3996,337 @@ describe("Claude independent theme preset & WCAG AA contrast", () => {
     assert.match(iconSrc, /import\s+\{\s*reactiveToken\s*\}\s+from\s+["']\.\.\/theme["']/);
   });
 });
+
+describe("Lifted draft stores and discard confirmation guards", () => {
+  it("protects dirty file edits on Cancel, Back, file switch, openWorkspaceFileAtLine, and suppresses duplicate dialogs", async () => {
+    const nsh = await import("nsh");
+    const nshBase = await import("nsh/base");
+    const store = await import("../src/store.ts");
+    const review = await import("../src/review-store.ts");
+
+    const prevRpc = store.client.rpc;
+    const dialogs = [];
+    let nextDialogAction = "stay";
+    let deferredDialog;
+
+    nshBase.__setAlertDialogHandler(async (options) => {
+      dialogs.push(options);
+      if (deferredDialog) {
+        return await deferredDialog.promise;
+      }
+      return { action: nextDialogAction };
+    });
+
+    try {
+      store.connectionState.set("online");
+      store.workspace.set("/tmp/ws-draft-guard");
+      store.activeSessionId.set("sess-dg-1");
+      review.resetFilesForSession();
+
+      store.client.rpc = async (method, params) => {
+        if (method === "readWorkspaceFile") {
+          const p = params?.path ?? "a.ts";
+          return {
+            path: p,
+            sizeBytes: 20,
+            content: `content-of-${p}\n`,
+            truncated: false,
+            binary: false,
+          };
+        }
+        throw new Error(`Unexpected RPC: ${method}`);
+      };
+
+      assert.equal(await review.openWorkspaceFile("a.ts"), true);
+      assert.equal(review.filePreview()?.path, "a.ts");
+      assert.equal(review.fileEditing(), false);
+      assert.equal(review.fileEditorDirty(), false);
+
+      // Start editing without changing content: Cancel should not prompt.
+      review.startEditingWorkspaceFile();
+      assert.equal(review.fileEditing(), true);
+      assert.equal(review.fileEditorDirty(), false);
+      assert.equal(await review.requestCancelFileEdit(), true);
+      assert.equal(dialogs.length, 0);
+      assert.equal(review.fileEditing(), false);
+
+      // Make dirty edits.
+      review.startEditingWorkspaceFile();
+      review.updateFileEditDraft("unsaved-edit-a");
+      assert.equal(review.fileEditorDirty(), true);
+
+      // 1. Cancel with "stay" preserves draft.
+      nextDialogAction = "stay";
+      assert.equal(await review.requestCancelFileEdit(), false);
+      assert.equal(dialogs.length, 1);
+      assert.equal(review.fileEditing(), true);
+      assert.equal(review.fileEditDraft(), "unsaved-edit-a");
+
+      // 2. Back with "stay" preserves preview & draft.
+      assert.equal(await review.requestCloseFilePreview(), false);
+      assert.equal(dialogs.length, 2);
+      assert.equal(review.filePreview()?.path, "a.ts");
+      assert.equal(review.fileEditDraft(), "unsaved-edit-a");
+
+      // 3. Opening a different file via openWorkspaceFile with "stay" keeps a.ts and its draft.
+      assert.equal(await review.openWorkspaceFile("b.ts"), false);
+      assert.equal(dialogs.length, 3);
+      assert.equal(review.selectedFilePath(), "a.ts");
+      assert.equal(review.filePreview()?.path, "a.ts");
+      assert.equal(review.fileEditDraft(), "unsaved-edit-a");
+
+      // 4. External navigation via openWorkspaceFileAtLine("b.ts", 42) with "stay" does not clobber pendingJumpLine or draft.
+      review.pendingJumpLine.set(undefined);
+      assert.equal(await review.openWorkspaceFileAtLine("b.ts", 42), false);
+      assert.equal(dialogs.length, 4);
+      assert.equal(review.selectedFilePath(), "a.ts");
+      assert.equal(review.pendingJumpLine(), undefined);
+      assert.equal(review.fileEditDraft(), "unsaved-edit-a");
+
+      // 5. Jumping to a line in the SAME file while editing preserves draft without prompting.
+      assert.equal(await review.openWorkspaceFileAtLine("a.ts", 7), true);
+      assert.equal(dialogs.length, 4);
+      assert.equal(review.pendingJumpLine(), 7);
+      assert.equal(review.fileEditDraft(), "unsaved-edit-a");
+
+      // 6. Concurrent destructive triggers open only ONE dialog.
+      let resolveDeferred;
+      deferredDialog = { promise: new Promise((r) => { resolveDeferred = r; }) };
+      const first = review.requestCancelFileEdit();
+      const second = review.openWorkspaceFile("b.ts");
+      assert.equal(dialogs.length, 5, "duplicate confirmation dialog must be prevented");
+      assert.equal(await second, false);
+      resolveDeferred({ action: "stay" });
+      assert.equal(await first, false);
+      deferredDialog = undefined;
+
+      // 7. Confirming "discard" on openWorkspaceFileAtLine switches cleanly to b.ts and resets edit state.
+      nextDialogAction = "discard";
+      assert.equal(await review.openWorkspaceFileAtLine("b.ts", 12), true);
+      assert.equal(dialogs.length, 6);
+      assert.equal(review.selectedFilePath(), "b.ts");
+      assert.equal(review.filePreview()?.path, "b.ts");
+      assert.equal(review.filePreview()?.content, "content-of-b.ts\n");
+      assert.equal(review.fileEditing(), false);
+      assert.equal(review.fileEditorDirty(), false);
+      assert.equal(review.pendingJumpLine(), 12);
+
+      // 8. Session switch within same repo preserves dirty draft; different repo clears it cleanly.
+      review.startEditingWorkspaceFile();
+      review.updateFileEditDraft("unsaved-edit-b");
+      assert.equal(review.fileEditorDirty(), true);
+      store.activeSessionId.set("sess-dg-2");
+      review.resetFilesForSession();
+      assert.equal(review.fileEditing(), true);
+      assert.equal(review.fileEditDraft(), "unsaved-edit-b");
+
+      nsh.batch(() => {
+        store.workspace.set("/tmp/ws-other-repo");
+        store.activeSessionId.set("sess-dg-other");
+      });
+      review.resetFilesForSession();
+      assert.equal(review.filePreview(), undefined);
+      assert.equal(review.fileEditing(), false);
+      assert.equal(review.fileEditDraft(), "");
+      assert.equal(review.fileEditorDirty(), false);
+    } finally {
+      nshBase.__setAlertDialogHandler(async () => ({ action: "discard" }));
+      store.client.rpc = prevRpc;
+      review.resetFilesForSession();
+    }
+  });
+
+  it("persists super-agent drafts across refreshes and profile saves, and guards requestCloseSettings", async () => {
+    const nshBase = await import("nsh/base");
+    const store = await import("../src/store.ts");
+    const settingsMod = await import("../src/settings/index.ts");
+
+    const prevRpc = store.client.rpc;
+    const dialogs = [];
+    let nextDialogAction = "stay";
+    nshBase.__setAlertDialogHandler(async (options) => {
+      dialogs.push(options);
+      return { action: nextDialogAction };
+    });
+
+    const baseSettings = {
+      baseUrl: "https://api.example.com/v1",
+      model: "gpt-test",
+      theme: "system",
+      defaultPermission: "workspace",
+      requestTimeoutMs: 60000,
+      contextBudgetChars: 100000,
+      hasApiKey: true,
+      isConfigured: true,
+      agentProfiles: [],
+      superAgent: {
+        enabled: false,
+        workspace: "/tmp/repo-sa",
+        routerProfileId: "router-1",
+        workerProfileId: "worker-1",
+        maxWorkers: 2,
+        workItems: { backend: "local" },
+        github: { login: "octocat", repos: ["org/repo"], webhook: { port: 8787 }, hasWebhookSecret: true },
+        board: { url: "", projectId: "", accountable: "", hasToken: false },
+      },
+    };
+
+    try {
+      store.connectionState.set("online");
+      store.workspace.set("/tmp/repo-sa");
+      store.settingsOpen.set(true);
+      store.coreSettings.set(baseSettings);
+
+      store.client.rpc = async (method, params) => {
+        if (method === "getSettings") {
+          return {
+            ...baseSettings,
+            superAgent: { ...baseSettings.superAgent, maxWorkers: 4 },
+          };
+        }
+        if (method === "updateSettings") {
+          const input = params?.input;
+          if (input?.agent?.type === "save") {
+            return {
+              ...baseSettings,
+              agentProfiles: [{ ...input.agent.profile, revision: 1 }],
+            };
+          }
+          if (input?.agent?.type === "remove") {
+            return {
+              ...baseSettings,
+              agentProfiles: [],
+            };
+          }
+          if (input?.settings?.superAgent) {
+            return {
+              ...baseSettings,
+              superAgent: {
+                ...baseSettings.superAgent,
+                ...input.settings.superAgent,
+                github: {
+                  ...baseSettings.superAgent.github,
+                  ...input.settings.superAgent.github,
+                  hasWebhookSecret: true,
+                },
+              },
+            };
+          }
+        }
+        if (method === "listModels") return [];
+        if (method === "listProviderPresets") return [];
+        throw new Error(`Unexpected RPC: ${method}`);
+      };
+
+      settingsMod.seedSettingsFormsFromCache();
+      assert.equal(settingsMod.superAgentLoaded(), true);
+      assert.equal(settingsMod.superAgentDirty(), false);
+      assert.equal(settingsMod.superAgentDraft().githubLogin, "octocat");
+
+      // Edit super-agent config fields including write-only secret.
+      settingsMod.updateSuperAgentDraft({
+        enabled: true,
+        githubLogin: "edited-user",
+        webhookSecret: "top-secret-value",
+        boardToken: "board-secret-token",
+      });
+      assert.equal(settingsMod.superAgentConfigDirty(), true);
+      assert.equal(settingsMod.superAgentDirty(), true);
+
+      // Refreshing settings (prepareSettingsPage) must NOT overwrite dirty super-agent config fields.
+      await settingsMod.prepareSettingsPage();
+      assert.equal(settingsMod.superAgentDraft().enabled, true);
+      assert.equal(settingsMod.superAgentDraft().githubLogin, "edited-user");
+      assert.equal(settingsMod.superAgentDraft().webhookSecret, "top-secret-value");
+      assert.equal(settingsMod.superAgentDraft().boardToken, "board-secret-token");
+
+      // Saving an agent profile must NOT overwrite dirty super-agent config fields.
+      settingsMod.toggleAgentProfileDraft();
+      settingsMod.updateAgentProfileDraft({
+        id: "reviewer",
+        name: "Reviewer",
+        description: "Code reviewer",
+        instructions: "Review carefully",
+      });
+      assert.equal(settingsMod.agentProfileDirty(), true);
+      assert.equal(
+        await settingsMod.saveAgentProfile({
+          id: "reviewer",
+          name: "Reviewer",
+          description: "Code reviewer",
+          whenToUse: "Code reviewer",
+          instructions: "Review carefully",
+          isolation: "worktree",
+          permission: "workspace",
+        }),
+        true,
+      );
+      assert.equal(settingsMod.agentProfileDirty(), false);
+      assert.equal(settingsMod.superAgentDraft().githubLogin, "edited-user");
+      assert.equal(settingsMod.superAgentDraft().webhookSecret, "top-secret-value");
+
+      // Removing an agent profile must NOT overwrite dirty super-agent config fields.
+      assert.equal(await settingsMod.removeAgentProfile("reviewer"), true);
+      assert.equal(settingsMod.superAgentDraft().githubLogin, "edited-user");
+      assert.equal(settingsMod.superAgentDraft().boardToken, "board-secret-token");
+
+      // requestCloseSettings prompts when super-agent draft is dirty; "stay" keeps settings open and draft intact.
+      nextDialogAction = "stay";
+      await settingsMod.requestCloseSettings();
+      assert.equal(dialogs.length, 1);
+      assert.equal(store.settingsOpen(), true);
+      assert.equal(settingsMod.superAgentDraft().githubLogin, "edited-user");
+      assert.equal(settingsMod.superAgentDraft().webhookSecret, "top-secret-value");
+
+      // Confirmed discard resets all super-agent fields including write-only secrets & profile draft, and closes Settings.
+      settingsMod.toggleAgentProfileDraft();
+      settingsMod.updateAgentProfileDraft({ id: "temp-role", name: "Temp" });
+      nextDialogAction = "discard";
+      await settingsMod.requestCloseSettings();
+      assert.equal(dialogs.length, 2);
+      assert.equal(store.settingsOpen(), false);
+      assert.equal(settingsMod.superAgentDirty(), false);
+      assert.equal(settingsMod.superAgentDraft().githubLogin, "octocat");
+      assert.equal(settingsMod.superAgentDraft().webhookSecret, "");
+      assert.equal(settingsMod.superAgentDraft().boardToken, "");
+      assert.equal(settingsMod.agentProfileDraft().open, false);
+      assert.equal(settingsMod.agentProfileDraft().id, "");
+
+      // Write-only secret alone marks superAgentDirty and triggers requestCloseSettings confirmation.
+      store.settingsOpen.set(true);
+      settingsMod.updateSuperAgentDraft({ webhookSecret: "only-secret" });
+      assert.equal(settingsMod.superAgentDirty(), true);
+      nextDialogAction = "discard";
+      await settingsMod.requestCloseSettings();
+      assert.equal(dialogs.length, 3);
+      assert.equal(store.settingsOpen(), false);
+      assert.equal(settingsMod.superAgentDraft().webhookSecret, "");
+      assert.equal(settingsMod.superAgentDirty(), false);
+    } finally {
+      nshBase.__setAlertDialogHandler(async () => ({ action: "discard" }));
+      store.client.rpc = prevRpc;
+      settingsMod.resetSuperAgentDraft();
+      store.settingsOpen.set(false);
+    }
+  });
+
+  it("wires lifted draft stores cleanly in FilesTab.tsx, QuickOpenDialog.tsx, and SuperAgentSettings.tsx", async () => {
+    const filesTabSrc = await readFile(join(REPO_ROOT, "src/components/review/FilesTab.tsx"), "utf8");
+    const quickOpenSrc = await readFile(join(REPO_ROOT, "src/components/QuickOpenDialog.tsx"), "utf8");
+    const superAgentSrc = await readFile(join(REPO_ROOT, "src/components/settings/SuperAgentSettings.tsx"), "utf8");
+
+    assert.doesNotMatch(filesTabSrc, /const editing = signal\(/);
+    assert.doesNotMatch(filesTabSrc, /const editDraft = signal\(/);
+    assert.match(filesTabSrc, /requestCloseFilePreview/);
+    assert.match(filesTabSrc, /requestCancelFileEdit/);
+    assert.match(filesTabSrc, /fileEditorDirty/);
+    assert.match(quickOpenSrc, /openWorkspaceFile\(relPath\)\.then\(\(opened\) =>/);
+
+    assert.doesNotMatch(superAgentSrc, /effect\(\(\) => \{\s*const sa = coreSettings\(\)\?\.superAgent;/);
+    assert.match(superAgentSrc, /superAgentDraft\(\)/);
+    assert.match(superAgentSrc, /agentProfileDraft\(\)/);
+    assert.match(superAgentSrc, /updateSuperAgentDraft/);
+    assert.match(superAgentSrc, /saveSuperAgentConfig/);
+  });
+});
+
