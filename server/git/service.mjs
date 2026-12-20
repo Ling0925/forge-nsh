@@ -115,36 +115,67 @@ function assertOutsideGitMetadata(file, root) {
   }
 }
 
-function parseBranchHeader(line) {
-  // Format: ## main...origin/main [ahead 2, behind 1]
-  // Or: ## HEAD (no branch)
-  // Or: ## No commits yet on main
-  const body = line.replace(/^##\s+/, "").trim();
-  if (body.startsWith("HEAD (no branch)")) {
-    return { branch: "HEAD", upstream: undefined, ahead: 0, behind: 0 };
+function sliceAfterSpaces(str, spaceCount) {
+  let idx = -1;
+  for (let n = 0; n < spaceCount; n += 1) {
+    idx = str.indexOf(" ", idx + 1);
+    if (idx === -1) return "";
   }
-  const noCommits = body.match(/^No commits yet on (.+)$/);
-  if (noCommits) {
-    return { branch: noCommits[1].trim(), upstream: undefined, ahead: 0, behind: 0 };
-  }
+  return str.slice(idx + 1);
+}
+
+function parsePorcelainV2Status(stdout) {
+  const entries = stdout.split("\0");
+  let head;
+  let branch = "HEAD";
+  let upstream;
   let ahead = 0;
   let behind = 0;
-  const bracketMatch = body.match(/\[([^\]]+)\]$/);
-  if (bracketMatch) {
-    const info = bracketMatch[1];
-    const aheadMatch = info.match(/ahead (\d+)/);
-    const behindMatch = info.match(/behind (\d+)/);
-    if (aheadMatch) ahead = Number(aheadMatch[1]);
-    if (behindMatch) behind = Number(behindMatch[1]);
+  const staged = [];
+  const unstaged = [];
+  const untracked = [];
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!entry) continue;
+    if (entry.startsWith("# ")) {
+      if (entry.startsWith("# branch.oid ")) {
+        const oid = entry.slice("# branch.oid ".length).trim();
+        head = oid && oid !== "(initial)" ? oid : undefined;
+      } else if (entry.startsWith("# branch.head ")) {
+        const name = entry.slice("# branch.head ".length).trim();
+        branch = !name || name === "(detached)" ? "HEAD" : name;
+      } else if (entry.startsWith("# branch.upstream ")) {
+        const up = entry.slice("# branch.upstream ".length).trim();
+        upstream = up || undefined;
+      } else if (entry.startsWith("# branch.ab ")) {
+        const match = entry.slice("# branch.ab ".length).trim().match(/^\+(\d+)\s+-(\d+)$/);
+        if (match) {
+          ahead = Number(match[1]);
+          behind = Number(match[2]);
+        }
+      }
+      continue;
+    }
+
+    const tag = entry[0];
+    if (tag === "?") {
+      const filePath = entry.slice(2);
+      if (filePath) untracked.push(filePath);
+      continue;
+    }
+    if (tag === "1" || tag === "2" || tag === "u") {
+      const x = entry[2] ?? ".";
+      const y = entry[3] ?? ".";
+      const filePath = sliceAfterSpaces(entry, tag === "1" ? 8 : tag === "2" ? 9 : 10);
+      if (tag === "2") i += 1; // Skip the NUL-terminated source path.
+      if (!filePath) continue;
+      if (x !== ".") staged.push({ path: filePath, status: x });
+      if (y !== ".") unstaged.push({ path: filePath, status: y });
+    }
   }
-  const refPart = body.replace(/\s*\[[^\]]+\]$/, "").trim();
-  const [branch, upstream] = refPart.split("...");
-  return {
-    branch: branch?.trim() || "HEAD",
-    upstream: upstream?.trim() || undefined,
-    ahead,
-    behind,
-  };
+
+  return { head, branch, upstream, ahead, behind, staged, unstaged, untracked };
 }
 
 function unquoteGitPath(path) {
@@ -229,23 +260,47 @@ function parseNameStatus(output) {
   return byPath;
 }
 
-async function readUntrackedTextLines(cwd, filePath) {
+function countBufferLines(buf) {
+  if (buf.length === 0) return 0;
+  let newlines = 0;
+  let idx = -1;
+  while ((idx = buf.indexOf(0x0a, idx + 1)) !== -1) {
+    newlines += 1;
+  }
+  return buf[buf.length - 1] === 0x0a ? newlines : newlines + 1;
+}
+
+async function readUntrackedBuffer(cwd, filePath, realCwd) {
+  const baseReal = realCwd ?? await realpath(cwd).catch(() => cwd);
   const full = resolve(cwd, filePath);
-  const realCwd = await realpath(cwd).catch(() => cwd);
   const realFull = await realpath(full).catch(() => undefined);
-  if (!realFull || !isInside(realFull, realCwd)) return { valid: false };
+  if (!realFull || !isInside(realFull, baseReal)) return { valid: false };
   const info = await stat(realFull).catch(() => undefined);
   if (!info?.isFile() || info.size > MAX_UNTRACKED_FILE_BYTES) {
-    return { valid: true, oversized: true, binary: false, lines: [] };
+    return { valid: true, oversized: true, binary: false };
   }
   const buf = await readFile(realFull);
   if (buf.includes(0)) {
-    return { valid: true, oversized: false, binary: true, lines: [] };
+    return { valid: true, oversized: false, binary: true };
   }
-  const text = buf.toString("utf8");
+  return { valid: true, oversized: false, binary: false, buf };
+}
+
+async function readUntrackedTextLines(cwd, filePath, realCwd) {
+  const res = await readUntrackedBuffer(cwd, filePath, realCwd);
+  if (!res.valid || res.oversized || res.binary) {
+    return { valid: res.valid, oversized: Boolean(res.oversized), binary: Boolean(res.binary), lines: [] };
+  }
+  const text = res.buf.toString("utf8");
   const lines = text.length === 0 ? [] : text.replace(/\r\n/g, "\n").split("\n");
   if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
   return { valid: true, oversized: false, binary: false, lines };
+}
+
+async function countUntrackedTextLines(cwd, filePath, realCwd) {
+  const res = await readUntrackedBuffer(cwd, filePath, realCwd);
+  if (!res.valid || res.oversized || res.binary) return 0;
+  return countBufferLines(res.buf);
 }
 
 async function syntheticPatchForUntracked(cwd, filePath) {
@@ -296,6 +351,7 @@ export function createGitService({
   getAllowedRoots = createAllowedRoots({ runDir, launchWorkspace, fleetStore }),
   cacheTtlMs = DEFAULT_GIT_CACHE_TTL_MS,
   fileSearchTtlMs = DEFAULT_FILE_SEARCH_TTL_MS,
+  runGit: gitExec = runGit,
 }) {
   const worktreesRoot = join(runDir, "worktrees");
   const scratchRoot = join(runDir, "scratch");
@@ -313,7 +369,7 @@ export function createGitService({
       summaryProcesses += 1;
     }
     try {
-      return await runGit(...args);
+      return await gitExec(...args);
     } finally {
       const next = summaryQueue.shift();
       if (next) next();
@@ -396,10 +452,36 @@ export function createGitService({
     }
   }
 
-  async function detectRepoRoot(dirPath, { fileSearch = false, git = runGit } = {}) {
-    const res = await git(["rev-parse", "--show-toplevel"], dirPath);
-    if (!res.ok) return undefined;
-    const root = await realpath(res.stdout.replace(/\r?\n$/, ""));
+  async function detectFastRepoRoot(dirPath) {
+    if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) return undefined;
+    const dotGit = join(dirPath, ".git");
+    const info = await lstat(dotGit).catch(() => undefined);
+    if (!info || info.isSymbolicLink()) return undefined;
+    if (info.isDirectory()) {
+      const head = await stat(join(dotGit, "HEAD")).catch(() => undefined);
+      return head?.isFile() ? dirPath : undefined;
+    }
+    if (info.isFile()) {
+      const content = await readFile(dotGit, "utf8").catch(() => "");
+      return /^gitdir:\s*\S+/m.test(content) ? dirPath : undefined;
+    }
+    return undefined;
+  }
+
+  async function detectRepoRoot(dirPath, { fileSearch = false, git = gitExec } = {}) {
+    const cached = await getOrComputeCached(`repoRoot:${dirPath}`, dirPath, async () => {
+      const fastRoot = await detectFastRepoRoot(dirPath);
+      if (fastRoot) {
+        const root = await realpath(fastRoot);
+        return { repoRoot: root };
+      }
+      const res = await git(["rev-parse", "--show-toplevel"], dirPath);
+      if (!res.ok) return { repoRoot: undefined };
+      const root = await realpath(res.stdout.replace(/\r?\n$/, ""));
+      return { repoRoot: root };
+    });
+    const root = cached.repoRoot;
+    if (!root) return undefined;
     // Git can discover and operate on a parent checkout even when its cwd is allowed.
     if (fileSearch && !getAllowedRoots().some((allowed) => isInside(root, allowed))) return undefined;
     assertAllowed(root);
@@ -559,10 +641,10 @@ export function createGitService({
     return { path: dir };
   }
 
-  async function status(inputPath, git = runGit, options = {}) {
+  async function status(inputPath, git = gitExec, options = {}) {
     const dir = await resolveSafeDirectory(inputPath);
     return getOrComputeCached(`status:${dir}`, dir, async () => {
-      const repoRoot = await detectRepoRoot(dir, { git });
+      const repoRoot = options.repoRoot ?? await detectRepoRoot(dir, { git });
       if (!repoRoot) {
         return {
           path: dir,
@@ -578,48 +660,44 @@ export function createGitService({
         };
       }
 
-      const [statusRes, headRes] = await Promise.all([
-        git(["status", "--porcelain=v1", "-b", "-z", "-uall"], dir),
-        git(["rev-parse", "HEAD"], dir),
-      ]);
-      if (!statusRes.ok) throw new Error(statusRes.stderr.trim() || "git status failed");
-
-      const lines = statusRes.stdout.split("\0");
-      const header = lines[0]?.startsWith("##") ? parseBranchHeader(lines[0]) : { branch: "HEAD", upstream: undefined, ahead: 0, behind: 0 };
-      const staged = [];
-      const unstaged = [];
-      const untracked = [];
-
-      for (let i = lines[0]?.startsWith("##") ? 1 : 0; i < lines.length; i += 1) {
-        const line = lines[i];
-        const x = line[0] ?? " ";
-        const y = line[1] ?? " ";
-        const filePath = line.slice(3);
-        if (x === "R" || x === "C" || y === "R" || y === "C") i += 1; // Skip the source path.
-        if (!filePath) continue;
-        if (x === "?" && y === "?") {
-          untracked.push(filePath);
-          continue;
+      const statusRes = await git(["status", "--porcelain=v2", "--branch", "-z", "-uall"], dir);
+      if (!statusRes.ok) {
+        if (/not a git repository/i.test(statusRes.stderr)) {
+          return {
+            path: dir,
+            isGitRepo: false,
+            branch: undefined,
+            upstream: undefined,
+            ahead: 0,
+            behind: 0,
+            staged: [],
+            unstaged: [],
+            untracked: [],
+            totalChanged: 0,
+          };
         }
-        if (x !== " " && x !== "?") staged.push({ path: filePath, status: x });
-        if (y !== " " && y !== "?") unstaged.push({ path: filePath, status: y });
+        throw new Error(statusRes.stderr.trim() || "git status failed");
       }
 
+      const parsed = parsePorcelainV2Status(statusRes.stdout);
       const unique = new Set([
-        ...staged.map((item) => item.path),
-        ...unstaged.map((item) => item.path),
-        ...untracked,
+        ...parsed.staged.map((item) => item.path),
+        ...parsed.unstaged.map((item) => item.path),
+        ...parsed.untracked,
       ]);
 
       return {
         path: dir,
         repoRoot,
         isGitRepo: true,
-        head: headRes.ok ? headRes.stdout.trim() : undefined,
-        ...header,
-        staged,
-        unstaged,
-        untracked,
+        head: parsed.head,
+        branch: parsed.branch,
+        upstream: parsed.upstream,
+        ahead: parsed.ahead,
+        behind: parsed.behind,
+        staged: parsed.staged,
+        unstaged: parsed.unstaged,
+        untracked: parsed.untracked,
         totalChanged: unique.size,
       };
     }, { bypass: options?.fresh === true });
@@ -1258,42 +1336,45 @@ export function createGitService({
     }
     await Promise.all(Array.from(byRepoRoot.entries(), async ([repoRoot, inputs]) => {
       try {
-        const st = await status(repoRoot, runSummaryGit);
-        if (!st.isGitRepo) return;
-        let added = 0;
-        let removed = 0;
-        const revisionArgs = st.head ? ["HEAD"] : [];
-        const numstat = await runSummaryGit(["diff", "--numstat", "-z", ...revisionArgs, "--"], repoRoot, 6000);
-        const existingPaths = new Set();
-        if (numstat.ok) {
-          for (const file of parseNumstat(numstat.stdout)) {
-            existingPaths.add(file.path);
-            added += file.added;
-            removed += file.removed;
+        const summary = await getOrComputeCached(`summary:${repoRoot}`, repoRoot, async () => {
+          const st = await status(repoRoot, runSummaryGit, { repoRoot });
+          if (!st.isGitRepo) return undefined;
+          let added = 0;
+          let removed = 0;
+          const existingPaths = new Set();
+          if (st.staged.length > 0 || st.unstaged.length > 0) {
+            const revisionArgs = st.head ? ["HEAD"] : [];
+            const numstat = await runSummaryGit(["diff", "--numstat", "-z", ...revisionArgs, "--"], repoRoot, 6000);
+            if (numstat.ok) {
+              for (const file of parseNumstat(numstat.stdout)) {
+                existingPaths.add(file.path);
+                added += file.added;
+                removed += file.removed;
+              }
+            }
           }
-        }
-        const untrackedCandidates = st.untracked
-          .slice(0, MAX_UNTRACKED_FILES)
-          .filter((untrackedPath) => !existingPaths.has(untrackedPath));
-        if (untrackedCandidates.length > 0) {
-          const untrackedCounts = await mapBounded(
-            untrackedCandidates,
-            UNTRACKED_PATCH_CONCURRENCY,
-            async (untrackedPath) => {
-              const res = await readUntrackedTextLines(repoRoot, untrackedPath);
-              return res.valid && !res.oversized && !res.binary ? res.lines.length : 0;
-            },
-          );
-          for (const count of untrackedCounts) added += count;
-        }
-        const summary = {
-          branch: st.branch,
-          ahead: st.ahead,
-          behind: st.behind,
-          changedFiles: st.totalChanged,
-          added,
-          removed,
-        };
+          const untrackedCandidates = st.untracked
+            .slice(0, MAX_UNTRACKED_FILES)
+            .filter((untrackedPath) => !existingPaths.has(untrackedPath));
+          if (untrackedCandidates.length > 0) {
+            const realRepoRoot = await realpath(repoRoot).catch(() => repoRoot);
+            const untrackedCounts = await mapBounded(
+              untrackedCandidates,
+              UNTRACKED_PATCH_CONCURRENCY,
+              (untrackedPath) => countUntrackedTextLines(repoRoot, untrackedPath, realRepoRoot),
+            );
+            for (const count of untrackedCounts) added += count;
+          }
+          return {
+            branch: st.branch,
+            ahead: st.ahead,
+            behind: st.behind,
+            changedFiles: st.totalChanged,
+            added,
+            removed,
+          };
+        });
+        if (!summary) return;
         for (const input of inputs) summaries[input] = summary;
       } catch {
         // Ignore unreadable or non-git paths.
