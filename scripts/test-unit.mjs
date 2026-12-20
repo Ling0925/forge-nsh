@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer, request as httpRequest } from "node:http";
 import { createConnection, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,8 @@ import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { gunzipSync } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
+import { serveStatic } from "./forge-nsh.mjs";
 import { acceptWebSocket } from "../server/ws.mjs";
 import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
@@ -1632,6 +1634,233 @@ describe("Runtime log permissions and pairing secret redaction", { skip: process
     assert.equal(leakPattern.test(logText), false);
     assert.equal(stdout.includes("?pair="), false);
     assert.equal(stdout.includes(pidInfo.pairingCode), false);
+  });
+});
+
+async function startStaticServer(t, appRoot) {
+  const server = createServer((req, res) => {
+    void serveStatic(req, res, req.url ?? "/", appRoot, "default-src 'self'");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = server.address();
+  const get = (path, headers = {}) => new Promise((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path, method: "GET", headers }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => {
+        const raw = Buffer.concat(chunks);
+        resolve({ status: res.statusCode, headers: res.headers, raw, body: raw.toString("utf8") });
+      });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  return { get };
+}
+
+describe("Static asset precompressed sidecar containment", () => {
+  it("refuses symlinked .gz and .br sidecars escaping appRoot and falls back to the base file", async (t) => {
+    const base = await tempDirectory(t, "static-sidecar");
+    const appRoot = join(base, "app");
+    const outsideDir = join(base, "app-outside");
+    await Promise.all([mkdir(appRoot), mkdir(outsideDir)]);
+
+    const canary = "CANARY_OUTSIDE_APP_ROOT_9f8e7d6c";
+    const canaryPath = join(outsideDir, "outside-canary.txt");
+    await writeFile(canaryPath, canary);
+
+    const plainContent = "hello-plain-content";
+    await writeFile(join(appRoot, "hello.txt"), plainContent);
+    await symlink(canaryPath, join(appRoot, "hello.txt.gz"));
+    await symlink(canaryPath, join(appRoot, "hello.txt.br"));
+
+    await writeFile(join(appRoot, "dangling.txt"), "dangling-base");
+    await symlink(join(outsideDir, "missing.gz"), join(appRoot, "dangling.txt.gz"));
+
+    const { get } = await startStaticServer(t, appRoot);
+
+    assert.equal((await get("/hello.txt.gz")).status, 404);
+    assert.equal((await get("/hello.txt.br")).status, 404);
+
+    for (const acceptEncoding of ["gzip", "br", "br, gzip"]) {
+      const res = await get("/hello.txt", { "Accept-Encoding": acceptEncoding });
+      assert.equal(res.status, 200, acceptEncoding);
+      assert.equal(res.headers["content-encoding"], undefined, acceptEncoding);
+      assert.equal(res.body, plainContent, acceptEncoding);
+      assert.ok(!res.body.includes(canary), acceptEncoding);
+      assert.equal(res.headers["content-length"], String(Buffer.byteLength(plainContent)), acceptEncoding);
+    }
+
+    const dangling = await get("/dangling.txt", { "Accept-Encoding": "gzip" });
+    assert.equal(dangling.status, 200);
+    assert.equal(dangling.headers["content-encoding"], undefined);
+    assert.equal(dangling.body, "dangling-base");
+  });
+
+  it("falls through from an escaping .br sidecar to a valid in-root .gz sidecar and serves valid in-root sidecars", async (t) => {
+    const base = await tempDirectory(t, "static-sidecar-valid");
+    const appRoot = join(base, "app");
+    const outsideDir = join(base, "outside");
+    await Promise.all([mkdir(appRoot), mkdir(outsideDir)]);
+
+    const canaryPath = join(outsideDir, "secret.txt");
+    await writeFile(canaryPath, "OUTSIDE_SECRET");
+
+    // Case 1: .br escapes appRoot, .gz is valid inside appRoot
+    const fallbackText = "fallback-to-gzip-content";
+    const fallbackGz = gzipSync(Buffer.from(fallbackText));
+    await writeFile(join(appRoot, "mixed.txt"), fallbackText);
+    await symlink(canaryPath, join(appRoot, "mixed.txt.br"));
+    await writeFile(join(appRoot, "mixed.txt.gz"), fallbackGz);
+
+    // Case 2: Both .br and .gz are valid inside appRoot
+    const validText = "valid-compressed-asset";
+    const validBr = brotliCompressSync(Buffer.from(validText));
+    const validGz = gzipSync(Buffer.from(validText));
+    await writeFile(join(appRoot, "valid.txt"), validText);
+    await writeFile(join(appRoot, "valid.txt.br"), validBr);
+    await writeFile(join(appRoot, "valid.txt.gz"), validGz);
+
+    const { get } = await startStaticServer(t, appRoot);
+
+    const mixed = await get("/mixed.txt", { "Accept-Encoding": "br, gzip" });
+    assert.equal(mixed.status, 200);
+    assert.equal(mixed.headers["content-encoding"], "gzip");
+    assert.equal(mixed.headers["content-length"], String(fallbackGz.length));
+    assert.equal(gunzipSync(mixed.raw).toString("utf8"), fallbackText);
+
+    const brRes = await get("/valid.txt", { "Accept-Encoding": "br, gzip" });
+    assert.equal(brRes.status, 200);
+    assert.equal(brRes.headers["content-encoding"], "br");
+    assert.equal(brRes.headers["content-length"], String(validBr.length));
+    assert.equal(brotliDecompressSync(brRes.raw).toString("utf8"), validText);
+
+    const gzRes = await get("/valid.txt", { "Accept-Encoding": "gzip" });
+    assert.equal(gzRes.status, 200);
+    assert.equal(gzRes.headers["content-encoding"], "gzip");
+    assert.equal(gzRes.headers["content-length"], String(validGz.length));
+    assert.equal(gunzipSync(gzRes.raw).toString("utf8"), validText);
+  });
+});
+
+describe("Project script discovery and argv execution", () => {
+  it("filters unsafe package.json script keys and returns validated argv arrays across runners and Makefile", async (t) => {
+    const runners = [
+      { lockFile: null, expectedRunner: "npm", expectedArgv: (name) => ["npm", "run", "--", name] },
+      { lockFile: "pnpm-lock.yaml", expectedRunner: "pnpm", expectedArgv: (name) => ["pnpm", "run", "--", name] },
+      { lockFile: "yarn.lock", expectedRunner: "yarn", expectedArgv: (name) => ["yarn", "run", name] },
+      { lockFile: "bun.lock", expectedRunner: "bun", expectedArgv: (name) => ["bun", "run", "--", name] },
+    ];
+
+    for (const { lockFile, expectedRunner, expectedArgv } of runners) {
+      const { launchWorkspace, gitService } = await workspaceFixture(t);
+      if (lockFile) await writeFile(join(launchWorkspace, lockFile), "");
+      await writeFile(join(launchWorkspace, "package.json"), JSON.stringify({
+        name: "script-discovery-fixture",
+        scripts: {
+          dev: "echo dev",
+          "build:web": "echo build-web",
+          "test:unit": "echo test-unit",
+          "lint/check": "echo lint-check",
+          "v1.0_release": "echo release",
+          "pkg@1": "echo pkg",
+          "-bad-flag": "true",
+          "--evil": "true",
+          "check; touch /tmp/pwn #": "true",
+          "cmd$(whoami)": "true",
+          "back`tick`": "true",
+          "has space": "true",
+          "pipe|cat": "true",
+          "ctrl\nline": "true",
+          "nul\0byte": "true",
+          "   ": "true",
+          "": "true",
+        },
+      }));
+      await writeFile(join(launchWorkspace, "Makefile"), [
+        ".PHONY: test",
+        "build-all: deps",
+        "\t@echo build",
+        "check_1.0:",
+        "\t@echo check",
+        "bad;target:",
+        "\t@echo bad",
+      ].join("\n"));
+
+      const result = await gitService.discoverScripts({ path: launchWorkspace });
+      assert.equal(result.runner, expectedRunner);
+      const pkgScripts = result.scripts.filter((s) => s.source === "package.json");
+      assert.deepEqual(
+        pkgScripts.map((s) => s.name),
+        ["dev", "build:web", "test:unit", "lint/check", "v1.0_release", "pkg@1"],
+      );
+      for (const script of pkgScripts) {
+        assert.deepEqual(script.argv, expectedArgv(script.name));
+      }
+
+      const makeScripts = result.scripts.filter((s) => s.source === "Makefile");
+      assert.deepEqual(makeScripts.map((s) => s.name), ["make build-all", "make check_1.0"]);
+      assert.deepEqual(makeScripts.map((s) => s.argv), [
+        ["make", "--", "build-all"],
+        ["make", "--", "check_1.0"],
+      ]);
+    }
+  });
+
+  it("blocks shell metacharacter script keys from creating a canary file and runs valid scripts via argv", { timeout: 10000 }, async (t) => {
+    const config = await workspaceFixture(t);
+    const { launchWorkspace, gitService } = config;
+    const canaryFile = join(launchWorkspace, "canary-pwned");
+    const payloadKey = `check; touch ${canaryFile} #`;
+
+    await writeFile(join(launchWorkspace, "package.json"), JSON.stringify({
+      name: "canary-fixture",
+      scripts: {
+        [payloadKey]: "true",
+        "build:web": "echo BUILD_WEB_OK",
+      },
+    }));
+
+    const events = new EventEmitter();
+    const ptyManager = createPtyManager({
+      ...config,
+      onFleetEvent: ({ pane }) => {
+        if (pane?.exited) events.emit(`exit:${pane.id}`, pane);
+      },
+    });
+    t.after(() => ptyManager.disposeAll());
+
+    const handler = createControlPlaneHandler({ gitService, ptyManager, securityHeaders: () => ({}) });
+    const scriptsRes = await callControl(handler, "/api/git/scripts", { path: launchWorkspace });
+    assert.equal(scriptsRes.status, 200);
+    assert.equal(scriptsRes.body.scripts.some((s) => s.name === payloadKey), false);
+
+    const validScript = scriptsRes.body.scripts.find((s) => s.name === "build:web");
+    assert.ok(validScript);
+    assert.deepEqual(validScript.argv, ["npm", "run", "--", "build:web"]);
+
+    for (const script of scriptsRes.body.scripts) {
+      const spawnRes = await callControl(handler, "/api/pty/panes/spawn", {
+        cwd: launchWorkspace,
+        workspace: launchWorkspace,
+        argv: script.argv,
+        title: script.name,
+      });
+      assert.equal(spawnRes.status, 200);
+      const paneId = spawnRes.body.pane.id;
+      const pane = ptyManager.listPanes().find((p) => p.id === paneId);
+      if (!pane?.exited) {
+        await once(events, `exit:${paneId}`);
+      }
+      const exitedPane = ptyManager.listPanes().find((p) => p.id === paneId);
+      assert.equal(exitedPane?.exitCode, 0);
+      if (script.name === "build:web") {
+        assert.match(ptyManager.readTail(paneId, 50), /BUILD_WEB_OK/);
+      }
+    }
+
+    await assert.rejects(lstat(canaryFile), { code: "ENOENT" });
   });
 });
 
