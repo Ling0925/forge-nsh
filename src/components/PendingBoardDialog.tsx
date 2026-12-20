@@ -1,8 +1,8 @@
-import { horizontalSizeClass, Scroll, Text, View, type ViewRef } from "nsh";
+import { effect, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh } from "../copy";
 import { attentionDotClass, workspaceDisplayName } from "../fleet";
-import { oneLine } from "../format";
+import { errorText, oneLine } from "../format";
 import { allAttentionPanes, blockedPaneForThread, focusPane, settlePaneById } from "../pty-store";
 import { formatSidebarTime } from "../sidebar-model";
 import {
@@ -46,6 +46,47 @@ export function PendingBoardDialog() {
   const btnHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
   const tight = () => !isRegular() || viewportHeight() < 760;
   let closeButtonRef: ViewRef | undefined;
+
+  const activeAction = signal<{ kind: "suggestion" | "outbox"; id: string; decision: boolean } | undefined>(undefined);
+  const actionError = signal<string | undefined>(undefined);
+
+  effect(() => {
+    if (pendingBoardOpen()) {
+      actionError.set(undefined);
+    }
+  });
+
+  const decisionBusy = () => superAgentBusy() || activeAction() !== undefined;
+  const isActionBusy = (kind: "suggestion" | "outbox", id: string, decision: boolean) => {
+    const current = activeAction();
+    return current?.kind === kind && current.id === id && current.decision === decision;
+  };
+
+  const handleDecideSuggestion = async (suggestionId: string, accept: boolean) => {
+    if (decisionBusy()) return;
+    actionError.set(undefined);
+    activeAction.set({ kind: "suggestion", id: suggestionId, decision: accept });
+    try {
+      await decideSuggestion(suggestionId, accept);
+    } catch (error) {
+      actionError.set(errorText(error));
+    } finally {
+      activeAction.set(undefined);
+    }
+  };
+
+  const handleDecideOutbox = async (outboxId: string, approve: boolean) => {
+    if (decisionBusy()) return;
+    actionError.set(undefined);
+    activeAction.set({ kind: "outbox", id: outboxId, decision: approve });
+    try {
+      await decideOutbox(outboxId, approve);
+    } catch (error) {
+      actionError.set(errorText(error));
+    } finally {
+      activeAction.set(undefined);
+    }
+  };
 
   const triage = () =>
     buildTriageGroups({
@@ -178,6 +219,23 @@ export function PendingBoardDialog() {
             </Button>
           </View>
         </View>
+
+        <If when={actionError() !== undefined}>
+          <View class="flex-row items-start justify-between gap-2 rounded-(--radius-lg) border border-danger-border bg-danger-soft/50 px-3 py-2">
+            <Text class="min-w-0 flex-1 text-[13px] leading-5 text-danger-foreground" role="alert">
+              {actionError()}
+            </Text>
+            <Button
+              variant="ghost"
+              size="icon"
+              class="size-6 min-h-6 shrink-0"
+              onPress={() => actionError.set(undefined)}
+              accessibilityLabel="关闭错误提示"
+            >
+              <Icon name="close" size="xs" tone="danger" />
+            </Button>
+          </View>
+        </If>
 
         <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-6 pb-2">
           {/* 等待确认 (blocked) */}
@@ -368,8 +426,9 @@ export function PendingBoardDialog() {
                             size="sm"
                             label="忽略"
                             class={btnHeightClass()}
-                            disabled={superAgentBusy() || connectionState() !== "online"}
-                            onPress={() => void decideSuggestion(item().id, false)}
+                            busy={isActionBusy("suggestion", item().id, false)}
+                            disabled={decisionBusy() || connectionState() !== "online"}
+                            onPress={() => void handleDecideSuggestion(item().id, false)}
                             accessibilityLabel={`忽略建议：${oneLine(item().brief, 24)}`}
                           />
                           <Button
@@ -378,8 +437,9 @@ export function PendingBoardDialog() {
                             icon="check"
                             label="采纳"
                             class={btnHeightClass()}
-                            disabled={superAgentBusy() || connectionState() !== "online"}
-                            onPress={() => void decideSuggestion(item().id, true)}
+                            busy={isActionBusy("suggestion", item().id, true)}
+                            disabled={decisionBusy() || connectionState() !== "online"}
+                            onPress={() => void handleDecideSuggestion(item().id, true)}
                             accessibilityLabel={`采纳建议：${oneLine(item().brief, 24)}`}
                           />
                         </View>
@@ -414,8 +474,9 @@ export function PendingBoardDialog() {
                           size="sm"
                           label="拒绝"
                           class={btnHeightClass()}
-                          disabled={superAgentBusy() || connectionState() !== "online"}
-                          onPress={() => void decideOutbox(item().id, false)}
+                          busy={isActionBusy("outbox", item().id, false)}
+                          disabled={decisionBusy() || connectionState() !== "online"}
+                          onPress={() => void handleDecideOutbox(item().id, false)}
                           accessibilityLabel={`拒绝外发操作 ${outboxLabel(item().kind)}`}
                         />
                         <Button
@@ -424,8 +485,9 @@ export function PendingBoardDialog() {
                           icon="check"
                           label="批准"
                           class={btnHeightClass()}
-                          disabled={superAgentBusy() || connectionState() !== "online"}
-                          onPress={() => void decideOutbox(item().id, true)}
+                          busy={isActionBusy("outbox", item().id, true)}
+                          disabled={decisionBusy() || connectionState() !== "online"}
+                          onPress={() => void handleDecideOutbox(item().id, true)}
                           accessibilityLabel={`批准外发操作 ${outboxLabel(item().kind)}`}
                         />
                       </View>

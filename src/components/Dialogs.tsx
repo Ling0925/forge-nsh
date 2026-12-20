@@ -6,6 +6,7 @@ import {
   browseDirectories,
   createSession,
   focusComposer,
+  isBusy,
   registerWorkspace,
   renameSession,
   renameTargetSessionId,
@@ -19,6 +20,7 @@ import { Button, EmptyState, Icon, ModalDialog } from "../ui";
 export function WorkspaceBrowserDialog() {
   const page = signal<WorkspaceDirectoryPage | undefined>();
   const loading = signal(false);
+  const submitting = signal(false);
   const error = signal<string | undefined>();
   let closeButtonRef: ViewRef | undefined;
 
@@ -37,6 +39,7 @@ export function WorkspaceBrowserDialog() {
 
   effect(() => {
     if (workspaceBrowserOpen()) {
+      submitting.set(false);
       void loadPath();
     }
   });
@@ -45,11 +48,22 @@ export function WorkspaceBrowserDialog() {
 
   const selectCurrent = async (createNow: boolean) => {
     const currentPath = page()?.path;
-    if (!currentPath) return;
-    registerWorkspace(currentPath);
-    close();
-    if (createNow) {
+    if (!currentPath || submitting() || (createNow && isBusy("create"))) return;
+    error.set(undefined);
+    if (!createNow) {
+      registerWorkspace(currentPath);
+      close();
+      return;
+    }
+    submitting.set(true);
+    try {
       await createSession(currentPath);
+      registerWorkspace(currentPath);
+      close();
+    } catch (err) {
+      error.set(errorText(err));
+    } finally {
+      submitting.set(false);
     }
   };
 
@@ -102,7 +116,7 @@ export function WorkspaceBrowserDialog() {
               size="xs"
               icon="arrow-left"
               label="上一级"
-              disabled={loading()}
+              disabled={loading() || submitting()}
               onPress={() => void loadPath(page()?.parent ?? undefined)}
             />
           </If>
@@ -127,7 +141,10 @@ export function WorkspaceBrowserDialog() {
             <Each of={page()?.directories ?? []} key={(dir) => dir.path}>
               {(dir) => (
                 <BaseButton
-                  onPress={() => void loadPath(dir().path)}
+                  disabled={loading() || submitting()}
+                  onPress={() => {
+                    if (!submitting()) void loadPath(dir().path);
+                  }}
                   accessibilityLabel={`打开目录 ${dir().name}`}
                   class={`w-full flex-row items-center justify-between gap-3 rounded-(--radius) px-3 py-2 ${
                     isRegular() ? "min-h-8" : "min-h-9"
@@ -152,15 +169,16 @@ export function WorkspaceBrowserDialog() {
             variant="secondary"
             size="sm"
             label="仅添加"
-            disabled={!page()?.path || loading()}
+            disabled={!page()?.path || loading() || submitting()}
             onPress={() => void selectCurrent(false)}
           />
           <Button
             variant="primary"
             size="sm"
             icon="plus"
-            label="添加并新建线程"
-            disabled={!page()?.path || loading()}
+            label={submitting() || isBusy("create") ? "创建中…" : "添加并新建线程"}
+            busy={submitting() || isBusy("create")}
+            disabled={!page()?.path || loading() || submitting() || isBusy("create")}
             onPress={() => void selectCurrent(true)}
           />
         </View>
@@ -173,6 +191,8 @@ export function WorkspaceBrowserDialog() {
 export function RenameThreadDialog() {
   const isRegular = () => horizontalSizeClass() === "regular";
   const draft = signal("");
+  const localError = signal<string | undefined>();
+  const submitting = signal(false);
   let inputRef: InputRef | undefined;
 
   effect(() => {
@@ -180,6 +200,8 @@ export function RenameThreadDialog() {
     if (!id) return;
     const target = sessions().find((s) => s.id === id);
     draft.set(target?.title ?? "");
+    localError.set(undefined);
+    submitting.set(false);
   });
 
   const close = () => renameTargetSessionId.set(undefined);
@@ -187,9 +209,17 @@ export function RenameThreadDialog() {
   const submit = async () => {
     const id = renameTargetSessionId();
     const title = draft().trim();
-    if (!id || !title) return;
-    close();
-    await renameSession(id, title);
+    if (!id || !title || submitting() || isBusy("sessionOp")) return;
+    localError.set(undefined);
+    submitting.set(true);
+    try {
+      await renameSession(id, title);
+      close();
+    } catch (error) {
+      localError.set(errorText(error));
+    } finally {
+      submitting.set(false);
+    }
   };
 
   return (
@@ -223,13 +253,19 @@ export function RenameThreadDialog() {
           accessibilityLabel="线程名称"
           class={`${isRegular() ? "min-h-8" : "min-h-9"} rounded-(--radius) border border-input bg-background px-3 py-2 text-[14px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
         />
+        <If when={localError() !== undefined}>
+          <Text class="text-[13px] leading-5 text-danger-foreground" role="alert">
+            {localError()}
+          </Text>
+        </If>
         <View class="flex-row items-center justify-end gap-2">
           <Button variant="ghost" size="sm" label="取消" onPress={close} />
           <Button
             variant="primary"
             size="sm"
-            label="保存"
-            disabled={!draft().trim()}
+            label={submitting() || isBusy("sessionOp") ? "保存中…" : "保存"}
+            busy={submitting() || isBusy("sessionOp")}
+            disabled={!draft().trim() || submitting() || isBusy("sessionOp")}
             onPress={() => void submit()}
           />
         </View>

@@ -1994,7 +1994,8 @@ export async function refreshSuperAgent(): Promise<void> {
 }
 
 export async function decideSuggestion(suggestionId: string, accept: boolean): Promise<void> {
-  if (superAgentBusy() || connectionState() !== "online") return;
+  if (superAgentBusy()) return;
+  if (connectionState() !== "online") throw new Error("Forge Core 当前离线。");
   superAgentBusy.set(true);
   lastError.set(undefined);
   try {
@@ -2003,13 +2004,15 @@ export async function decideSuggestion(suggestionId: string, accept: boolean): P
     await refreshSessions();
   } catch (error) {
     lastError.set(errorText(error));
+    throw error;
   } finally {
     superAgentBusy.set(false);
   }
 }
 
 export async function decideOutbox(outboxId: string, approve: boolean): Promise<void> {
-  if (superAgentBusy() || connectionState() !== "online") return;
+  if (superAgentBusy()) return;
+  if (connectionState() !== "online") throw new Error("Forge Core 当前离线。");
   superAgentBusy.set(true);
   lastError.set(undefined);
   try {
@@ -2017,6 +2020,7 @@ export async function decideOutbox(outboxId: string, approve: boolean): Promise<
     await refreshSuperAgent();
   } catch (error) {
     lastError.set(errorText(error));
+    throw error;
   } finally {
     superAgentBusy.set(false);
   }
@@ -2071,7 +2075,7 @@ export interface CreateThreadOptions {
 export async function createThread(options: CreateThreadOptions): Promise<readonly SessionSnapshot[]> {
   if (isBusy("create")) return [];
   const isPtyEngine = options.engine === "pty";
-  if (!isPtyEngine && connectionState() !== "online") return [];
+  if (!isPtyEngine && connectionState() !== "online") throw new Error("Forge Core 当前离线。");
   const startSeq = selectionGuardState.seq;
   setBusy("create", true);
   lastError.set(undefined);
@@ -2286,7 +2290,7 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
     return created;
   } catch (error) {
     lastError.set(errorText(error));
-    return created;
+    throw error;
   } finally {
     setBusy("create", false);
   }
@@ -2777,7 +2781,9 @@ export async function createSession(
 ): Promise<SessionSnapshot | undefined> {
   const project = targetProjectId ? projectById(targetProjectId) : undefined;
   const root = project?.primaryWorkspace || targetWorkspace?.trim() || workspace() || connectInfo()?.workspace;
-  if ((!root && !project) || isBusy("create") || connectionState() !== "online") return undefined;
+  if (isBusy("create")) return undefined;
+  if (connectionState() !== "online") throw new Error("Forge Core 当前离线。");
+  if (!root && !project) throw new Error("请先选择一个工作区。");
   const startSeq = selectionGuardState.seq;
   setBusy("create", true);
   lastError.set(undefined);
@@ -2824,7 +2830,7 @@ export async function createSession(
     return snapshot;
   } catch (error) {
     lastError.set(errorText(error));
-    return undefined;
+    throw error;
   } finally {
     setBusy("create", false);
   }
@@ -2840,7 +2846,7 @@ export async function renameSession(sessionId: string, title: string): Promise<v
     threadMetaMap.set({ ...threadMetaMap(), [sessionId]: saved });
     return;
   }
-  if (connectionState() !== "online") return;
+  if (connectionState() !== "online") throw new Error("Forge Core 当前离线。");
   setBusy("sessionOp", true);
   lastError.set(undefined);
   try {
@@ -2858,6 +2864,7 @@ export async function renameSession(sessionId: string, title: string): Promise<v
     }
   } catch (error) {
     lastError.set(errorText(error));
+    throw error;
   } finally {
     setBusy("sessionOp", false);
   }
@@ -3146,7 +3153,13 @@ export async function sendOrCreateThread(options?: {
   const card = activeCarouselCard();
   const targetWorkspace = options?.workspace || card?.workspacePath || workspace() || connectInfo()?.workspace;
   const targetProjectId = options?.projectId ?? card?.projectId;
-  const created = await createSession(targetWorkspace, targetProjectId);
+  let created: SessionSnapshot | undefined;
+  try {
+    created = await createSession(targetWorkspace, targetProjectId);
+  } catch (error) {
+    showToast(errorText(error), { tone: "danger" });
+    return false;
+  }
   if (!created) return false;
   batch(() => {
     composerText.set(prompt);
@@ -3164,7 +3177,11 @@ export async function backgroundSubmitAndNew(): Promise<void> {
   if ((!composerText().trim() && composerImages().length === 0) || !activeSessionId() || isPtyThread(activeSessionId())) return;
   await sendPrompt();
   if (!lastError()) {
-    await createSession(targetWorkspace, targetProjectId);
+    try {
+      await createSession(targetWorkspace, targetProjectId);
+    } catch (error) {
+      showToast(errorText(error), { tone: "danger" });
+    }
   }
 }
 
