@@ -1,4 +1,4 @@
-import { horizontalSizeClass, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import {
   ARIA_LABELS,
@@ -27,6 +27,7 @@ import {
 } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
 import type { BotDispatchTranscriptItem, DispatcherNoticeTranscriptItem } from "../../transcript";
+import { isExpandableApprovalCommand } from "../../transcript-actions";
 import { Badge, type BadgeTone } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
@@ -190,12 +191,19 @@ export function BotDispatchCard(props: { item: BotDispatchTranscriptItem }) {
 }
 
 export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptItem }) {
+  const commandExpanded = signal(false);
   const notice = () => props.item.notice;
   const project = () => projectById(notice().projectId);
   const liveRun = () => runFor(notice().childSessionId);
 
   const isApproval = () => notice().kind === "approval_requested" && notice().approval !== undefined;
   const approvalId = () => notice().approval?.id;
+  const expandableCommand = () => isExpandableApprovalCommand(notice().approval?.command);
+
+  effect(() => {
+    approvalId();
+    commandExpanded.set(false);
+  });
   const isResolved = () => {
     if (props.item.resolvedApproved !== undefined) return true;
     const aid = approvalId();
@@ -278,13 +286,39 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
             {notice().approval!.toolName}: {oneLine(notice().approval!.summary, 140)}
           </Text>
           <If when={Boolean(notice().approval!.command)}>
-            <View class="rounded-(--radius) border border-code-border bg-code px-3 py-2">
-              <Text
-                class="font-mono text-[12px] leading-4 text-code-foreground"
-                style={{ numberOfLines: 2, textOverflow: "ellipsis" }}
+            <View class="overflow-hidden rounded-(--radius) border border-code-border bg-code">
+              <If
+                when={expandableCommand() && commandExpanded()}
+                else={(
+                  <View class="px-3 py-2">
+                    <Text
+                      class="font-mono text-[12px] leading-4 text-code-foreground"
+                      style={{ numberOfLines: 2, textOverflow: "ellipsis" }}
+                    >
+                      {notice().approval!.command}
+                    </Text>
+                  </View>
+                )}
               >
-                {notice().approval!.command}
-              </Text>
+                <Scroll style={{ maxHeight: 240 }} contentClass="px-3 py-2">
+                  <View selectable>
+                    <Text class="font-mono text-[12px] leading-5 text-code-foreground selection:bg-selection">
+                      {notice().approval!.command}
+                    </Text>
+                  </View>
+                </Scroll>
+              </If>
+              <If when={expandableCommand()}>
+                <View class="flex-row items-center justify-end border-t border-code-border px-2 py-1">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    icon={commandExpanded() ? "chevron-down" : "chevron-right"}
+                    label={commandExpanded() ? "收起命令" : "展开完整命令"}
+                    onPress={() => commandExpanded.update((v) => !v)}
+                  />
+                </View>
+              </If>
             </View>
           </If>
           <If

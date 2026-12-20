@@ -1634,3 +1634,170 @@ describe("Runtime log permissions and pairing secret redaction", { skip: process
     assert.equal(stdout.includes(pidInfo.pairingCode), false);
   });
 });
+
+describe("Theme token WCAG 2.2 AA contrast", () => {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+
+  function parseHexRgb(hex) {
+    assert.match(hex, /^#[0-9a-fA-F]{6}$/, `Expected opaque 6-digit hex color, got ${hex}`);
+    return [
+      Number.parseInt(hex.slice(1, 3), 16),
+      Number.parseInt(hex.slice(3, 5), 16),
+      Number.parseInt(hex.slice(5, 7), 16),
+    ];
+  }
+
+  function relativeLuminance(hex) {
+    const [r, g, b] = parseHexRgb(hex).map((channel) => {
+      const s = channel / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function contrastRatio(fgHex, bgHex) {
+    const l1 = relativeLuminance(fgHex);
+    const l2 = relativeLuminance(bgHex);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  function parseClaudePalette(tsSource, scheme) {
+    const match = tsSource.match(new RegExp(`CLAUDE_THEME[\\s\\S]*?\\b${scheme}:\\s*\\{([\\s\\S]*?)\\n\\s*\\},`));
+    assert.ok(match, `Could not parse CLAUDE_THEME.${scheme} from src/theme-presets.ts`);
+    const tokens = {};
+    for (const line of match[1].split("\n")) {
+      const pair = line.match(/"([^"]+)":\s*"([^"]+)"/);
+      if (pair) tokens[pair[1]] = pair[2];
+    }
+    return tokens;
+  }
+
+  async function loadPalettes() {
+    const nsh = JSON.parse(await readFile(join(repoRoot, "nsh.json"), "utf8"));
+    const presetsSource = await readFile(join(repoRoot, "src/theme-presets.ts"), "utf8");
+    return [
+      ["default-light", nsh.theme.cssVars.light],
+      ["default-dark", nsh.theme.cssVars.dark],
+      ["claude-light", parseClaudePalette(presetsSource, "light")],
+      ["claude-dark", parseClaudePalette(presetsSource, "dark")],
+    ];
+  }
+
+  it("passes all 60 non-text UI contrast checks (>= 3.0:1) across all four themes (WCAG 2.2 SC 1.4.11)", async () => {
+    const palettes = await loadPalettes();
+    const nonTextPairs = [
+      ["border", "background"],
+      ["border", "card"],
+      ["border", "surface-inset"],
+      ["border-strong", "background"],
+      ["border-strong", "card"],
+      ["border-strong", "surface-inset"],
+      ["input", "background"],
+      ["input", "card"],
+      ["input", "surface-inset"],
+      ["ring", "background"],
+      ["ring", "card"],
+      ["ring", "surface-hover"],
+      ["ring", "surface-pressed"],
+      ["primary", "card"],
+      ["danger", "card"],
+    ];
+
+    assert.equal(palettes.length * nonTextPairs.length, 60);
+    const failures = [];
+    for (const [themeName, tokens] of palettes) {
+      for (const [fg, bg] of nonTextPairs) {
+        const ratio = contrastRatio(tokens[fg], tokens[bg]);
+        if (ratio < 3.0) {
+          failures.push(`${themeName}: ${fg} (${tokens[fg]}) on ${bg} (${tokens[bg]}) = ${ratio.toFixed(2)}:1 (< 3.0:1)`);
+        }
+      }
+    }
+    assert.deepEqual(failures, [], `Non-text contrast failures:\n${failures.join("\n")}`);
+  });
+
+  it("passes all 36 interactive text contrast checks (>= 4.5:1) across all four themes (WCAG 2.2 SC 1.4.3)", async () => {
+    const palettes = await loadPalettes();
+    const textPairs = [
+      ["foreground", "background"],
+      ["foreground", "card"],
+      ["muted-foreground", "background"],
+      ["muted-foreground", "card"],
+      ["muted-foreground", "surface-pressed"],
+      ["accent-text", "surface-hover"],
+      ["accent-text", "primary-soft"],
+      ["primary-foreground", "primary"],
+      ["destructive-foreground", "danger"],
+    ];
+
+    assert.equal(palettes.length * textPairs.length, 36);
+    const failures = [];
+    for (const [themeName, tokens] of palettes) {
+      for (const [fg, bg] of textPairs) {
+        const ratio = contrastRatio(tokens[fg], tokens[bg]);
+        if (ratio < 4.5) {
+          failures.push(`${themeName}: ${fg} (${tokens[fg]}) on ${bg} (${tokens[bg]}) = ${ratio.toFixed(2)}:1 (< 4.5:1)`);
+        }
+      }
+    }
+    assert.deepEqual(failures, [], `Text contrast failures:\n${failures.join("\n")}`);
+  });
+
+  it("maintains AA contrast for Switch, OtpCodeInput, SegmentedControl, ProgressBar, and Button primitives", async () => {
+    const palettes = await loadPalettes();
+    for (const [themeName, tokens] of palettes) {
+      // Switch thumb (bg-primary-foreground) against unchecked (bg-input) and checked (bg-primary) tracks.
+      assert.ok(
+        contrastRatio(tokens["primary-foreground"], tokens.input) >= 3.0,
+        `${themeName}: Switch thumb on unchecked track < 3.0:1`,
+      );
+      assert.ok(
+        contrastRatio(tokens["primary-foreground"], tokens.primary) >= 4.5,
+        `${themeName}: Switch thumb on checked track < 4.5:1`,
+      );
+      // SegmentedControl active pill border (border-strong / border-ring) and OtpCodeInput focus ring on surface-inset.
+      assert.ok(
+        contrastRatio(tokens["border-strong"], tokens["surface-raised"]) >= 3.0,
+        `${themeName}: border-strong on surface-raised < 3.0:1`,
+      );
+      assert.ok(
+        contrastRatio(tokens.ring, tokens["surface-inset"]) >= 3.0,
+        `${themeName}: ring on surface-inset < 3.0:1`,
+      );
+      assert.ok(
+        contrastRatio(tokens.ring, tokens["primary-soft"]) >= 3.0,
+        `${themeName}: ring on primary-soft < 3.0:1`,
+      );
+      // Additional interactive text states (hover/active buttons, danger buttons, popovers).
+      for (const [fg, bg] of [
+        ["foreground", "surface-hover"],
+        ["foreground", "surface-pressed"],
+        ["popover-foreground", "popover"],
+        ["primary-foreground", "primary-hover"],
+        ["primary-foreground", "primary-active"],
+        ["danger-foreground", "danger-soft"],
+        ["danger-foreground", "danger-hover"],
+      ]) {
+        assert.ok(
+          contrastRatio(tokens[fg], tokens[bg]) >= 4.5,
+          `${themeName}: ${fg} on ${bg} < 4.5:1`,
+        );
+      }
+    }
+
+    const [switchSrc, otpSrc, segmentedSrc, progressSrc, buttonSrc] = await Promise.all([
+      readFile(join(repoRoot, "src/ui/switch.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/otp-input.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/segmented-control.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/progress.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/button.tsx"), "utf8"),
+    ]);
+
+    assert.ok(switchSrc.includes("bg-primary-foreground"), "Switch thumb should use bg-primary-foreground");
+    assert.ok(!otpSrc.includes("outline-ring/40"), "OtpCodeInput must not use translucent focus:outline-ring/40");
+    assert.ok(otpSrc.includes("focus:outline-ring"), "OtpCodeInput must use opaque focus:outline-ring");
+    assert.ok(!segmentedSrc.includes("border-border-subtle"), "SegmentedControl must not use border-border-subtle on track/active pill");
+    assert.ok(!progressSrc.includes("border-border-subtle"), "ProgressBar track must not use border-border-subtle");
+    assert.ok(buttonSrc.includes("enabled:active:text-foreground"), "Ghost Button pressed state should enforce foreground text");
+  });
+});
