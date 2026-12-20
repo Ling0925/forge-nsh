@@ -3,15 +3,16 @@ import { errorText, formatDateTime } from "../../format";
 import { refreshIntegrations, runtimeInfo } from "../../integrations";
 import { pageOrigin } from "../../protocol";
 import { authLogout, authRevokeAll, authRevokeDevice, authRotateCode } from "../../pty-client";
-import { authState, checkAuthAndAutoPair } from "../../pty-store";
+import { authState, checkAuthAndAutoPair, holdPairingGate } from "../../pty-store";
 import { closeSettings } from "../../store";
 import { textClasses } from "../../theme";
-import { Badge, Button, Kbd } from "../../ui";
+import { Badge, Button, InlineConfirm, Kbd } from "../../ui";
 import { SettingsGroup } from "./SettingsControls";
 
 export function SecuritySettings() {
   const busy = signal(false);
-  const confirmRevokeAll = signal(false);
+  const confirmAction = signal<string | undefined>();
+  const revokedPairingCode = signal<string | undefined>();
   const notice = signal<string | undefined>();
   const error = signal<string | undefined>();
   const notifPermission = signal<string>("default");
@@ -75,25 +76,37 @@ export function SecuritySettings() {
     busy.set(true);
     error.set(undefined);
     notice.set(undefined);
+    holdPairingGate.set(true);
     try {
       const res = await authRevokeAll();
+      revokedPairingCode.set(res.pairingCode);
       notice.set(`已吊销全部设备会话，新配对码：${res.pairingCode}`);
       await checkAuthAndAutoPair();
-      closeSettings();
     } catch (err) {
+      holdPairingGate.set(false);
       error.set(errorText(err));
     } finally {
       busy.set(false);
     }
   };
 
+  const dismissRevokedPairingCode = () => {
+    revokedPairingCode.set(undefined);
+    holdPairingGate.set(false);
+    closeSettings();
+  };
+
   const handleLogout = async () => {
     if (busy()) return;
     busy.set(true);
+    error.set(undefined);
+    notice.set(undefined);
     try {
       await authLogout();
       await checkAuthAndAutoPair();
       closeSettings();
+    } catch (err) {
+      error.set(errorText(err));
     } finally {
       busy.set(false);
     }
@@ -110,6 +123,39 @@ export function SecuritySettings() {
         <Text class="text-[12px] leading-4 text-accent-text">
           {notice()}
         </Text>
+      </If>
+      <If when={revokedPairingCode() !== undefined}>
+        <View class="gap-2.5 rounded-(--radius-lg) border border-border-strong bg-surface-soft p-3">
+          <Text class="text-[13px] font-semibold leading-5 text-foreground">
+            已吊销全部设备 · 请记录新配对码
+          </Text>
+          <View class="flex-row flex-wrap items-center justify-between gap-2">
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Kbd class="px-3 py-1">
+                {revokedPairingCode()!}
+              </Kbd>
+              <Button
+                variant="secondary"
+                size="xs"
+                icon="copy"
+                label="复制配对码"
+                onPress={() => {
+                  const code = revokedPairingCode();
+                  if (code) {
+                    void Clipboard.writeText(code);
+                    notice.set("已复制 6 位配对码");
+                  }
+                }}
+              />
+            </View>
+            <Button
+              variant="outline"
+              size="xs"
+              label="完成并关闭"
+              onPress={dismissRevokedPairingCode}
+            />
+          </View>
+        </View>
       </If>
 
       <SettingsGroup
@@ -181,7 +227,7 @@ export function SecuritySettings() {
           <View class="pt-1">
             <Each of={authState().devices ?? []} key={(d) => d.id}>
               {(device, index) => (
-                <View class={`flex-row items-center justify-between gap-3 px-1 py-3 ${index() > 0 ? "border-t border-border-subtle" : ""}`}>
+                <View class={`flex-row flex-wrap items-center justify-between gap-3 px-1 py-3 ${index() > 0 ? "border-t border-border-subtle" : ""}`}>
                   <View class="min-w-0 flex-1 gap-0.5">
                     <View class="flex-row items-center gap-2">
                       <Text class="text-[13px] font-semibold leading-5 text-foreground">{device().label}</Text>
@@ -193,12 +239,15 @@ export function SecuritySettings() {
                       {device().id} · 配对于 {formatDateTime(device().createdAt)}
                     </Text>
                   </View>
-                  <Button
+                  <InlineConfirm
+                    armed={confirmAction() === `device:${device().id}`}
+                    onArmedChange={(armed) => confirmAction.set(armed ? `device:${device().id}` : undefined)}
                     variant="ghost"
                     size="xs"
                     label="吊销"
+                    confirmLabel={device().current ? "确认吊销当前设备" : "确认吊销"}
                     disabled={busy()}
-                    onPress={() => void handleRevokeDevice(device().id, device().current)}
+                    onConfirm={() => void handleRevokeDevice(device().id, device().current)}
                   />
                 </View>
               )}
@@ -208,39 +257,26 @@ export function SecuritySettings() {
 
         <If when={authState().required}>
           <View class="flex-row flex-wrap items-center justify-between gap-3 pt-2">
-            <Button
+            <InlineConfirm
+              armed={confirmAction() === "logout"}
+              onArmedChange={(armed) => confirmAction.set(armed ? "logout" : undefined)}
               variant="outline"
               size="sm"
               label="退出当前设备"
+              confirmLabel="确认退出"
               disabled={busy()}
-              onPress={() => void handleLogout()}
+              onConfirm={() => void handleLogout()}
             />
-            <If
-              when={confirmRevokeAll()}
-              else={(
-                <Button
-                  variant="danger"
-                  size="sm"
-                  label="吊销全部设备…"
-                  disabled={busy()}
-                  onPress={() => confirmRevokeAll.set(true)}
-                />
-              )}
-            >
-              <View class="flex-row items-center gap-2">
-                <Button variant="ghost" size="sm" label="取消" onPress={() => confirmRevokeAll.set(false)} />
-                <Button
-                  variant="danger"
-                  size="sm"
-                  label="确认吊销全部并轮换"
-                  disabled={busy()}
-                  onPress={() => {
-                    confirmRevokeAll.set(false);
-                    void handleRevokeAll();
-                  }}
-                />
-              </View>
-            </If>
+            <InlineConfirm
+              armed={confirmAction() === "revoke-all"}
+              onArmedChange={(armed) => confirmAction.set(armed ? "revoke-all" : undefined)}
+              variant="danger"
+              size="sm"
+              label="吊销全部设备…"
+              confirmLabel="确认吊销全部并轮换"
+              disabled={busy()}
+              onConfirm={() => void handleRevokeAll()}
+            />
           </View>
         </If>
       </SettingsGroup>

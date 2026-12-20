@@ -1,4 +1,4 @@
-import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, type KeyEvent, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import {
   Button as BaseButton,
   Editor,
@@ -13,6 +13,15 @@ import {
 import { ARIA_LABELS, ariaCiteLines } from "../../copy";
 import { workspaceDisplayName } from "../../fleet";
 import { compactPath } from "../../format";
+import {
+  EDITOR_EXIT_HINT_ZH,
+  FOCUS_EXIT_ESCAPE_WINDOW_MS,
+  formatEditorAccessibilityLabel,
+  isBareEscapeKey,
+  isPrimaryFocusExitShortcut,
+  isSecondaryFocusExitTab,
+  resolveFocusExitCaptureKeys,
+} from "../../keyboard-exit";
 import {
   ancestorDirectoriesForFile,
   editorSelectionToLineRange,
@@ -61,6 +70,9 @@ function buildTreeItems(dirPath: string): TreeItem[] {
 
 export function FilesTab() {
   let editorRef: EditorRef | undefined;
+  let toolbarFocusRef: ViewRef | undefined;
+  let cancelEditBtnRef: ViewRef | undefined;
+  let escapeArmTimer: ReturnType<typeof setTimeout> | undefined;
   let queuedJumpZeroBased: number | undefined;
   let lastSyncedRoot = "";
   let ancestorSyncSeq = 0;
@@ -74,7 +86,51 @@ export function FilesTab() {
   const findOpen = signal(false);
   const findQuery = signal("");
   const findResult = signal<EditorSearchResult>({ count: 0, current: null });
+  const escapeExitArmed = signal(false);
   const isRegular = () => horizontalSizeClass() === "regular";
+
+  const clearEscapeArm = () => {
+    if (escapeArmTimer !== undefined) {
+      clearTimeout(escapeArmTimer);
+      escapeArmTimer = undefined;
+    }
+    if (escapeExitArmed()) escapeExitArmed.set(false);
+  };
+
+  const exitEditorFocus = () => {
+    clearEscapeArm();
+    (editorRef as { blur?: () => void } | undefined)?.blur?.();
+    if (editing() && cancelEditBtnRef) {
+      cancelEditBtnRef.focus();
+    } else if (toolbarFocusRef) {
+      toolbarFocusRef.focus();
+    }
+  };
+
+  const editorCaptureKeys = () => resolveFocusExitCaptureKeys(escapeExitArmed());
+
+  const handleEditorKeyDown = (event: KeyEvent) => {
+    if (isPrimaryFocusExitShortcut(event) || isSecondaryFocusExitTab(event, escapeExitArmed())) {
+      exitEditorFocus();
+      return;
+    }
+    if (isBareEscapeKey(event)) {
+      if (escapeArmTimer !== undefined) clearTimeout(escapeArmTimer);
+      escapeExitArmed.set(true);
+      escapeArmTimer = setTimeout(() => {
+        escapeArmTimer = undefined;
+        escapeExitArmed.set(false);
+      }, FOCUS_EXIT_ESCAPE_WINDOW_MS);
+      return;
+    }
+    if (escapeExitArmed()) {
+      clearEscapeArm();
+    }
+  };
+
+  effect(() => () => {
+    clearEscapeArm();
+  });
 
   const flushQueuedJumpLine = () => {
     if (!editorRef || queuedJumpZeroBased === undefined) return;
@@ -329,7 +385,12 @@ export function FilesTab() {
           </View>
         )}
       >
-        <View class="min-h-0 flex-1">
+        <View
+          class="min-h-0 flex-1"
+          accessibilityLabel={formatEditorAccessibilityLabel(filePreview()!.path, editing())}
+          captureKeys={editorCaptureKeys()}
+          onKeyDown={handleEditorKeyDown}
+        >
           <Editor
             ref={(ref) => {
               editorRef = ref;
@@ -400,6 +461,7 @@ export function FilesTab() {
         <View class="flex-row flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
           <View class="min-w-[140px] flex-1 flex-row items-center gap-1.5">
             <Button
+              ref={(ref) => { toolbarFocusRef = ref; }}
               variant="ghost"
               size="icon"
               onPress={() => {
@@ -475,6 +537,7 @@ export function FilesTab() {
                 )}
               >
                 <Button
+                  ref={(ref) => { cancelEditBtnRef = ref; }}
                   variant="ghost"
                   size="xs"
                   label="取消"
@@ -509,6 +572,11 @@ export function FilesTab() {
               )}
             />
           </View>
+          <If when={editing()}>
+            <Text class="w-full text-[11px] leading-4 text-muted-foreground">
+              {EDITOR_EXIT_HINT_ZH}
+            </Text>
+          </If>
         </View>
       </If>
 

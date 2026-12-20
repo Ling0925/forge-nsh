@@ -1,5 +1,6 @@
-import { colorScheme, effect, Image, platform, split, Text, token, View } from "nsh";
+import { effect, Image, platform, split, Text, View } from "nsh";
 import type { ImageAsset } from "nsh";
+import { reactiveToken } from "../theme";
 import alertIcon from "../assets/icons/alert.svg";
 import arrowDownIcon from "../assets/icons/arrow-down.svg";
 import arrowLeftIcon from "../assets/icons/arrow-left.svg";
@@ -121,26 +122,25 @@ const INLINE_TONE_CLASSES: Record<IconTone, string> = {
 
 function toneColor(tone: IconTone): string {
   // 响应式订阅主题切换，图标保持纯色单色系（不引入额外杂色）。
-  colorScheme();
   switch (tone) {
     case "muted":
-      return token("muted-foreground");
+      return reactiveToken("muted-foreground");
     case "accent":
-      return token("accent-text");
+      return reactiveToken("accent-text");
     case "inverse":
-      return token("primary-foreground");
+      return reactiveToken("primary-foreground");
     case "background":
-      return token("background");
+      return reactiveToken("background");
     case "danger":
-      return token("danger-foreground");
+      return reactiveToken("danger-foreground");
     case "success":
-      return token("foreground");
+      return reactiveToken("foreground");
     case "warning":
-      return token("accent-text");
+      return reactiveToken("accent-text");
     case "disabled":
-      return token("control-disabled-foreground");
+      return reactiveToken("control-disabled-foreground");
     default:
-      return token("foreground");
+      return reactiveToken("foreground");
   }
 }
 

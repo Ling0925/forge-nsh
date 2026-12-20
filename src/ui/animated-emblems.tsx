@@ -1,14 +1,10 @@
-import { colorScheme, createMotion, Image, token, View } from "nsh";
+import { createMotion, Image, View } from "nsh";
 import orbitHexSvg from "../assets/hero/orbit-hex.svg";
 import orbitRingSvg from "../assets/hero/orbit-ring.svg";
 import radarRingSvg from "../assets/hero/radar-ring.svg";
 import sparkClusterSvg from "../assets/hero/spark-cluster.svg";
+import { reactiveToken } from "../theme";
 import { Icon } from "./icon";
-
-function reactiveToken(name: "primary" | "muted-foreground" | "border-strong"): string {
-  colorScheme();
-  return token(name);
-}
 
 /**
  * Layered animated SVG hero emblem for the Forge NSH main landing state.
