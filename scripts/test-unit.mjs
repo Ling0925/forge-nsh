@@ -1479,6 +1479,165 @@ describe("Git large output and literal paths", () => {
     assert.ok(indexRes.body.files.includes("large.txt"));
     assert.equal(typeof indexRes.body.indexVersion, "number");
   });
+
+  it("parses porcelain v2 headers, skips diff --numstat on clean repos, and caches summaryBatch in gitReadCache", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 100000 });
+    const execFileAsync = promisify(execFile);
+    const gitCalls = [];
+    const spyRunGit = async (args, cwd, timeoutMs = 20000) => {
+      gitCalls.push({ args: [...args], cwd });
+      try {
+        const result = await execFileAsync("git", ["-c", "core.quotepath=false", ...args], {
+          cwd,
+          timeout: timeoutMs,
+          maxBuffer: 2 * 1024 * 1024,
+          env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+        });
+        return { ok: true, stdout: result.stdout ?? "", stderr: result.stderr ?? "", exitCode: 0 };
+      } catch (error) {
+        const err = error ?? {};
+        return {
+          ok: false,
+          stdout: typeof err.stdout === "string" ? err.stdout : "",
+          stderr: typeof err.stderr === "string" ? err.stderr : (err.message ?? String(error)),
+          exitCode: typeof err.code === "number" ? err.code : 1,
+        };
+      }
+    };
+
+    const root = await tempDirectory(t, "git-summary-cache");
+    const runDir = join(root, "run");
+    const remoteRepo = join(root, "remote.git");
+    const mainRepo = join(root, "main");
+    const unbornRepo = join(root, "unborn");
+    await mkdir(runDir, { recursive: true });
+    await mkdir(remoteRepo, { recursive: true });
+    await mkdir(mainRepo, { recursive: true });
+    await mkdir(unbornRepo, { recursive: true });
+
+    git(remoteRepo, "init", "--bare", "-q", "-b", "main");
+    git(mainRepo, "init", "-q", "-b", "main");
+    git(mainRepo, "config", "user.name", "Test");
+    git(mainRepo, "config", "user.email", "test@example.com");
+    await writeFile(join(mainRepo, "tracked.txt"), "line1\nline2\nline3\n");
+    git(mainRepo, "add", ".");
+    git(mainRepo, "commit", "-q", "-m", "initial");
+    git(mainRepo, "remote", "add", "origin", remoteRepo);
+    git(mainRepo, "push", "-q", "-u", "origin", "main");
+
+    // Advance mainRepo by 1 commit so ahead=1, behind=0 against origin/main.
+    await writeFile(join(mainRepo, "ahead.txt"), "a\n");
+    git(mainRepo, "add", "ahead.txt");
+    git(mainRepo, "commit", "-q", "-m", "ahead commit");
+
+    // Create unborn repo (no commits yet) with an untracked file.
+    git(unbornRepo, "init", "-q", "-b", "main");
+    await writeFile(join(unbornRepo, "hello.txt"), "one\ntwo\n");
+
+    const service = createGitService({
+      runDir,
+      launchWorkspace: root,
+      getAllowedRoots: () => [root],
+      cacheTtlMs: 1500,
+      runGit: spyRunGit,
+    });
+
+    // 1. Verify porcelain v2 parsing: upstream + ahead/behind, unborn, detached HEAD, and rename.
+    const mainSt = await service.status(mainRepo);
+    assert.equal(mainSt.isGitRepo, true);
+    assert.equal(mainSt.branch, "main");
+    assert.equal(mainSt.upstream, "origin/main");
+    assert.equal(mainSt.ahead, 1);
+    assert.equal(mainSt.behind, 0);
+    assert.match(mainSt.head, /^[0-9a-f]{40}$/);
+
+    const unbornSt = await service.status(unbornRepo);
+    assert.equal(unbornSt.isGitRepo, true);
+    assert.equal(unbornSt.branch, "main");
+    assert.equal(unbornSt.head, undefined);
+    assert.equal(unbornSt.upstream, undefined);
+    assert.equal(unbornSt.ahead, 0);
+    assert.equal(unbornSt.behind, 0);
+    assert.deepEqual(unbornSt.untracked, ["hello.txt"]);
+
+    const renameWt = join(root, "wt-rename");
+    git(mainRepo, "worktree", "add", "-q", "--detach", renameWt, "HEAD");
+    git(renameWt, "mv", "tracked.txt", "renamed file.txt");
+    await writeFile(join(renameWt, "renamed file.txt"), "line1\nchanged\nline3\n");
+    const detachedSt = await service.status(renameWt);
+    assert.equal(detachedSt.branch, "HEAD");
+    assert.equal(detachedSt.head, mainSt.head);
+    assert.deepEqual(detachedSt.staged, [{ path: "renamed file.txt", status: "R" }]);
+    assert.deepEqual(detachedSt.unstaged, [{ path: "renamed file.txt", status: "M" }]);
+
+    // 2. Build 16-worktree fixture: 10 clean, 4 modified, 2 with 20 untracked 50-line files each.
+    const worktreesDir = join(root, "wts");
+    await mkdir(worktreesDir, { recursive: true });
+    const wtPaths = [];
+    for (let i = 0; i < 16; i += 1) {
+      const wtPath = join(worktreesDir, `wt-${String(i).padStart(2, "0")}`);
+      git(mainRepo, "worktree", "add", "-q", "-b", `wt-${i}`, wtPath, "HEAD");
+      if (i >= 10 && i < 14) {
+        await writeFile(join(wtPath, "tracked.txt"), `line1\nmod-${i}-a\nmod-${i}-b\nline3\n`);
+      } else if (i >= 14) {
+        const body = Array.from({ length: 50 }, (_, n) => `line ${n + 1}`).join("\n") + "\n";
+        for (let f = 0; f < 20; f += 1) {
+          await writeFile(join(wtPath, `untracked-${f}.txt`), body);
+        }
+      }
+      wtPaths.push(wtPath);
+    }
+
+    gitCalls.length = 0;
+    const cold = await service.summaryBatch({ paths: wtPaths });
+    assert.equal(Object.keys(cold.summaries).length, 16);
+    assert.deepEqual(cold.summaries[wtPaths[0]], {
+      branch: "wt-0", ahead: 0, behind: 0, changedFiles: 0, added: 0, removed: 0,
+    });
+    assert.deepEqual(cold.summaries[wtPaths[10]], {
+      branch: "wt-10", ahead: 0, behind: 0, changedFiles: 1, added: 2, removed: 1,
+    });
+    assert.deepEqual(cold.summaries[wtPaths[14]], {
+      branch: "wt-14", ahead: 0, behind: 0, changedFiles: 20, added: 1000, removed: 0,
+    });
+
+    // Clean (10) + untracked-only (2) run 1 status call each and skip diff --numstat;
+    // Modified (4) run 1 status + 1 diff --numstat each -> 20 total subprocesses (no rev-parse).
+    const statusCalls = gitCalls.filter((c) => c.args[0] === "status");
+    const diffCalls = gitCalls.filter((c) => c.args[0] === "diff");
+    const revParseCalls = gitCalls.filter((c) => c.args[0] === "rev-parse");
+    assert.equal(statusCalls.length, 16);
+    assert.equal(diffCalls.length, 4);
+    assert.equal(revParseCalls.length, 0);
+    assert.equal(gitCalls.length, 20);
+    for (let i = 0; i < 10; i += 1) {
+      assert.equal(diffCalls.some((c) => c.cwd === wtPaths[i]), false);
+    }
+    for (let i = 14; i < 16; i += 1) {
+      assert.equal(diffCalls.some((c) => c.cwd === wtPaths[i]), false);
+    }
+
+    // 3. Repeated summaryBatch within cacheTtlMs hits gitReadCache with 0 git subprocesses.
+    await writeFile(join(wtPaths[0], "new-untracked.txt"), "cached-out\n");
+    gitCalls.length = 0;
+    const warm = await service.summaryBatch({ paths: wtPaths });
+    assert.equal(gitCalls.length, 0);
+    assert.deepEqual(warm.summaries[wtPaths[0]], cold.summaries[wtPaths[0]]);
+
+    // 4. invalidateCache(wtPaths[0]) evicts only that repo's cached summary.
+    service.invalidateCache(wtPaths[0]);
+    gitCalls.length = 0;
+    const afterInvalidate = await service.summaryBatch({ paths: wtPaths });
+    assert.equal(gitCalls.length, 1);
+    assert.equal(afterInvalidate.summaries[wtPaths[0]].changedFiles, 1);
+    assert.equal(afterInvalidate.summaries[wtPaths[0]].added, 1);
+
+    // 5. Cache expires naturally after cacheTtlMs.
+    t.mock.timers.tick(1501);
+    gitCalls.length = 0;
+    await service.summaryBatch({ paths: [wtPaths[0]] });
+    assert.equal(gitCalls.length, 1);
+  });
 });
 
 class TestPtyClient extends EventEmitter {
