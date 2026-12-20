@@ -23,11 +23,13 @@ import { createPaneDetector, stripAnsiForTail } from "../server/pty/detector.mjs
 import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
 import { createPtyManager } from "../server/pty/manager.mjs";
 import {
+  applyDocumentLanguage,
   captureFocusReturn,
   clearFocusRegistryForTests,
   createFocusReturnController,
   createOverlayController,
   createOverlayId,
+  focusLandmarkTarget,
   getTopOverlayId,
   hasOpenOverlay,
   isImeComposingEvent,
@@ -2283,6 +2285,139 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
     ]) {
       const content = await readSrc(file);
       assert.match(content, /<InlineConfirm\b/, `${file} must use InlineConfirm`);
+    }
+  });
+
+  it("applies zh-CN document language across reachable documents and safely no-ops without DOM", () => {
+    const childDoc = { documentElement: { lang: "" } };
+    const parentDoc = { documentElement: { lang: "" } };
+    assert.equal(
+      applyDocumentLanguage("zh-CN", {
+        window: { document: childDoc, parent: { document: parentDoc } },
+        document: childDoc,
+      }),
+      true,
+    );
+    assert.equal(childDoc.documentElement.lang, "zh-CN");
+    assert.equal(parentDoc.documentElement.lang, "zh-CN");
+
+    // Gracefully ignores cross-origin parent access errors and still updates own document.
+    const directDoc = { documentElement: { lang: "" } };
+    const restrictedParent = {
+      get document() {
+        throw new Error("SecurityError");
+      },
+    };
+    assert.equal(
+      applyDocumentLanguage("zh-CN", {
+        window: { document: directDoc, parent: restrictedParent },
+      }),
+      true,
+    );
+    assert.equal(directDoc.documentElement.lang, "zh-CN");
+
+    // Non-DOM/native runtime safely returns false.
+    assert.equal(applyDocumentLanguage("zh-CN", {}), false);
+    assert.equal(applyDocumentLanguage("zh-CN", undefined), false);
+  });
+
+  it("focuses main landmark with tabindex=-1 on web DOM and falls back to ViewRef", () => {
+    const attrs = new Map();
+    let domFocused = 0;
+    const mainEl = {
+      getAttribute(name) {
+        return attrs.has(name) ? attrs.get(name) : null;
+      },
+      setAttribute(name, value) {
+        attrs.set(name, value);
+      },
+      focus() {
+        domFocused += 1;
+      },
+    };
+    const mockDoc = {
+      querySelector(selector) {
+        return selector === '[data-testid="workbench-main"]' ? mainEl : null;
+      },
+    };
+    const fallbackRef = createFocusSpy("main-ref");
+
+    assert.equal(focusLandmarkTarget(fallbackRef, "workbench-main", { document: mockDoc }), true);
+    assert.equal(attrs.get("tabindex"), "-1");
+    assert.equal(domFocused, 1);
+    assert.equal(fallbackRef.count, 0);
+
+    // Falls back to ViewRef when DOM element is unavailable.
+    assert.equal(focusLandmarkTarget(fallbackRef, "workbench-main", {}), true);
+    assert.equal(fallbackRef.count, 1);
+  });
+
+  it("enforces page language, non-nested landmarks, skip link, and Heading primitive adoption (WCAG 3.1.1 / 1.3.1 / 2.4.1)", async () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const readSrc = (rel) => readFile(join(repoRoot, rel), "utf8");
+
+    // 1. Heading primitive wraps NSH Text with role="header" and accessibilityLevel, exported from src/ui/index.ts.
+    const headingSrc = await readSrc("src/ui/heading.tsx");
+    assert.match(headingSrc, /role="header"/);
+    assert.match(headingSrc, /accessibilityLevel=\{level\(\)\}/);
+    assert.match(headingSrc, /textClasses\.heading/);
+    assert.match(headingSrc, /textClasses\.subheading/);
+    assert.match(headingSrc, /textClasses\.title/);
+
+    const uiIndexSrc = await readSrc("src/ui/index.ts");
+    assert.match(uiIndexSrc, /export\s*\{[\s\S]*\bHeading\b[\s\S]*\}\s*from\s*"\.\/heading"/);
+
+    // 2. App.tsx initializes zh-CN document language, renders skip-to-main control, and keeps CenterHeader outside role="main".
+    const appSrc = await readSrc("App.tsx");
+    assert.match(appSrc, /applyDocumentLanguage\("zh-CN"\)/);
+    assert.match(appSrc, /跳转到主内容/);
+    assert.match(appSrc, /sr-only\s+focus:not-sr-only/);
+    assert.match(appSrc, /focusLandmarkTarget\(/);
+    assert.match(appSrc, /<CenterHeader\s*\/>\s*<View[\s\S]*?role="main"/);
+
+    // 3. Top-level views expose main, banner, and navigation landmarks.
+    const centerHeaderSrc = await readSrc("src/components/CenterHeader.tsx");
+    assert.match(centerHeaderSrc, /role="banner"/);
+
+    const pairingSrc = await readSrc("src/components/PairingScreen.tsx");
+    assert.match(pairingSrc, /role="main"/);
+
+    const settingsSrc = await readSrc("src/components/Settings.tsx");
+    assert.match(settingsSrc, /role="navigation"/);
+    assert.match(settingsSrc, /role="banner"/);
+    assert.match(settingsSrc, /role="main"/);
+
+    const sidebarSrc = await readSrc("src/components/Sidebar.tsx");
+    assert.match(sidebarSrc, /role="navigation"/);
+
+    // 4. Shared primitives, screens, settings panels, and modal dialogs adopt Heading and omit plain heading Text.
+    const headingAdopters = [
+      "src/ui/card.tsx",
+      "src/ui/empty-state.tsx",
+      "src/components/settings/SettingsControls.tsx",
+      "src/components/PairingScreen.tsx",
+      "src/components/Settings.tsx",
+      "src/components/CenterHeader.tsx",
+      "src/components/Inspector.tsx",
+      "src/components/Transcript.tsx",
+      "src/components/settings/SecuritySettings.tsx",
+      "src/components/settings/SuperAgentSettings.tsx",
+      "src/components/settings/ProviderSettings.tsx",
+      "src/components/settings/IntegrationsSettings.tsx",
+      "src/components/Dialogs.tsx",
+      "src/components/NewThreadDialog.tsx",
+      "src/components/ProjectDialog.tsx",
+      "src/components/PendingBoardDialog.tsx",
+      "src/components/ShortcutsDialog.tsx",
+    ];
+    for (const file of headingAdopters) {
+      const content = await readSrc(file);
+      assert.match(content, /<Heading\b/, `${file} must adopt shared Heading primitive`);
+      assert.doesNotMatch(
+        content,
+        /<Text[^>]*textClasses\.(heading|subheading|title)\b/,
+        `${file} must not render visual headings as plain Text`,
+      );
     }
   });
 });

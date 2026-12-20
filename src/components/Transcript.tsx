@@ -57,6 +57,7 @@ import {
 import { elevatedShadow, focusRingClass, motionClasses, subtleShadow, textClasses } from "../theme";
 import { findTranscriptMatches, stepSearchIndex } from "../transcript-actions";
 import { Button } from "../ui/button";
+import { Heading } from "../ui/heading";
 import { Icon, type IconName } from "../ui/icon";
 import { BotDispatchCard, BotManagedStrip, DispatcherNoticeCard } from "./transcript/BotCards";
 import {
@@ -377,13 +378,13 @@ function EmptyTranscript() {
           <View class="size-12 items-center justify-center rounded-(--radius-xl) border border-border-subtle bg-surface-soft">
             <Icon name={isBot() ? "bot" : hasSession() ? "sparkles" : "layers"} size="lg" tone={isBot() ? "accent" : "default"} />
           </View>
-          <Text class={textClasses.heading} style={{ textAlign: "center" }}>
+          <Heading level={2} variant="heading" style={{ textAlign: "center" }}>
             {isBot()
               ? "调度中心"
               : hasSession()
                 ? (activeSnapshot()?.title ?? "新线程")
                 : "Forge NSH"}
-          </Text>
+          </Heading>
         </View>
 
         <If when={needsProviderConfig()}>

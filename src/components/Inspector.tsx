@@ -51,6 +51,7 @@ import {
 } from "../store";
 import { focusRingClass, motionClasses, textClasses } from "../theme";
 import { Button } from "../ui/button";
+import { Heading } from "../ui/heading";
 import { Icon, type IconName } from "../ui/icon";
 import { AgentsTab } from "./review/AgentsTab";
 import { ChangesTab } from "./review/ChangesTab";
@@ -59,9 +60,9 @@ import { FilesTab } from "./review/FilesTab";
 function Section(props: { title: string; children?: import("nsh").JSX.Element }) {
   return (
     <View class="gap-2" role="group">
-      <Text class="text-[12px] font-semibold leading-4 tracking-[-0.01em] text-foreground" role="header" accessibilityLevel={2}>
+      <Heading level={2} variant="section">
         {props.title}
-      </Text>
+      </Heading>
       <View class="gap-1.5">{props.children}</View>
     </View>
   );
