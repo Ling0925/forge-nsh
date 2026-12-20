@@ -1,5 +1,42 @@
-import { colorScheme, token } from "nsh";
+import { batch, colorScheme, setTheme, signal, token } from "nsh";
 import type { TextViewClasses } from "nsh/base";
+import { normalizeThemePreset, resolveRuntimeTheme, type ThemePreset } from "./theme-presets";
+
+export const themePreset = signal<ThemePreset>("default");
+const themePresetRevision = signal(0);
+
+/**
+ * 统一同步运行时主题预设：先调用 setTheme() 更新底层 CSS 变量，再通知响应式订阅方，
+ * 确保 reactiveToken() 在重算时始终读取到最新的运行时色板。
+ */
+export function syncRuntimeThemePreset(preset: ThemePreset): ThemePreset {
+  const next = normalizeThemePreset(preset);
+  let applied = false;
+  try {
+    setTheme(resolveRuntimeTheme(next));
+    applied = true;
+  } catch {
+    // Keep current runtime theme if setTheme is unavailable before mount or in test hosts.
+  }
+  batch(() => {
+    themePreset.set(next);
+    if (applied) {
+      themePresetRevision.update((rev) => rev + 1);
+    }
+  });
+  return next;
+}
+
+/**
+ * 响应式读取运行时主题令牌：同时订阅明暗模式（colorScheme）与主题预设（themePreset），
+ * 确保切换 Default / Claude 预设或切换亮暗模式时立即同步更新。
+ */
+export function reactiveToken(name: string): string {
+  colorScheme();
+  themePreset();
+  themePresetRevision();
+  return token(name);
+}
 
 /**
  * 极简纯色视觉令牌：90%+ 中性灰阶、单一主强调色、4px 栅格、单层表面与克制留白。
@@ -42,26 +79,22 @@ export const surfaceClasses = {
 
 /** 极轻中性接触阴影。 */
 export function subtleShadow(): string {
-  colorScheme();
-  return `0 1px 2px ${token("shadow-color")}`;
+  return `0 1px 2px ${reactiveToken("shadow-color")}`;
 }
 
 /** 卡片两层轻中性投影。 */
 export function cardShadow(): string {
-  colorScheme();
-  return `0 1px 2px ${token("shadow-color")}, 0 4px 12px ${token("shadow-ambient")}`;
+  return `0 1px 2px ${reactiveToken("shadow-color")}, 0 4px 12px ${reactiveToken("shadow-ambient")}`;
 }
 
 /** 底部输入胶囊专用两层中性投影。 */
 export function composerShadow(): string {
-  colorScheme();
-  return `0 1px 2px ${token("shadow-color")}, 0 8px 24px ${token("shadow-ambient")}`;
+  return `0 1px 2px ${reactiveToken("shadow-color")}, 0 8px 24px ${reactiveToken("shadow-ambient")}`;
 }
 
 /** 浮层与弹窗专用两层中性投影。 */
 export function elevatedShadow(): string {
-  colorScheme();
-  return `0 2px 6px ${token("shadow-color")}, 0 16px 40px ${token("shadow-ambient")}`;
+  return `0 2px 6px ${reactiveToken("shadow-color")}, 0 16px 40px ${reactiveToken("shadow-ambient")}`;
 }
 
 export const markdownClasses: TextViewClasses = {

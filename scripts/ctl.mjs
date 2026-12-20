@@ -12,6 +12,7 @@
  *   node scripts/ctl.mjs herdr status | ls | machines
  *   node scripts/ctl.mjs mcp   # Run as standard JSON-RPC 2.0 stdio MCP server
  */
+import { realpathSync } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -21,44 +22,99 @@ import { paneWaitTimeoutMs } from "../server/control-socket.mjs";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const defaultSocket = process.env.FORGE_NSH_CONTROL_SOCKET || join(root, ".forge-nsh", "control.sock");
 
-function callControl(method, params = {}, socketPath = defaultSocket) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const conn = createConnection(socketPath);
-    const id = String(Date.now()) + "-" + Math.random().toString(16).slice(2, 8);
+function defaultTimeoutMs(method, params) {
+  return method === "panes.wait" ? paneWaitTimeoutMs(params?.timeoutMs) + 10000 : 30000;
+}
+
+export function createControlClient(socketPath = defaultSocket, options = {}) {
+  const resolveTimeoutMs = typeof options.resolveTimeoutMs === "function"
+    ? options.resolveTimeoutMs
+    : defaultTimeoutMs;
+  let conn = null;
+  let seq = 0;
+  const pending = new Map();
+
+  const failConnection = (targetConn, error) => {
+    if (conn !== targetConn) return;
+    conn = null;
+    const entries = [...pending.values()];
+    pending.clear();
+    for (const entry of entries) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+    targetConn.destroy();
+  };
+
+  const ensureConnection = () => {
+    if (conn && !conn.destroyed && conn.writable) return conn;
+    const socket = createConnection(socketPath);
+    conn = socket;
     let buf = "";
-    let settled = false;
 
-    const finish = (err, val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      conn.destroy();
-      if (err) rejectPromise(err);
-      else resolvePromise(val);
-    };
-    const timeoutMs = method === "panes.wait" ? paneWaitTimeoutMs(params.timeoutMs) + 10000 : 30000;
-    const timer = setTimeout(() => finish(new Error(`Control RPC ${method} timed out after ${timeoutMs}ms`)), timeoutMs);
-
-    conn.setEncoding("utf8");
-    conn.on("error", (err) => finish(new Error(`Cannot connect to Forge NSH control socket (${socketPath}): ${err.message}`)));
-    conn.on("connect", () => {
-      conn.write(`${JSON.stringify({ id, method, params })}\n`);
+    socket.setEncoding("utf8");
+    socket.on("error", (err) => {
+      failConnection(socket, new Error(`Cannot connect to Forge NSH control socket (${socketPath}): ${err.message}`));
     });
-    conn.on("data", (chunk) => {
+    socket.on("data", (chunk) => {
       buf += chunk;
-      const idx = buf.indexOf("\n");
-      if (idx < 0) return;
-      const line = buf.slice(0, idx);
-      try {
-        const res = JSON.parse(line);
-        if (!res.ok) finish(new Error(res.error || "Control RPC failed"));
-        else finish(null, res.result);
-      } catch {
-        finish(new Error("Malformed control response"));
+      let idx;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        if (!line.trim()) continue;
+        let res;
+        try {
+          res = JSON.parse(line);
+        } catch {
+          failConnection(socket, new Error("Malformed control response"));
+          return;
+        }
+        const entry = pending.get(res?.id);
+        if (!entry) continue;
+        pending.delete(res.id);
+        clearTimeout(entry.timer);
+        if (!res.ok) entry.reject(new Error(res.error || "Control RPC failed"));
+        else entry.resolve(res.result);
       }
     });
-    conn.on("close", () => finish(new Error("Control socket closed unexpectedly")));
+    socket.on("close", () => {
+      failConnection(socket, new Error("Control socket closed unexpectedly"));
+    });
+    return socket;
+  };
+
+  const call = (method, params = {}) => new Promise((resolvePromise, rejectPromise) => {
+    const id = String(++seq);
+    const timeoutMs = resolveTimeoutMs(method, params);
+    const timer = setTimeout(() => {
+      if (!pending.delete(id)) return;
+      rejectPromise(new Error(`Control RPC ${method} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer });
+    const socket = ensureConnection();
+    try {
+      socket.write(`${JSON.stringify({ id, method, params })}\n`);
+    } catch (err) {
+      failConnection(socket, new Error(`Cannot connect to Forge NSH control socket (${socketPath}): ${err instanceof Error ? err.message : String(err)}`));
+    }
   });
+
+  const close = () => {
+    if (conn) failConnection(conn, new Error("Control socket closed"));
+  };
+
+  return { call, close };
+}
+
+async function callControl(method, params = {}, socketPath = defaultSocket) {
+  const client = createControlClient(socketPath);
+  try {
+    return await client.call(method, params);
+  } finally {
+    client.close();
+  }
 }
 
 const MCP_TOOLS = [
@@ -173,67 +229,81 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 
 async function runMcpServer(socketPath) {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const client = createControlClient(socketPath);
+  const inFlight = new Set();
   const send = (obj) => {
     process.stdout.write(`${JSON.stringify(obj)}\n`);
   };
   const fail = (id, code, message) => send({ jsonrpc: "2.0", id, error: { code, message } });
 
-  for await (const line of rl) {
-    if (!line.trim()) continue;
-    let req;
-    try {
-      req = JSON.parse(line);
-    } catch {
-      fail(null, -32700, "Parse error");
-      continue;
-    }
-    if (!isObject(req) || req.jsonrpc !== "2.0" || typeof req.method !== "string" ||
-        (Object.hasOwn(req, "id") && req.id !== null && typeof req.id !== "string" && !Number.isFinite(req.id))) {
-      fail(null, -32600, "Invalid Request");
-      continue;
-    }
-    const { id, method, params } = req;
-    if (id === undefined) continue;
-    if (params !== undefined && !isObject(params) && !Array.isArray(params)) {
-      fail(id, -32602, "Invalid params");
-      continue;
-    }
-    const succeed = (result) => send({ jsonrpc: "2.0", id, result });
-    switch (method) {
-      case "initialize":
-        succeed({
-          protocolVersion: params?.protocolVersion || "2025-06-18",
-          capabilities: { tools: {} },
-          serverInfo: { name: "forge-nsh-orchestrator", version: "0.1.0" },
-        });
-        break;
-      case "ping":
-        succeed({});
-        break;
-      case "tools/list":
-        succeed({ tools: MCP_TOOLS });
-        break;
-      case "tools/call": {
-        const ctlMethod = CONTROL_METHODS.get(params?.name);
-        const args = params?.arguments === undefined ? {} : params.arguments;
-        if (!isObject(params) || !ctlMethod || !isObject(args)) {
-          fail(id, -32602, "Invalid tool name or arguments");
+  try {
+    for await (const line of rl) {
+      if (!line.trim()) continue;
+      let req;
+      try {
+        req = JSON.parse(line);
+      } catch {
+        fail(null, -32700, "Parse error");
+        continue;
+      }
+      if (!isObject(req) || req.jsonrpc !== "2.0" || typeof req.method !== "string" ||
+          (Object.hasOwn(req, "id") && req.id !== null && typeof req.id !== "string" && !Number.isFinite(req.id))) {
+        fail(null, -32600, "Invalid Request");
+        continue;
+      }
+      const { id, method, params } = req;
+      if (id === undefined) continue;
+      if (params !== undefined && !isObject(params) && !Array.isArray(params)) {
+        fail(id, -32602, "Invalid params");
+        continue;
+      }
+      const succeed = (result) => send({ jsonrpc: "2.0", id, result });
+      switch (method) {
+        case "initialize":
+          succeed({
+            protocolVersion: params?.protocolVersion || "2025-06-18",
+            capabilities: { tools: {} },
+            serverInfo: { name: "forge-nsh-orchestrator", version: "0.1.0" },
+          });
+          break;
+        case "ping":
+          succeed({});
+          break;
+        case "tools/list":
+          succeed({ tools: MCP_TOOLS });
+          break;
+        case "tools/call": {
+          const ctlMethod = CONTROL_METHODS.get(params?.name);
+          const args = params?.arguments === undefined ? {} : params.arguments;
+          if (!isObject(params) || !ctlMethod || !isObject(args)) {
+            fail(id, -32602, "Invalid tool name or arguments");
+            break;
+          }
+          const task = client.call(ctlMethod, args)
+            .then(
+              (data) => {
+                succeed({ content: [{ type: "text", text: JSON.stringify(data, null, 2) }] });
+              },
+              (error) => {
+                succeed({
+                  isError: true,
+                  content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+                });
+              },
+            )
+            .finally(() => {
+              inFlight.delete(task);
+            });
+          inFlight.add(task);
           break;
         }
-        try {
-          const data = await callControl(ctlMethod, args, socketPath);
-          succeed({ content: [{ type: "text", text: JSON.stringify(data, null, 2) }] });
-        } catch (error) {
-          succeed({
-            isError: true,
-            content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
-          });
-        }
-        break;
+        default:
+          fail(id, -32601, `Method not found: ${method}`);
       }
-      default:
-        fail(id, -32601, `Method not found: ${method}`);
     }
+    await Promise.allSettled(inFlight);
+  } finally {
+    client.close();
   }
 }
 
@@ -365,7 +435,18 @@ async function main() {
   throw new Error(`Unknown command: ${args.join(" ")}`);
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exit(1);
-});
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isMainModule()) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+}

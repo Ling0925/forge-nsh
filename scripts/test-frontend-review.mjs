@@ -216,6 +216,11 @@ describe("Phase 2B Track C wiring & design guardrails", () => {
     assert.match(paneSrc, /overflowMenuItems/);
     assert.match(paneSrc, /CascadeMenu/);
     assert.match(paneSrc, /MOBILE_QUICK_KEYS\.map[\s\S]{0,450}min-w-9/);
+    assert.doesNotMatch(paneSrc, /<BaseButton[\s\S]{0,300}<Terminal/);
+    assert.match(paneSrc, /resolveFocusExitCaptureKeys/);
+    assert.match(paneSrc, /handleTerminalKeyDown/);
+    assert.match(paneSrc, /formatTerminalAccessibilityLabel/);
+    assert.match(paneSrc, /聚焦输入/);
 
     const dockSrc = await readFile(join(REPO_ROOT, "src/components/terminal/TerminalDock.tsx"), "utf8");
     assert.match(dockSrc, /singleUnifiedPane/);
@@ -274,6 +279,10 @@ describe("Phase 2B Track C wiring & design guardrails", () => {
     assert.match(filesSrc, /findNext/);
     assert.match(filesSrc, /findPrevious/);
     assert.match(filesSrc, /editorSoftWrap = signal\(false\)/);
+    assert.match(filesSrc, /resolveFocusExitCaptureKeys/);
+    assert.match(filesSrc, /handleEditorKeyDown/);
+    assert.match(filesSrc, /formatEditorAccessibilityLabel/);
+    assert.match(filesSrc, /EDITOR_EXIT_HINT_ZH/);
   });
 
   it("wires QuickOpenDialog fast fuzzy search, modified indicator, and single-Escape close", async () => {

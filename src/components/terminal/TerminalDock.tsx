@@ -104,7 +104,7 @@ export function TerminalDock(props: { full?: boolean }) {
       icon: preset.isAgent ? "sparkles" : "terminal",
       onSelect: () => launchPreset(preset.id),
     }));
-    const scripts = projectScriptsData();
+    const scripts = projectScriptsData().filter((script) => Boolean(script.argv?.length));
     if (scripts.length > 0) {
       items.push({
         id: "scripts-group",
@@ -114,14 +114,17 @@ export function TerminalDock(props: { full?: boolean }) {
           id: `script:${script.name}`,
           label: script.name,
           icon: "terminal",
-          onSelect: () => void spawnThreadPane({
-            threadId: threadId(),
-            workspace: activeThreadMeta()?.repoRoot || threadCwd(),
-            cwd: threadCwd(),
-            command: script.command,
-            title: script.name,
-            openMode: props.full ? "terminal" : "split",
-          }),
+          onSelect: () => {
+            if (!script.argv?.length) return;
+            void spawnThreadPane({
+              threadId: threadId(),
+              workspace: activeThreadMeta()?.repoRoot || threadCwd(),
+              cwd: threadCwd(),
+              argv: script.argv,
+              title: script.name,
+              openMode: props.full ? "terminal" : "split",
+            });
+          },
         })),
       });
     }

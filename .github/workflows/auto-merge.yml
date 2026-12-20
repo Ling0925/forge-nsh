@@ -1,0 +1,49 @@
+name: Auto Merge
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - ready_for_review
+      - synchronize
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: auto-merge-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  enable-auto-merge:
+    name: Enable Auto-Merge
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enable auto-merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+
+          pr_status="$(gh pr view "$PR_URL" --json state,autoMergeRequest --jq '[.state, (.autoMergeRequest != null | tostring)] | @tsv')"
+          IFS=$'\t' read -r state auto_merge_enabled <<< "$pr_status"
+
+          if [ "$state" != "OPEN" ]; then
+            echo "Pull request is not open (state: $state); skipping."
+            exit 0
+          fi
+
+          if [ "$auto_merge_enabled" = "true" ]; then
+            echo "Auto-merge is already enabled for $PR_URL; skipping."
+            exit 0
+          fi
+
+          gh pr merge --auto --squash "$PR_URL"

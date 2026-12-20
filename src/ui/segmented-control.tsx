@@ -32,7 +32,7 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
   return (
     <ToggleGroup
       disabled={props.disabled}
-      class={`w-fit flex-row items-center gap-1 rounded-(--radius) border border-border-subtle/70 bg-surface-inset p-1 ${props.class ?? ""}`}
+      class={`w-fit flex-row items-center gap-1 rounded-(--radius) border border-border bg-surface-inset p-1 ${props.class ?? ""}`}
     >
       {props.options.map((option) => {
         const active = () => props.value === option.value;
@@ -53,10 +53,10 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
             } ${motionClasses.color} ${focusRingClass} ${
               active()
                 ? (useAccent()
-                  ? "border-primary-border bg-primary-soft"
+                  ? "border-ring bg-primary-soft"
                   : isDark()
-                    ? "border-border-subtle bg-surface-raised"
-                    : "border-border-subtle bg-background")
+                    ? "border-border-strong bg-surface-raised"
+                    : "border-border-strong bg-background")
                 : "border-transparent bg-transparent hover:bg-surface-hover"
             } disabled:opacity-50`}
             style={{
