@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { openSync, readFileSync, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, fchmodSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,8 +24,10 @@ if (existing && alive(existing.servicePid)) {
   console.log(`Forge NSH is already running at ${existing.url ?? "unknown URL"} (pid ${existing.servicePid})`);
   process.exit(0);
 }
-mkdirSync(runDir, { recursive: true });
-const out = openSync(logFile, "a");
+mkdirSync(runDir, { recursive: true, mode: 0o700 });
+if (process.platform !== "win32") chmodSync(runDir, 0o700);
+const out = openSync(logFile, "a", 0o600);
+if (process.platform !== "win32") fchmodSync(out, 0o600);
 const child = spawn(process.execPath, [join(root, "scripts", "forge-nsh.mjs"), ...process.argv.slice(2)], {
   cwd: root,
   detached: true,

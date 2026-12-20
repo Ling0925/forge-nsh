@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
-import { createConnection } from "node:net";
+import { createConnection, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -1448,6 +1448,192 @@ describe("PTY bridge lifecycle and terminal bytes", () => {
     pty.attachClient(pane.id, staleClient, { offset: lastOffset });
     assert.equal(staleClient.messages[0].type, "snapshot");
     assert.ok(staleClient.messages[0].offset > afterDeltaOffset + 256 * 1024);
+  });
+});
+
+async function allocateFreePort() {
+  const srv = createNetServer();
+  await new Promise((resolve, reject) => {
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = srv.address();
+  await new Promise((resolve) => srv.close(resolve));
+  return port;
+}
+
+async function createStartupFixture(t) {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+  const root = await tempDirectory(t, "startup-perms");
+  await mkdir(join(root, "scripts"), { recursive: true });
+  await mkdir(join(root, ".nsh", "out", "Forge NSH"), { recursive: true });
+  await mkdir(join(root, "vendor", "forge-core", "dist", "web"), { recursive: true });
+  await symlink(join(repoRoot, "server"), join(root, "server"));
+  await Promise.all(["start.mjs", "forge-nsh.mjs", "ctl.mjs"].map((name) =>
+    copyFile(join(repoRoot, "scripts", name), join(root, "scripts", name)),
+  ));
+  await writeFile(join(root, ".nsh", "out", "Forge NSH", "index.html"), "<!doctype html><html></html>\n");
+  const stubCore = [
+    'import { createServer } from "node:http";',
+    'const args = process.argv.slice(2);',
+    'const port = Number(args[args.indexOf("--port") + 1]);',
+    'const server = createServer((req, res) => {',
+    '  let body = "";',
+    '  req.on("data", (c) => { body += c; });',
+    '  req.on("end", () => {',
+    '    res.writeHead(200, { "Content-Type": "application/json" });',
+    '    if (req.url === "/api/version") return res.end(JSON.stringify({ version: "stub" }));',
+    '    if (req.url === "/api/connect") return res.end(JSON.stringify({ clientId: "stub-client", cursor: 0 }));',
+    '    if (req.url === "/api/rpc") {',
+    '      const parsed = JSON.parse(body || "{}");',
+    '      const result = parsed.method === "listMcpServers" ? [] : { ok: true };',
+    '      return res.end(JSON.stringify({ ok: true, result }));',
+    '    }',
+    '    res.end("{}");',
+    '  });',
+    '});',
+    'server.listen(port, "127.0.0.1");',
+    'process.on("SIGTERM", () => server.close(() => process.exit(0)));',
+  ].join("\n");
+  await writeFile(join(root, "vendor", "forge-core", "dist", "web", "serve.js"), stubCore);
+  return root;
+}
+
+async function stopPid(pid) {
+  if (!pid) return;
+  try { process.kill(pid, "SIGTERM"); } catch { return; }
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    try { process.kill(pid, 0); } catch { return; }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+  try { process.kill(pid, "SIGKILL"); } catch {}
+}
+
+describe("Runtime log permissions and pairing secret redaction", { skip: process.platform === "win32" }, () => {
+  const leakPattern = /LAN pairing enabled[^\n]*code:\s*\d{6}\s*\|\s*one-click URL:\s*\S+\/\?pair=([A-Za-z0-9_-]+)/;
+
+  it("tightens pre-existing runDir/service.log via start.mjs under umask 0022 and omits pairing secrets from service.log", { timeout: 15000 }, async (t) => {
+    const fixtureRoot = await createStartupFixture(t);
+    const runDir = join(fixtureRoot, "run");
+    const workspace = join(fixtureRoot, "workspace");
+    const logPath = join(runDir, "service.log");
+    const pidPath = join(runDir, "service.pid");
+    await mkdir(runDir, { recursive: true });
+    await chmod(runDir, 0o755);
+    await writeFile(logPath, "pre-existing log\n", { mode: 0o644 });
+    await chmod(logPath, 0o644);
+    await mkdir(workspace, { recursive: true });
+
+    const port = await allocateFreePort();
+    let pidInfo;
+    t.after(async () => {
+      await stopPid(pidInfo?.servicePid);
+      await stopPid(pidInfo?.corePid);
+    });
+
+    const { stdout } = await promisify(execFile)(
+      "/bin/sh",
+      [
+        "-c",
+        'umask 0022 && exec "$@"',
+        "sh",
+        process.execPath,
+        join(fixtureRoot, "scripts", "start.mjs"),
+        "--host", "127.0.0.1",
+        "--port", String(port),
+        "--workspace", workspace,
+        "--public-origin", "https://forge.example.test",
+      ],
+      {
+        cwd: fixtureRoot,
+        env: { ...process.env, FORGE_NSH_RUN_DIR: runDir },
+      },
+    );
+
+    pidInfo = JSON.parse(await readFile(pidPath, "utf8"));
+    const runDirMode = (await stat(runDir)).mode & 0o777;
+    const logMode = (await stat(logPath)).mode & 0o777;
+    const pidMode = (await stat(pidPath)).mode & 0o777;
+    const logText = await readFile(logPath, "utf8");
+
+    assert.equal(runDirMode, 0o700);
+    assert.equal(runDirMode & 0o077, 0);
+    assert.equal(logMode, 0o600);
+    assert.equal(logMode & 0o077, 0);
+    assert.equal(pidMode, 0o600);
+
+    assert.ok(pidInfo.pairingCode && pidInfo.pairingUrl);
+    assert.ok(stdout.includes(`Pairing code: ${pidInfo.pairingCode}`));
+    assert.ok(stdout.includes(`Pairing URL:  ${pidInfo.pairingUrl}`));
+
+    assert.match(logText, /LAN pairing enabled/);
+    assert.equal(logText.includes("?pair="), false);
+    assert.equal(logText.includes(pidInfo.pairingCode), false);
+    assert.equal(logText.includes(pidInfo.pairingUrl), false);
+    assert.equal(leakPattern.test(logText), false);
+  });
+
+  it("enforces 0700 runDir and 0600 service.log when forge-nsh.mjs is launched directly under umask 0022", { timeout: 15000 }, async (t) => {
+    const fixtureRoot = await createStartupFixture(t);
+    const runDir = join(fixtureRoot, "run-direct");
+    const workspace = join(fixtureRoot, "workspace");
+    const logPath = join(runDir, "service.log");
+    const pidPath = join(runDir, "service.pid");
+    await mkdir(runDir, { recursive: true });
+    await chmod(runDir, 0o755);
+    await mkdir(workspace, { recursive: true });
+
+    const port = await allocateFreePort();
+    const child = spawn(
+      "/bin/sh",
+      [
+        "-c",
+        'umask 0022 && exec "$@"',
+        "sh",
+        process.execPath,
+        join(fixtureRoot, "scripts", "forge-nsh.mjs"),
+        "--host", "127.0.0.1",
+        "--port", String(port),
+        "--workspace", workspace,
+        "--run-dir", runDir,
+        "--public-origin", "https://forge.example.test",
+      ],
+      { cwd: fixtureRoot, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let pidInfo;
+    t.after(async () => {
+      if (child.exitCode === null) await stopPid(child.pid);
+      await stopPid(pidInfo?.corePid);
+    });
+
+    let stdout = "";
+    const ready = new Promise((resolve, reject) => {
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk.toString("utf8");
+        if (stdout.includes("LAN pairing enabled")) resolve();
+      });
+      child.once("exit", (code) => reject(new Error(`forge-nsh exited early (${code}): ${stdout}`)));
+    });
+    await ready;
+
+    pidInfo = JSON.parse(await readFile(pidPath, "utf8"));
+    const runDirMode = (await stat(runDir)).mode & 0o777;
+    const logMode = (await stat(logPath)).mode & 0o777;
+    const logText = await readFile(logPath, "utf8");
+
+    assert.equal(runDirMode, 0o700);
+    assert.equal(runDirMode & 0o077, 0);
+    assert.equal(logMode, 0o600);
+    assert.equal(logMode & 0o077, 0);
+
+    assert.match(logText, /LAN pairing enabled/);
+    assert.equal(logText.includes("?pair="), false);
+    assert.equal(logText.includes(pidInfo.pairingCode), false);
+    assert.equal(logText.includes(pidInfo.pairingUrl), false);
+    assert.equal(leakPattern.test(logText), false);
+    assert.equal(stdout.includes("?pair="), false);
+    assert.equal(stdout.includes(pidInfo.pairingCode), false);
   });
 });
 

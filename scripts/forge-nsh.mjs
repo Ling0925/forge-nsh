@@ -2,8 +2,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import dgram from "node:dgram";
-import { createWriteStream } from "node:fs";
-import { chmod, mkdir, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { Agent as HttpAgent, createServer, request as httpRequest } from "node:http";
 import { networkInterfaces } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
@@ -549,6 +548,7 @@ async function main() {
   await mkdir(forgeHome, { recursive: true, mode: 0o700 });
   await chmod(forgeHome, 0o700);
   await mkdir(runDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") await chmod(runDir, 0o700);
   workspace = await realpath(workspace);
   runDir = await realpath(runDir);
   const fleetStore = createFleetStore(runDir, { onChange: sendFleetEvent });
@@ -613,7 +613,10 @@ async function main() {
     }
   };
 
-  const logStream = createWriteStream(join(runDir, "service.log"), { flags: "a" });
+  const logPath = join(runDir, "service.log");
+  const logHandle = await open(logPath, "a", 0o600);
+  if (process.platform !== "win32") await logHandle.chmod(0o600);
+  const logStream = logHandle.createWriteStream();
   const log = (line) => {
     const stamped = `[${new Date().toISOString()}] ${line}`;
     logStream.write(`${stamped}\n`);
@@ -877,7 +880,10 @@ async function main() {
   await savePidInfo();
   log(`Forge NSH ready (${pidInfo.mode}): ${origin}`);
   if (pairing.required) {
-    log(`LAN pairing enabled — code: ${pairing.code} | one-click URL: ${pairingUrl}`);
+    log(`LAN pairing enabled — pairing credentials saved to ${pidPath} (mode 0600).`);
+    if (process.stdout.isTTY) {
+      process.stdout.write(`Pairing code: ${pairing.code}\nPairing URL:  ${pairingUrl}\n`);
+    }
   } else {
     log("Loopback / pairing disabled mode.");
   }
