@@ -32,6 +32,7 @@ export const authState = signal<AuthStatus>({ required: false, authenticated: tr
 export const authChecked = signal(false);
 export const authBusy = signal(false);
 export const authError = signal<string | undefined>();
+export const holdPairingGate = signal(false);
 
 export const ptyPresets = signal<readonly PtyPreset[]>([]);
 export const ptyPanes = signal<readonly PtyPaneSummary[]>([]);
@@ -440,9 +441,9 @@ export async function spawnThreadPane(input: {
 export async function closePane(paneId: string): Promise<void> {
   if (isPaneBusy(paneId)) return;
   setPaneBusy(paneId, true);
-  removePaneLocal(paneId);
   try {
     await ptyKillPane(paneId);
+    removePaneLocal(paneId);
   } catch (error) {
     showToast(`关闭终端失败：${errorText(error)}`, { tone: "danger" });
   } finally {

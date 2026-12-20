@@ -125,8 +125,9 @@ export function QuickOpenDialog() {
 
   const openFile = (relPath: string) => {
     close();
-    openReview("files");
-    void openWorkspaceFile(relPath);
+    void openWorkspaceFile(relPath).then((opened) => {
+      if (opened) openReview("files");
+    });
   };
 
   const citeFile = (relPath: string) => {

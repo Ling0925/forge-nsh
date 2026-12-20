@@ -433,3 +433,16 @@ export function stepSearchIndex(current: number, total: number, delta: 1 | -1): 
   }
   return (current + delta + total) % total;
 }
+
+const APPROVAL_COMMAND_EXPAND_CHARS = 120;
+
+/**
+ * Returns true when an approval command spans multiple lines or is long enough
+ * to wrap beyond two lines of preview text.
+ */
+export function isExpandableApprovalCommand(command: string | undefined): boolean {
+  if (!command) return false;
+  const trimmed = command.trim();
+  if (!trimmed) return false;
+  return /\r?\n/.test(trimmed) || trimmed.length > APPROVAL_COMMAND_EXPAND_CHARS;
+}

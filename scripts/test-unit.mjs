@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { createConnection, createServer } from "node:net";
+import { createServer, request as httpRequest } from "node:http";
+import { createConnection, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -10,7 +11,8 @@ import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { gunzipSync } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
+import { serveStatic } from "./forge-nsh.mjs";
 import { acceptWebSocket } from "../server/ws.mjs";
 import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
@@ -891,7 +893,7 @@ describe("Local orchestration via control.sock, ctl and MCP", () => {
     const heldEvents = new EventEmitter();
     let holdNextRead = false;
 
-    const server = createServer((conn) => {
+    const server = createNetServer((conn) => {
       connectionCount += 1;
       activeSockets.add(conn);
       conn.once("close", () => activeSockets.delete(conn));
@@ -995,7 +997,7 @@ describe("Local orchestration via control.sock, ctl and MCP", () => {
     let connectionCount = 0;
     const activeSockets = new Set();
 
-    const server = createServer((conn) => {
+    const server = createNetServer((conn) => {
       connectionCount += 1;
       activeSockets.add(conn);
       conn.once("close", () => activeSockets.delete(conn));
@@ -1684,5 +1686,399 @@ describe("PTY bridge lifecycle and terminal bytes", () => {
     pty.attachClient(pane.id, staleClient, { offset: lastOffset });
     assert.equal(staleClient.messages[0].type, "snapshot");
     assert.ok(staleClient.messages[0].offset > afterDeltaOffset + 256 * 1024);
+  });
+});
+
+async function startStaticServer(t, appRoot) {
+  const server = createServer((req, res) => {
+    void serveStatic(req, res, req.url ?? "/", appRoot, "default-src 'self'");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = server.address();
+  const get = (path, headers = {}) => new Promise((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path, method: "GET", headers }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => {
+        const raw = Buffer.concat(chunks);
+        resolve({ status: res.statusCode, headers: res.headers, raw, body: raw.toString("utf8") });
+      });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  return { get };
+}
+
+describe("Static asset precompressed sidecar containment", () => {
+  it("refuses symlinked .gz and .br sidecars escaping appRoot and falls back to the base file", async (t) => {
+    const base = await tempDirectory(t, "static-sidecar");
+    const appRoot = join(base, "app");
+    const outsideDir = join(base, "app-outside");
+    await Promise.all([mkdir(appRoot), mkdir(outsideDir)]);
+
+    const canary = "CANARY_OUTSIDE_APP_ROOT_9f8e7d6c";
+    const canaryPath = join(outsideDir, "outside-canary.txt");
+    await writeFile(canaryPath, canary);
+
+    const plainContent = "hello-plain-content";
+    await writeFile(join(appRoot, "hello.txt"), plainContent);
+    await symlink(canaryPath, join(appRoot, "hello.txt.gz"));
+    await symlink(canaryPath, join(appRoot, "hello.txt.br"));
+
+    await writeFile(join(appRoot, "dangling.txt"), "dangling-base");
+    await symlink(join(outsideDir, "missing.gz"), join(appRoot, "dangling.txt.gz"));
+
+    const { get } = await startStaticServer(t, appRoot);
+
+    assert.equal((await get("/hello.txt.gz")).status, 404);
+    assert.equal((await get("/hello.txt.br")).status, 404);
+
+    for (const acceptEncoding of ["gzip", "br", "br, gzip"]) {
+      const res = await get("/hello.txt", { "Accept-Encoding": acceptEncoding });
+      assert.equal(res.status, 200, acceptEncoding);
+      assert.equal(res.headers["content-encoding"], undefined, acceptEncoding);
+      assert.equal(res.body, plainContent, acceptEncoding);
+      assert.ok(!res.body.includes(canary), acceptEncoding);
+      assert.equal(res.headers["content-length"], String(Buffer.byteLength(plainContent)), acceptEncoding);
+    }
+
+    const dangling = await get("/dangling.txt", { "Accept-Encoding": "gzip" });
+    assert.equal(dangling.status, 200);
+    assert.equal(dangling.headers["content-encoding"], undefined);
+    assert.equal(dangling.body, "dangling-base");
+  });
+
+  it("falls through from an escaping .br sidecar to a valid in-root .gz sidecar and serves valid in-root sidecars", async (t) => {
+    const base = await tempDirectory(t, "static-sidecar-valid");
+    const appRoot = join(base, "app");
+    const outsideDir = join(base, "outside");
+    await Promise.all([mkdir(appRoot), mkdir(outsideDir)]);
+
+    const canaryPath = join(outsideDir, "secret.txt");
+    await writeFile(canaryPath, "OUTSIDE_SECRET");
+
+    // Case 1: .br escapes appRoot, .gz is valid inside appRoot
+    const fallbackText = "fallback-to-gzip-content";
+    const fallbackGz = gzipSync(Buffer.from(fallbackText));
+    await writeFile(join(appRoot, "mixed.txt"), fallbackText);
+    await symlink(canaryPath, join(appRoot, "mixed.txt.br"));
+    await writeFile(join(appRoot, "mixed.txt.gz"), fallbackGz);
+
+    // Case 2: Both .br and .gz are valid inside appRoot
+    const validText = "valid-compressed-asset";
+    const validBr = brotliCompressSync(Buffer.from(validText));
+    const validGz = gzipSync(Buffer.from(validText));
+    await writeFile(join(appRoot, "valid.txt"), validText);
+    await writeFile(join(appRoot, "valid.txt.br"), validBr);
+    await writeFile(join(appRoot, "valid.txt.gz"), validGz);
+
+    const { get } = await startStaticServer(t, appRoot);
+
+    const mixed = await get("/mixed.txt", { "Accept-Encoding": "br, gzip" });
+    assert.equal(mixed.status, 200);
+    assert.equal(mixed.headers["content-encoding"], "gzip");
+    assert.equal(mixed.headers["content-length"], String(fallbackGz.length));
+    assert.equal(gunzipSync(mixed.raw).toString("utf8"), fallbackText);
+
+    const brRes = await get("/valid.txt", { "Accept-Encoding": "br, gzip" });
+    assert.equal(brRes.status, 200);
+    assert.equal(brRes.headers["content-encoding"], "br");
+    assert.equal(brRes.headers["content-length"], String(validBr.length));
+    assert.equal(brotliDecompressSync(brRes.raw).toString("utf8"), validText);
+
+    const gzRes = await get("/valid.txt", { "Accept-Encoding": "gzip" });
+    assert.equal(gzRes.status, 200);
+    assert.equal(gzRes.headers["content-encoding"], "gzip");
+    assert.equal(gzRes.headers["content-length"], String(validGz.length));
+    assert.equal(gunzipSync(gzRes.raw).toString("utf8"), validText);
+  });
+});
+
+describe("Project script discovery and argv execution", () => {
+  it("filters unsafe package.json script keys and returns validated argv arrays across runners and Makefile", async (t) => {
+    const runners = [
+      { lockFile: null, expectedRunner: "npm", expectedArgv: (name) => ["npm", "run", "--", name] },
+      { lockFile: "pnpm-lock.yaml", expectedRunner: "pnpm", expectedArgv: (name) => ["pnpm", "run", "--", name] },
+      { lockFile: "yarn.lock", expectedRunner: "yarn", expectedArgv: (name) => ["yarn", "run", name] },
+      { lockFile: "bun.lock", expectedRunner: "bun", expectedArgv: (name) => ["bun", "run", "--", name] },
+    ];
+
+    for (const { lockFile, expectedRunner, expectedArgv } of runners) {
+      const { launchWorkspace, gitService } = await workspaceFixture(t);
+      if (lockFile) await writeFile(join(launchWorkspace, lockFile), "");
+      await writeFile(join(launchWorkspace, "package.json"), JSON.stringify({
+        name: "script-discovery-fixture",
+        scripts: {
+          dev: "echo dev",
+          "build:web": "echo build-web",
+          "test:unit": "echo test-unit",
+          "lint/check": "echo lint-check",
+          "v1.0_release": "echo release",
+          "pkg@1": "echo pkg",
+          "-bad-flag": "true",
+          "--evil": "true",
+          "check; touch /tmp/pwn #": "true",
+          "cmd$(whoami)": "true",
+          "back`tick`": "true",
+          "has space": "true",
+          "pipe|cat": "true",
+          "ctrl\nline": "true",
+          "nul\0byte": "true",
+          "   ": "true",
+          "": "true",
+        },
+      }));
+      await writeFile(join(launchWorkspace, "Makefile"), [
+        ".PHONY: test",
+        "build-all: deps",
+        "\t@echo build",
+        "check_1.0:",
+        "\t@echo check",
+        "bad;target:",
+        "\t@echo bad",
+      ].join("\n"));
+
+      const result = await gitService.discoverScripts({ path: launchWorkspace });
+      assert.equal(result.runner, expectedRunner);
+      const pkgScripts = result.scripts.filter((s) => s.source === "package.json");
+      assert.deepEqual(
+        pkgScripts.map((s) => s.name),
+        ["dev", "build:web", "test:unit", "lint/check", "v1.0_release", "pkg@1"],
+      );
+      for (const script of pkgScripts) {
+        assert.deepEqual(script.argv, expectedArgv(script.name));
+      }
+
+      const makeScripts = result.scripts.filter((s) => s.source === "Makefile");
+      assert.deepEqual(makeScripts.map((s) => s.name), ["make build-all", "make check_1.0"]);
+      assert.deepEqual(makeScripts.map((s) => s.argv), [
+        ["make", "--", "build-all"],
+        ["make", "--", "check_1.0"],
+      ]);
+    }
+  });
+
+  it("blocks shell metacharacter script keys from creating a canary file and runs valid scripts via argv", { timeout: 10000 }, async (t) => {
+    const config = await workspaceFixture(t);
+    const { launchWorkspace, gitService } = config;
+    const canaryFile = join(launchWorkspace, "canary-pwned");
+    const payloadKey = `check; touch ${canaryFile} #`;
+
+    await writeFile(join(launchWorkspace, "package.json"), JSON.stringify({
+      name: "canary-fixture",
+      scripts: {
+        [payloadKey]: "true",
+        "build:web": "echo BUILD_WEB_OK",
+      },
+    }));
+
+    const events = new EventEmitter();
+    const ptyManager = createPtyManager({
+      ...config,
+      onFleetEvent: ({ pane }) => {
+        if (pane?.exited) events.emit(`exit:${pane.id}`, pane);
+      },
+    });
+    t.after(() => ptyManager.disposeAll());
+
+    const handler = createControlPlaneHandler({ gitService, ptyManager, securityHeaders: () => ({}) });
+    const scriptsRes = await callControl(handler, "/api/git/scripts", { path: launchWorkspace });
+    assert.equal(scriptsRes.status, 200);
+    assert.equal(scriptsRes.body.scripts.some((s) => s.name === payloadKey), false);
+
+    const validScript = scriptsRes.body.scripts.find((s) => s.name === "build:web");
+    assert.ok(validScript);
+    assert.deepEqual(validScript.argv, ["npm", "run", "--", "build:web"]);
+
+    for (const script of scriptsRes.body.scripts) {
+      const spawnRes = await callControl(handler, "/api/pty/panes/spawn", {
+        cwd: launchWorkspace,
+        workspace: launchWorkspace,
+        argv: script.argv,
+        title: script.name,
+      });
+      assert.equal(spawnRes.status, 200);
+      const paneId = spawnRes.body.pane.id;
+      const pane = ptyManager.listPanes().find((p) => p.id === paneId);
+      if (!pane?.exited) {
+        await once(events, `exit:${paneId}`);
+      }
+      const exitedPane = ptyManager.listPanes().find((p) => p.id === paneId);
+      assert.equal(exitedPane?.exitCode, 0);
+      if (script.name === "build:web") {
+        assert.match(ptyManager.readTail(paneId, 50), /BUILD_WEB_OK/);
+      }
+    }
+
+    await assert.rejects(lstat(canaryFile), { code: "ENOENT" });
+  });
+});
+
+describe("Theme token WCAG 2.2 AA contrast", () => {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+
+  function parseHexRgb(hex) {
+    assert.match(hex, /^#[0-9a-fA-F]{6}$/, `Expected opaque 6-digit hex color, got ${hex}`);
+    return [
+      Number.parseInt(hex.slice(1, 3), 16),
+      Number.parseInt(hex.slice(3, 5), 16),
+      Number.parseInt(hex.slice(5, 7), 16),
+    ];
+  }
+
+  function relativeLuminance(hex) {
+    const [r, g, b] = parseHexRgb(hex).map((channel) => {
+      const s = channel / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function contrastRatio(fgHex, bgHex) {
+    const l1 = relativeLuminance(fgHex);
+    const l2 = relativeLuminance(bgHex);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  function parseClaudePalette(tsSource, scheme) {
+    const match = tsSource.match(new RegExp(`CLAUDE_THEME[\\s\\S]*?\\b${scheme}:\\s*\\{([\\s\\S]*?)\\n\\s*\\},`));
+    assert.ok(match, `Could not parse CLAUDE_THEME.${scheme} from src/theme-presets.ts`);
+    const tokens = {};
+    for (const line of match[1].split("\n")) {
+      const pair = line.match(/"([^"]+)":\s*"([^"]+)"/);
+      if (pair) tokens[pair[1]] = pair[2];
+    }
+    return tokens;
+  }
+
+  async function loadPalettes() {
+    const nsh = JSON.parse(await readFile(join(repoRoot, "nsh.json"), "utf8"));
+    const presetsSource = await readFile(join(repoRoot, "src/theme-presets.ts"), "utf8");
+    return [
+      ["default-light", nsh.theme.cssVars.light],
+      ["default-dark", nsh.theme.cssVars.dark],
+      ["claude-light", parseClaudePalette(presetsSource, "light")],
+      ["claude-dark", parseClaudePalette(presetsSource, "dark")],
+    ];
+  }
+
+  it("passes all 60 non-text UI contrast checks (>= 3.0:1) across all four themes (WCAG 2.2 SC 1.4.11)", async () => {
+    const palettes = await loadPalettes();
+    const nonTextPairs = [
+      ["border", "background"],
+      ["border", "card"],
+      ["border", "surface-inset"],
+      ["border-strong", "background"],
+      ["border-strong", "card"],
+      ["border-strong", "surface-inset"],
+      ["input", "background"],
+      ["input", "card"],
+      ["input", "surface-inset"],
+      ["ring", "background"],
+      ["ring", "card"],
+      ["ring", "surface-hover"],
+      ["ring", "surface-pressed"],
+      ["primary", "card"],
+      ["danger", "card"],
+    ];
+
+    assert.equal(palettes.length * nonTextPairs.length, 60);
+    const failures = [];
+    for (const [themeName, tokens] of palettes) {
+      for (const [fg, bg] of nonTextPairs) {
+        const ratio = contrastRatio(tokens[fg], tokens[bg]);
+        if (ratio < 3.0) {
+          failures.push(`${themeName}: ${fg} (${tokens[fg]}) on ${bg} (${tokens[bg]}) = ${ratio.toFixed(2)}:1 (< 3.0:1)`);
+        }
+      }
+    }
+    assert.deepEqual(failures, [], `Non-text contrast failures:\n${failures.join("\n")}`);
+  });
+
+  it("passes all 36 interactive text contrast checks (>= 4.5:1) across all four themes (WCAG 2.2 SC 1.4.3)", async () => {
+    const palettes = await loadPalettes();
+    const textPairs = [
+      ["foreground", "background"],
+      ["foreground", "card"],
+      ["muted-foreground", "background"],
+      ["muted-foreground", "card"],
+      ["muted-foreground", "surface-pressed"],
+      ["accent-text", "surface-hover"],
+      ["accent-text", "primary-soft"],
+      ["primary-foreground", "primary"],
+      ["destructive-foreground", "danger"],
+    ];
+
+    assert.equal(palettes.length * textPairs.length, 36);
+    const failures = [];
+    for (const [themeName, tokens] of palettes) {
+      for (const [fg, bg] of textPairs) {
+        const ratio = contrastRatio(tokens[fg], tokens[bg]);
+        if (ratio < 4.5) {
+          failures.push(`${themeName}: ${fg} (${tokens[fg]}) on ${bg} (${tokens[bg]}) = ${ratio.toFixed(2)}:1 (< 4.5:1)`);
+        }
+      }
+    }
+    assert.deepEqual(failures, [], `Text contrast failures:\n${failures.join("\n")}`);
+  });
+
+  it("maintains AA contrast for Switch, OtpCodeInput, SegmentedControl, ProgressBar, and Button primitives", async () => {
+    const palettes = await loadPalettes();
+    for (const [themeName, tokens] of palettes) {
+      // Switch thumb (bg-primary-foreground) against unchecked (bg-input) and checked (bg-primary) tracks.
+      assert.ok(
+        contrastRatio(tokens["primary-foreground"], tokens.input) >= 3.0,
+        `${themeName}: Switch thumb on unchecked track < 3.0:1`,
+      );
+      assert.ok(
+        contrastRatio(tokens["primary-foreground"], tokens.primary) >= 4.5,
+        `${themeName}: Switch thumb on checked track < 4.5:1`,
+      );
+      // SegmentedControl active pill border (border-strong / border-ring) and OtpCodeInput focus ring on surface-inset.
+      assert.ok(
+        contrastRatio(tokens["border-strong"], tokens["surface-raised"]) >= 3.0,
+        `${themeName}: border-strong on surface-raised < 3.0:1`,
+      );
+      assert.ok(
+        contrastRatio(tokens.ring, tokens["surface-inset"]) >= 3.0,
+        `${themeName}: ring on surface-inset < 3.0:1`,
+      );
+      assert.ok(
+        contrastRatio(tokens.ring, tokens["primary-soft"]) >= 3.0,
+        `${themeName}: ring on primary-soft < 3.0:1`,
+      );
+      // Additional interactive text states (hover/active buttons, danger buttons, popovers).
+      for (const [fg, bg] of [
+        ["foreground", "surface-hover"],
+        ["foreground", "surface-pressed"],
+        ["popover-foreground", "popover"],
+        ["primary-foreground", "primary-hover"],
+        ["primary-foreground", "primary-active"],
+        ["danger-foreground", "danger-soft"],
+        ["danger-foreground", "danger-hover"],
+      ]) {
+        assert.ok(
+          contrastRatio(tokens[fg], tokens[bg]) >= 4.5,
+          `${themeName}: ${fg} on ${bg} < 4.5:1`,
+        );
+      }
+    }
+
+    const [switchSrc, otpSrc, segmentedSrc, progressSrc, buttonSrc] = await Promise.all([
+      readFile(join(repoRoot, "src/ui/switch.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/otp-input.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/segmented-control.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/progress.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/button.tsx"), "utf8"),
+    ]);
+
+    assert.ok(switchSrc.includes("bg-primary-foreground"), "Switch thumb should use bg-primary-foreground");
+    assert.ok(!otpSrc.includes("outline-ring/40"), "OtpCodeInput must not use translucent focus:outline-ring/40");
+    assert.ok(otpSrc.includes("focus:outline-ring"), "OtpCodeInput must use opaque focus:outline-ring");
+    assert.ok(!segmentedSrc.includes("border-border-subtle"), "SegmentedControl must not use border-border-subtle on track/active pill");
+    assert.ok(!progressSrc.includes("border-border-subtle"), "ProgressBar track must not use border-border-subtle");
+    assert.ok(buttonSrc.includes("enabled:active:text-foreground"), "Ghost Button pressed state should enforce foreground text");
   });
 });
