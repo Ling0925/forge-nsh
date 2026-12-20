@@ -127,6 +127,46 @@ describe("transcript-actions.ts: link target classification & file:line parsing"
       assert.equal(result.kind, "unknown", `Expected "${bad}" to classify as unknown, got ${JSON.stringify(result)}`);
     }
   });
+
+  it("validates external URLs with parseSafeHttpUrl allowing only http: and https:", async () => {
+    const mod = await import("../src/transcript-actions.ts");
+
+    assert.equal(
+      mod.parseSafeHttpUrl("https://example.com/docs?q=1#top"),
+      "https://example.com/docs?q=1#top",
+    );
+    assert.equal(
+      mod.parseSafeHttpUrl("  http://127.0.0.1:21911/api  "),
+      "http://127.0.0.1:21911/api",
+    );
+    assert.equal(
+      mod.parseSafeHttpUrl("HTTPS://Example.COM/path"),
+      "https://example.com/path",
+    );
+
+    for (const bad of [
+      undefined,
+      "",
+      "   ",
+      "not a url",
+      "https://",
+      "http://[::1",
+      "javascript:alert(1)",
+      "JAVASCRIPT:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "vbscript:msgbox(1)",
+      "file:///etc/passwd",
+      "mailto:dev@example.com",
+      "ftp://example.com/archive.tar.gz",
+      "custom+scheme://open/something",
+    ]) {
+      assert.equal(
+        mod.parseSafeHttpUrl(bad),
+        undefined,
+        `Expected ${JSON.stringify(bad)} to be rejected by parseSafeHttpUrl`,
+      );
+    }
+  });
 });
 
 describe("transcript-actions.ts: shell detection, command normalization & quote formatting", () => {
@@ -332,6 +372,34 @@ describe("transcript-actions.ts: in-transcript search matching & index stepping"
     assert.equal(mod.stepSearchIndex(-1, 3, 1), 0);
     assert.equal(mod.stepSearchIndex(-1, 3, -1), 2);
   });
+
+  it("groups history and merges live tail while preserving trace:<firstId> keys and history metadata index", async () => {
+    const mod = await import("../src/transcript-actions.ts");
+    const history = [
+      { id: "s1:user-0", kind: "user", text: "Check build" },
+      { id: "s1:r1", kind: "reasoning", text: "Step 1", charCount: 6 },
+      {
+        id: "s1:t1",
+        kind: "tool_group",
+        calls: [{ id: "c1", name: "read_file", label: "读取", icon: "file", category: "read", summary: "a.ts", status: "done" }],
+      },
+    ];
+    const liveReasoning = { id: "s1:r2", kind: "reasoning", text: "Step 2", charCount: 6, live: true };
+    const liveAssistant = { id: "s1:a1", kind: "assistant", text: "All green", live: true };
+
+    const groupedHistory = mod.groupTranscriptEntries(history);
+    const merged = mod.mergeGroupedTranscriptTail(groupedHistory, [liveReasoning, liveAssistant]);
+    assert.deepEqual(merged, mod.groupTranscriptEntries([...history, liveReasoning, liveAssistant]));
+    assert.equal(merged[0], groupedHistory[0]);
+    assert.equal(merged[1].id, "trace:s1:r1");
+    assert.equal(merged[1].steps.length, 3);
+
+    const index = mod.buildHistoryMetadataIndex(history);
+    assert.equal(index.itemIds.has("s1:t1"), true);
+    assert.equal(index.lastUserText, "Check build");
+    assert.equal(index.lastReasoning.id, "s1:r1");
+    assert.equal(index.lastAssistant, undefined);
+  });
 });
 
 describe("Track B UI wiring & Design Guardrails (MessageRows, ToolActivity, Transcript)", () => {
@@ -352,6 +420,10 @@ describe("Track B UI wiring & Design Guardrails (MessageRows, ToolActivity, Tran
     assert.match(src, /insertTextIntoComposer/);
     assert.match(src, /focusComposer\(\)/);
     assert.match(src, /spawnThreadPane/);
+    assert.match(src, /parseSafeHttpUrl\(citation\(\)\.url\)/);
+
+    const changesSrc = await readFile(join(REPO_ROOT, "src/components/review/ChangesTab.tsx"), "utf8");
+    assert.match(changesSrc, /parseSafeHttpUrl\(existingUrl\)/);
   });
 
   it("wires clickable tool file paths and failed-command terminal repro in ToolActivity.tsx", async () => {

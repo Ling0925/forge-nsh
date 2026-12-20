@@ -726,6 +726,26 @@ export function formatSidebarTime(iso: string | undefined, nowMs = Date.now()): 
   return `${month}-${day}`;
 }
 
+export function resolveCarouselMaxDots(
+  railWidth: number,
+  options?: {
+    compact?: boolean;
+    horizontalPadding?: number;
+    gap?: number;
+    maxCap?: number;
+  },
+): number {
+  const compact = options?.compact ?? false;
+  const buttonSize = compact ? 36 : 32;
+  const gap = options?.gap ?? 2;
+  const horizontalPadding = options?.horizontalPadding ?? 24;
+  const maxCap = options?.maxCap ?? 9;
+  const width = Number.isFinite(railWidth) && railWidth > 0 ? railWidth : (compact ? 300 : 252);
+  const availableWidth = Math.max(buttonSize, width - horizontalPadding);
+  const count = Math.floor((availableWidth + gap) / (buttonSize + gap));
+  return Math.max(1, Math.min(maxCap, count));
+}
+
 export function getCarouselDotWindow<T>(
   cards: readonly T[],
   activeIndex: number,

@@ -17,6 +17,7 @@ import {
   type BadgeTone,
   Button,
   hasOpenOverlay,
+  Heading,
   Icon,
   type IconName,
   requestPendingFocusReturn,
@@ -82,9 +83,9 @@ function SettingsUnavailable() {
     <View class="flex-1 items-center justify-center p-12">
       <View class="max-w-[460px] items-center gap-6">
         <Icon name="alert" tone="muted" />
-        <Text class={textClasses.title} style={{ textAlign: "center" }}>
+        <Heading level={2} variant="title" style={{ textAlign: "center" }}>
           {loading() ? "正在加载设置…" : connectionState() !== "online" ? "当前离线" : "设置暂不可用"}
-        </Text>
+        </Heading>
         <If when={!loading() && settingsLoadError() !== undefined}>
           <Text class={`${textClasses.secondary} text-center`} role="alert">
             {settingsLoadError()}
@@ -133,7 +134,7 @@ function SettingsRail(props: { backButtonRef?: (ref: ViewRef) => void }) {
         />
         <View class="flex-row items-center gap-2 px-1">
           <Icon name="settings" size="sm" />
-          <Text class={textClasses.title}>系统设置</Text>
+          <Heading level={1} variant="title">系统设置</Heading>
         </View>
       </View>
 
@@ -156,7 +157,7 @@ function SettingsContentHeader() {
     >
       <View class="min-w-0 flex-row items-center gap-2">
         <Icon name={current().icon} size="sm" tone="muted" />
-        <Text class={textClasses.title}>{current().title}</Text>
+        <Heading level={2} variant="title">{current().title}</Heading>
         <If when={badge() !== undefined}>
           <Badge dot tone={badge()!.tone} label={badge()!.label} />
         </If>
@@ -183,7 +184,11 @@ function SettingsContentHeader() {
 function CompactSettingsHeader(props: { backButtonRef?: (ref: ViewRef) => void }) {
   const badge = () => statusBadge();
   return (
-    <View class="gap-2 border-b border-border-subtle bg-background px-3 py-2">
+    <View
+      role="banner"
+      accessibilityLabel="系统设置顶栏"
+      class="gap-2 border-b border-border-subtle bg-background px-3 py-2"
+    >
       <View class="flex-row items-center justify-between gap-2">
         <Button
           ref={(el) => props.backButtonRef?.(el)}
@@ -195,7 +200,7 @@ function CompactSettingsHeader(props: { backButtonRef?: (ref: ViewRef) => void }
           accessibilityLabel={ARIA_LABELS.backToWorkbench}
         />
         <View class="flex-row items-center gap-2">
-          <Text class={textClasses.title}>系统设置</Text>
+          <Heading level={1} variant="title">系统设置</Heading>
           <If when={badge() !== undefined}>
             <Badge dot tone={badge()!.tone} label={badge()!.label} />
           </If>
@@ -270,7 +275,11 @@ export function SettingsScreen() {
         <SettingsRail backButtonRef={(ref) => { backButtonRef = ref; }} />
       </If>
 
-      <View class="min-h-0 min-w-0 flex-1 bg-background">
+      <View
+        role="main"
+        accessibilityLabel="系统设置内容"
+        class="min-h-0 min-w-0 flex-1 bg-background"
+      >
         <If when={isRegular()}>
           <SettingsContentHeader />
         </If>

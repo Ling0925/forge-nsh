@@ -5,6 +5,11 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  canCoalesceGitRefresh,
+  needsDiffPatchUpgrade,
+  shouldRequestDiffPatch,
+} from "../src/header-model.ts";
+import {
   ancestorDirectoriesForFile,
   diffLineRangeToOneBased,
   editorSelectionToLineRange,
@@ -313,5 +318,115 @@ describe("Phase 2B Track C wiring & design guardrails", () => {
       assert.doesNotMatch(content, /bg-gradient-/, `${rel} must not use gradients`);
       assert.doesNotMatch(content, /\btext-primary(?!-foreground)\b/, `${rel} must not use bare text-primary`);
     }
+  });
+});
+
+describe("Metadata-only diff mode for Tier 1 refreshes", () => {
+  it("requests full patches only when inspector ChangesTab is open and not in checkpoints mode", () => {
+    assert.equal(
+      shouldRequestDiffPatch({ inspectorOpen: false, reviewTab: "changes", changesSourceMode: "working" }),
+      false,
+    );
+    assert.equal(
+      shouldRequestDiffPatch({ inspectorOpen: true, reviewTab: "files", changesSourceMode: "working" }),
+      false,
+    );
+    assert.equal(
+      shouldRequestDiffPatch({ inspectorOpen: true, reviewTab: "changes", changesSourceMode: "checkpoints" }),
+      false,
+    );
+    assert.equal(
+      shouldRequestDiffPatch({ inspectorOpen: true, reviewTab: "changes", changesSourceMode: "working" }),
+      true,
+    );
+    assert.equal(
+      shouldRequestDiffPatch({ inspectorOpen: true, reviewTab: "changes", changesSourceMode: "branch" }),
+      true,
+    );
+    assert.equal(
+      shouldRequestDiffPatch({ inspectorOpen: false, reviewTab: "files", changesSourceMode: "working", includePatch: true }),
+      true,
+    );
+    assert.equal(
+      shouldRequestDiffPatch({ inspectorOpen: true, reviewTab: "changes", changesSourceMode: "working", includePatch: false }),
+      false,
+    );
+  });
+
+  it("prevents metadata-only in-flight refreshes from coalescing full-patch requests", () => {
+    assert.equal(
+      canCoalesceGitRefresh({
+        bypassCoalesce: false,
+        inFlightKey: "s1\0/repo\0working\0",
+        reqKey: "s1\0/repo\0working\0",
+        wantPatch: true,
+        inFlightIncludePatch: false,
+      }),
+      false,
+    );
+    assert.equal(
+      canCoalesceGitRefresh({
+        bypassCoalesce: false,
+        inFlightKey: "s1\0/repo\0working\0",
+        reqKey: "s1\0/repo\0working\0",
+        wantPatch: false,
+        inFlightIncludePatch: false,
+      }),
+      true,
+    );
+    assert.equal(
+      canCoalesceGitRefresh({
+        bypassCoalesce: false,
+        inFlightKey: "s1\0/repo\0working\0",
+        reqKey: "s1\0/repo\0working\0",
+        wantPatch: false,
+        inFlightIncludePatch: true,
+      }),
+      true,
+    );
+    assert.equal(
+      canCoalesceGitRefresh({
+        bypassCoalesce: false,
+        inFlightKey: "s1\0/repo\0working\0",
+        reqKey: "s1\0/repo\0working\0",
+        wantPatch: true,
+        inFlightIncludePatch: true,
+      }),
+      true,
+    );
+    assert.equal(
+      canCoalesceGitRefresh({
+        bypassCoalesce: true,
+        inFlightKey: "s1\0/repo\0working\0",
+        reqKey: "s1\0/repo\0working\0",
+        wantPatch: false,
+        inFlightIncludePatch: true,
+      }),
+      false,
+    );
+  });
+
+  it("detects when a gitDiffData entry needs on-open patch upgrade", () => {
+    assert.equal(needsDiffPatchUpgrade({ isGitRepo: true, patchesLoaded: false }), true);
+    assert.equal(needsDiffPatchUpgrade({ isGitRepo: true, patchesLoaded: true }), false);
+    assert.equal(needsDiffPatchUpgrade({ isGitRepo: false, patchesLoaded: false }), false);
+    assert.equal(needsDiffPatchUpgrade({ isGitRepo: undefined, patchesLoaded: false }), false);
+  });
+
+  it("wires includePatch, SWR gitDiffPatchesLoaded tagging, and ChangesTab on-open upgrade", async () => {
+    const gitClientSrc = await readFile(join(REPO_ROOT, "src/git-client.ts"), "utf8");
+    assert.match(gitClientSrc, /includePatch\?:\s*boolean/);
+
+    const reviewStoreSrc = await readFile(join(REPO_ROOT, "src/review-store.ts"), "utf8");
+    assert.match(reviewStoreSrc, /export const gitDiffPatchesLoaded = signal<boolean>\(false\)/);
+    assert.match(reviewStoreSrc, /gitDiffPatchesLoaded\?:\s*boolean/);
+    assert.match(reviewStoreSrc, /shouldRequestDiffPatch\(/);
+    assert.match(reviewStoreSrc, /canCoalesceGitRefresh\(/);
+    assert.match(reviewStoreSrc, /includePatch:\s*ctx\.includePatch/);
+
+    const changesSrc = await readFile(join(REPO_ROOT, "src/components/review/ChangesTab.tsx"), "utf8");
+    assert.match(changesSrc, /gitDiffPatchesLoaded/);
+    assert.match(changesSrc, /needsDiffPatchUpgrade\(/);
+    assert.match(changesSrc, /patchText:\s*f\.patch \?\? ""/);
   });
 });

@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
-import { elevatedShadow, motionClasses } from "../theme";
+import { elevatedShadow, focusRingClass, motionClasses } from "../theme";
 import { Icon } from "./icon";
 import type { CascadeMenuItem } from "./menu";
 
@@ -34,7 +34,7 @@ export function RowContextMenu(props: RowContextMenuProps) {
             <MenuItem
               disabled={item().disabled}
               onSelect={() => item().onSelect?.()}
-              class={`flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-45`}
+              class={`min-h-8 flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-45`}
             >
               <If when={item().icon !== undefined} else={<View class="size-3.5 shrink-0" />}>
                 <Icon name={item().icon!} size="xs" tone="muted" />
@@ -53,7 +53,7 @@ export function RowContextMenu(props: RowContextMenuProps) {
             <MenuItem
               disabled={item().disabled}
               onSelect={() => item().onSelect?.()}
-              class={`flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} hover:bg-danger-soft focus:bg-danger-soft disabled:opacity-45`}
+              class={`min-h-8 flex-row items-center gap-2 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} ${focusRingClass} hover:bg-danger-soft focus:bg-danger-soft disabled:opacity-45`}
             >
               <If when={item().icon !== undefined} else={<View class="size-3.5 shrink-0" />}>
                 <Icon name={item().icon!} size="xs" tone="danger" />

@@ -51,6 +51,7 @@ import {
 } from "../store";
 import { focusRingClass, motionClasses, textClasses } from "../theme";
 import { Button } from "../ui/button";
+import { Heading } from "../ui/heading";
 import { Icon, type IconName } from "../ui/icon";
 import { AgentsTab } from "./review/AgentsTab";
 import { ChangesTab } from "./review/ChangesTab";
@@ -59,9 +60,9 @@ import { FilesTab } from "./review/FilesTab";
 function Section(props: { title: string; children?: import("nsh").JSX.Element }) {
   return (
     <View class="gap-2" role="group">
-      <Text class="text-[12px] font-semibold leading-4 tracking-[-0.01em] text-foreground" role="header" accessibilityLevel={2}>
+      <Heading level={2} variant="section">
         {props.title}
-      </Text>
+      </Heading>
       <View class="gap-1.5">{props.children}</View>
     </View>
   );
@@ -401,11 +402,11 @@ export function Inspector(props: { compact?: boolean; closeButtonRef?: (ref: Vie
     <If when={inspectorOpen()}>
       <View class={props.compact ? "h-full w-full border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
         <View class={`h-11 shrink-0 flex-row items-center justify-between gap-1 border-b border-border-subtle ${props.compact ? "px-2" : "px-3"}`} style={{ minHeight: 44 }}>
-          <View class="min-w-0 flex-1 flex-row items-center">
+          <Scroll horizontal class="min-w-0 flex-1" contentClass="flex-row items-center">
             <Tabs
               orientation="horizontal"
               accessibilityLabel="审阅标签页"
-              class="w-full flex-row items-center gap-0.5"
+              class="min-w-full flex-row items-center gap-0.5"
               indicatorClass="bottom-0 h-[2px] bg-foreground"
             >
               {REVIEW_TABS.map((tab) => {
@@ -423,7 +424,7 @@ export function Inspector(props: { compact?: boolean; closeButtonRef?: (ref: Vie
                   >
                     <Icon
                       name={tab.icon}
-                      size={tab.icon === "diff" ? "md" : "xs"}
+                      size="xs"
                       tone={active() ? "default" : tab.icon === "diff" ? "inherit" : "muted"}
                     />
                     <Text
@@ -438,7 +439,7 @@ export function Inspector(props: { compact?: boolean; closeButtonRef?: (ref: Vie
                 );
               })}
             </Tabs>
-          </View>
+          </Scroll>
           <Button
             ref={(el) => props.closeButtonRef?.(el)}
             variant="ghost"

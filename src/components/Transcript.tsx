@@ -1,4 +1,4 @@
-import { effect, horizontalSizeClass, keymap, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, horizontalSizeClass, keymap, Scroll, signal, Text, View } from "nsh";
 import type { InputRef, KeyEvent, ScrollEvent, ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS } from "../copy";
@@ -38,27 +38,38 @@ import {
   createThread,
   focusComposer,
   hasTranscriptContent,
+  historyItems,
   isBotSessionActive,
   isBusy,
   isLoadingEarlierSession,
+  liveAssistantItem,
+  liveReasoningItem,
   liveSubAgentsForActive,
   loadEarlierSessionPage,
   openBotSession,
   openNewThreadDialog,
   openReview,
   openSettings,
+  optimisticUserItem,
   retryLastTurn,
   scrollToBottomTick,
   showLiveWorking,
   snapshots,
-  transcriptItems,
   transcriptSearchOpen,
   type TranscriptItem,
 } from "../store";
 import { elevatedShadow, focusRingClass, motionClasses, subtleShadow, textClasses } from "../theme";
 import { showToast } from "../toast";
-import { findTranscriptMatches, stepSearchIndex } from "../transcript-actions";
+import {
+  findTranscriptMatches,
+  type GroupedTranscriptEntry,
+  groupTranscriptEntries,
+  mergeGroupedTranscriptTail,
+  stepSearchIndex,
+  type TraceStep,
+} from "../transcript-actions";
 import { Button } from "../ui/button";
+import { Heading } from "../ui/heading";
 import { Icon, type IconName } from "../ui/icon";
 import { BotDispatchCard, BotManagedStrip, DispatcherNoticeCard } from "./transcript/BotCards";
 import {
@@ -130,39 +141,6 @@ const BOT_STARTER_PROMPTS: readonly StarterCard[] = [
     prompt: "汇总所有已分发会话的最新进度",
   },
 ];
-
-type TraceStep = Extract<TranscriptItem, { kind: "reasoning" | "tool_group" }>;
-type GroupedTranscriptEntry =
-  | { id: string; kind: "single"; item: TranscriptItem }
-  | { id: string; kind: "trace"; steps: readonly TraceStep[] };
-
-function groupTranscriptEntries(items: readonly TranscriptItem[]): readonly GroupedTranscriptEntry[] {
-  const entries: GroupedTranscriptEntry[] = [];
-  let traceBuffer: TraceStep[] = [];
-
-  const flushTrace = () => {
-    if (traceBuffer.length === 0) return;
-    // Always use a stable `trace:<firstId>` key so adding a 2nd step after a live
-    // reasoning/tool item never remounts the existing step.
-    entries.push({
-      id: `trace:${traceBuffer[0]!.id}`,
-      kind: "trace",
-      steps: traceBuffer,
-    });
-    traceBuffer = [];
-  };
-
-  for (const item of items) {
-    if (item.kind === "reasoning" || item.kind === "tool_group") {
-      traceBuffer.push(item);
-    } else {
-      flushTrace();
-      entries.push({ id: item.id, kind: "single", item });
-    }
-  }
-  flushTrace();
-  return entries;
-}
 
 function TraceStepRow(props: { step: TraceStep; first: boolean }) {
   // Branch via plain `if` outside JSX so NSH mounts the child once per key and
@@ -379,13 +357,13 @@ function EmptyTranscript() {
           <View class="size-12 items-center justify-center rounded-(--radius-xl) border border-border-subtle bg-surface-soft">
             <Icon name={isBot() ? "bot" : hasSession() ? "sparkles" : "layers"} size="lg" tone={isBot() ? "accent" : "default"} />
           </View>
-          <Text class={textClasses.heading} style={{ textAlign: "center" }}>
+          <Heading level={2} variant="heading" style={{ textAlign: "center" }}>
             {isBot()
               ? "调度中心"
               : hasSession()
                 ? (activeSnapshot()?.title ?? "新线程")
                 : "Forge NSH"}
-          </Text>
+          </Heading>
         </View>
 
         <If when={needsProviderConfig()}>
@@ -518,9 +496,23 @@ export function Transcript() {
       trailingScrollReserve.set(normalized);
     }
   };
+  const groupedHistoryEntries = computed(() => groupTranscriptEntries(historyItems()));
+  const groupedEntries = computed(() => {
+    const optUser = optimisticUserItem();
+    const reasoning = liveReasoningItem();
+    const assistant = liveAssistantItem();
+    if (!optUser && !reasoning && !assistant) {
+      return groupedHistoryEntries();
+    }
+    const liveTail: TranscriptItem[] = [];
+    if (optUser) liveTail.push(optUser);
+    if (reasoning) liveTail.push(reasoning);
+    if (assistant) liveTail.push(assistant);
+    return mergeGroupedTranscriptTail(groupedHistoryEntries(), liveTail);
+  });
   const collectAnchorCandidates = (offsetY: number): readonly PrependRowAnchorCandidate[] => {
     const paddingTop = isRegular() ? 24 : 16;
-    const entries = groupTranscriptEntries(transcriptItems());
+    const entries = groupedEntries();
     const durableIndices: number[] = [];
     let firstVisiblePos = -1;
     for (let i = 0; i < entries.length; i += 1) {
@@ -784,7 +776,7 @@ export function Transcript() {
     }
   });
   effect(() => {
-    transcriptItems();
+    groupedEntries();
     showLiveWorking();
     activeRun().activity;
     activeRun().currentTool;
@@ -797,15 +789,15 @@ export function Transcript() {
   let searchInputRef: InputRef | undefined;
   const searchQuery = signal("");
   const searchMatchIndex = signal(0);
-  const groupedEntries = () => groupTranscriptEntries(transcriptItems());
-  const searchMatches = () =>
-    transcriptSearchOpen() ? findTranscriptMatches(groupedEntries(), searchQuery()) : [];
-  const activeSearchEntryId = () => {
+  const searchMatches = computed(() =>
+    transcriptSearchOpen() ? findTranscriptMatches(groupedEntries(), searchQuery()) : [],
+  );
+  const activeSearchEntryId = computed(() => {
     const matches = searchMatches();
     if (matches.length === 0) return undefined;
     const idx = Math.max(0, Math.min(searchMatchIndex(), matches.length - 1));
     return matches[idx]?.entryId;
-  };
+  });
   const scrollToSearchEntry = (entryId: string | undefined) => {
     if (!entryId) return;
     const paddingTop = isRegular() ? 24 : 16;

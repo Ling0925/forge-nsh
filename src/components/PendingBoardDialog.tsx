@@ -25,7 +25,7 @@ import {
 } from "../store";
 import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
 import { buildTriageGroups, type TriageItem } from "../triage-model";
-import { Button, Icon, ModalDialog } from "../ui";
+import { Button, Heading, Icon, ModalDialog } from "../ui";
 
 function outboxLabel(kind: string): string {
   switch (kind) {
@@ -178,7 +178,7 @@ export function PendingBoardDialog() {
         <View class="flex-row items-center justify-between gap-3">
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
             <Icon name="kanban" size="md" tone="muted" />
-            <Text class={textClasses.heading}>待处理 / 看板</Text>
+            <Heading level={2} variant="heading">待处理 / 看板</Heading>
             <If when={triage().totalCount > 0}>
               <Text class="rounded-(--radius-sm) border border-border-subtle bg-surface-soft px-2 py-0.5 font-mono text-[12px] font-medium leading-4 text-muted-foreground tabular-nums">
                 {triage().totalCount}
@@ -241,9 +241,9 @@ export function PendingBoardDialog() {
           {/* 等待确认 (blocked) */}
           <If when={triage().blocked.length > 0}>
             <View class="gap-1.5">
-              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
+              <Heading level={3} variant="section" tone="muted" class="tabular-nums">
                 等待确认 ({triage().blocked.length})
-              </Text>
+              </Heading>
               <View>
                 <Each of={triage().blocked} key={(item) => item.key}>
                   {(item, index) => (
@@ -303,9 +303,9 @@ export function PendingBoardDialog() {
           {/* 待查看 (done) */}
           <If when={triage().done.length > 0}>
             <View class="gap-1.5">
-              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
+              <Heading level={3} variant="section" tone="muted" class="tabular-nums">
                 待查看 ({triage().done.length})
-              </Text>
+              </Heading>
               <View>
                 <Each of={triage().done} key={(item) => item.key}>
                   {(item, index) => (
@@ -356,9 +356,9 @@ export function PendingBoardDialog() {
           {/* 运行中 (working) */}
           <If when={triage().working.length > 0}>
             <View class="gap-1.5">
-              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
+              <Heading level={3} variant="section" tone="muted" class="tabular-nums">
                 运行中 ({triage().working.length})
-              </Text>
+              </Heading>
               <View>
                 <Each of={triage().working} key={(item) => item.key}>
                   {(item, index) => (
@@ -406,9 +406,9 @@ export function PendingBoardDialog() {
           {/* 建议与外发审批 */}
           <If when={pendingSuggestions().length > 0}>
             <View class="gap-1.5">
-              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
+              <Heading level={3} variant="section" tone="muted" class="tabular-nums">
                 超级代理建议 ({pendingSuggestions().length})
-              </Text>
+              </Heading>
               <View>
                 <Each of={pendingSuggestions()} key={(item) => item.id}>
                   {(item, index) => (
@@ -453,9 +453,9 @@ export function PendingBoardDialog() {
 
           <If when={pendingOutbox().length > 0}>
             <View class="gap-1.5">
-              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
+              <Heading level={3} variant="section" tone="muted" class="tabular-nums">
                 待审批外发操作 ({pendingOutbox().length})
-              </Text>
+              </Heading>
               <View>
                 <Each of={pendingOutbox()} key={(item) => item.id}>
                   {(item, index) => (

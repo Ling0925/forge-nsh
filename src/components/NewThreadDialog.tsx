@@ -24,7 +24,7 @@ import {
   workspace,
 } from "../store";
 import { elevatedShadow, focusRingClass, motionClasses, subtleShadow, textClasses } from "../theme";
-import { Badge, Button, Icon, ModalDialog, SegmentedControl } from "../ui";
+import { Badge, Button, Heading, Icon, ModalDialog, SegmentedControl } from "../ui";
 
 const ISOLATION_OPTIONS: readonly { value: ThreadIsolation; label: string }[] = [
   { value: "worktree", label: "独立工作树" },
@@ -180,7 +180,7 @@ export function NewThreadDialog() {
         style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-2">
-          <Text class={textClasses.heading}>新建线程</Text>
+          <Heading level={2} variant="heading">新建线程</Heading>
           <Button variant="ghost" size="icon" onPress={close} accessibilityLabel="关闭新建线程窗口">
             <Icon name="close" size="sm" tone="muted" />
           </Button>

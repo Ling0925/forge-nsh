@@ -150,7 +150,9 @@ import {
   resolveFailureRetryInput,
   type RunAttemptInputState,
   type TranscriptItem,
+  type UserTranscriptItem,
 } from "./transcript";
+import { buildHistoryMetadataIndex, type HistoryMetadataIndex } from "./transcript-actions";
 import { showToast } from "./toast";
 
 export type {
@@ -4358,6 +4360,33 @@ export const historyItems = computed<readonly TranscriptItem[]>(() => {
   return built;
 });
 
+export const historyMetadataIndex = computed<HistoryMetadataIndex>(() =>
+  buildHistoryMetadataIndex(historyItems()),
+);
+
+export const optimisticUserItem = computed<UserTranscriptItem | undefined>(() => {
+  const run = activeRun();
+  const opt = run.optimisticUserMessage;
+  if (!opt) return undefined;
+  const { lastUserText } = historyMetadataIndex();
+  const alreadyInHistory = Boolean(
+    lastUserText !== undefined &&
+    lastUserText.trim() === opt.text.trim() &&
+    snapshotTotalMessages(activeSnapshot()) > opt.baselineMessages,
+  );
+  if (alreadyInHistory) return undefined;
+  const sessionId = activeSessionId() ?? "live";
+  return {
+    id: `${sessionId}:user-${opt.baselineMessages}`,
+    kind: "user",
+    text: opt.text,
+    ...(opt.timestamp ? { timestamp: opt.timestamp } : {}),
+    ...(opt.attachments ? { attachments: opt.attachments } : {}),
+    optimistic: true,
+    animateEnter: true,
+  };
+});
+
 export const liveReasoningItem = computed<ReasoningTranscriptItem | undefined>(() => {
   const sessionId = activeSessionId();
   if (!sessionId) return undefined;
@@ -4371,17 +4400,8 @@ export const liveReasoningItem = computed<ReasoningTranscriptItem | undefined>((
     : run.streamingMessageIndex !== undefined
       ? `${sessionId}:reasoning-${run.streamingMessageIndex}`
       : `${sessionId}:live-reasoning`;
-  const history = historyItems();
-  // O(1)-alloc reverse scan: suppress if already committed into historyItems with matching id or trailing reasoning.
-  let lastReasoning: ReasoningTranscriptItem | undefined;
-  for (let i = history.length - 1; i >= 0; i -= 1) {
-    const item = history[i];
-    if (!item) continue;
-    if (item.id === id) return undefined;
-    if (lastReasoning === undefined && item.kind === "reasoning") {
-      lastReasoning = item;
-    }
-  }
+  const { itemIds, lastReasoning } = historyMetadataIndex();
+  if (itemIds.has(id)) return undefined;
   if (run.streamingSettling && lastReasoning && lastReasoning.text.trim() === trimmed) {
     return undefined;
   }
@@ -4410,17 +4430,8 @@ export const liveAssistantItem = computed<AssistantTranscriptItem | undefined>((
     : run.streamingMessageIndex !== undefined
       ? `${sessionId}:assistant-${run.streamingMessageIndex}`
       : `${sessionId}:live-assistant`;
-  const history = historyItems();
-  // O(1)-alloc reverse scan: suppress if already committed into historyItems with matching id or trailing assistant message.
-  let lastAssistant: AssistantTranscriptItem | undefined;
-  for (let i = history.length - 1; i >= 0; i -= 1) {
-    const item = history[i];
-    if (!item) continue;
-    if (item.id === id) return undefined;
-    if (lastAssistant === undefined && item.kind === "assistant") {
-      lastAssistant = item;
-    }
-  }
+  const { itemIds, lastAssistant } = historyMetadataIndex();
+  if (itemIds.has(id)) return undefined;
   if (run.streamingSettling && lastAssistant && lastAssistant.text.trim() === trimmed) {
     return undefined;
   }
@@ -4440,39 +4451,12 @@ export const liveAssistantItem = computed<AssistantTranscriptItem | undefined>((
 /** Unified transcript list keeping stable keys across optimistic -> live -> persisted handoffs. */
 export const transcriptItems = computed<readonly TranscriptItem[]>(() => {
   const base = historyItems();
-  const run = activeRun();
-  const opt = run.optimisticUserMessage;
+  const optUser = optimisticUserItem();
   const reasoning = liveReasoningItem();
   const assistant = liveAssistantItem();
-  if (!opt && !reasoning && !assistant) return base;
+  if (!optUser && !reasoning && !assistant) return base;
   const items = [...base];
-  const sessionId = activeSessionId() ?? "live";
-  if (opt) {
-    let lastUserText: string | undefined;
-    for (let i = base.length - 1; i >= 0; i -= 1) {
-      const item = base[i];
-      if (item && item.kind === "user") {
-        lastUserText = item.text;
-        break;
-      }
-    }
-    const alreadyInHistory = Boolean(
-      lastUserText !== undefined &&
-      lastUserText.trim() === opt.text.trim() &&
-      snapshotTotalMessages(activeSnapshot()) > opt.baselineMessages,
-    );
-    if (!alreadyInHistory) {
-      items.push({
-        id: `${sessionId}:user-${opt.baselineMessages}`,
-        kind: "user",
-        text: opt.text,
-        ...(opt.timestamp ? { timestamp: opt.timestamp } : {}),
-        ...(opt.attachments ? { attachments: opt.attachments } : {}),
-        optimistic: true,
-        animateEnter: true,
-      });
-    }
-  }
+  if (optUser) items.push(optUser);
   if (reasoning) items.push(reasoning);
   if (assistant) items.push(assistant);
   return items;
@@ -4484,7 +4468,10 @@ export const showLiveWorking = computed(() =>
 );
 
 export const hasTranscriptContent = computed(() =>
-  transcriptItems().length > 0 ||
+  historyItems().length > 0 ||
+  optimisticUserItem() !== undefined ||
+  liveReasoningItem() !== undefined ||
+  liveAssistantItem() !== undefined ||
   showLiveWorking() ||
   activeSnapshot()?.transcript?.hasMore === true
 );
