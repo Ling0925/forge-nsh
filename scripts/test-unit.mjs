@@ -2999,7 +2999,7 @@ describe("Theme token WCAG 2.2 AA contrast", () => {
 
     assert.ok(switchSrc.includes("bg-primary-foreground"), "Switch thumb should use bg-primary-foreground");
     assert.ok(!otpSrc.includes("outline-ring/40"), "OtpCodeInput must not use translucent focus:outline-ring/40");
-    assert.ok(otpSrc.includes("focus:outline-ring"), "OtpCodeInput must use opaque focus:outline-ring");
+    assert.ok(otpSrc.includes("focusRingClass"), "OtpCodeInput must use shared opaque focusRingClass");
     assert.ok(!segmentedSrc.includes("border-border-subtle"), "SegmentedControl must not use border-border-subtle on track/active pill");
     assert.ok(!progressSrc.includes("border-border-subtle"), "ProgressBar track must not use border-border-subtle");
     assert.ok(buttonSrc.includes("enabled:active:text-foreground"), "Ghost Button pressed state should enforce foreground text");

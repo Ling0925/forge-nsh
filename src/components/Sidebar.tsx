@@ -494,7 +494,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
             accessibilityLabel={props.compact ? "关闭侧边栏" : "收起侧边栏"}
             tooltip={props.compact ? "关闭侧边栏" : "收起侧边栏 (⌘B)"}
           >
-            <Icon name="panel-left" size="md" tone="inherit" />
+            <Icon name="panel-left" size="sm" tone="inherit" />
           </Button>
           <Button
             variant="ghost"
@@ -505,7 +505,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
             accessibilityLabel="后退到上一个线程"
             tooltip="后退"
           >
-            <Icon name="chevron-left" size="md" tone="inherit" />
+            <Icon name="chevron-left" size="sm" tone="inherit" />
           </Button>
           <Button
             variant="ghost"
