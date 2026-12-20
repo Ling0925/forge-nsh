@@ -1448,3 +1448,123 @@ describe("PTY bridge lifecycle and terminal bytes", () => {
     assert.ok(staleClient.messages[0].offset > afterDeltaOffset + 256 * 1024);
   });
 });
+
+describe("Project script discovery and argv execution", () => {
+  it("filters unsafe package.json script keys and returns validated argv arrays across runners and Makefile", async (t) => {
+    const runners = [
+      { lockFile: null, expectedRunner: "npm", expectedArgv: (name) => ["npm", "run", "--", name] },
+      { lockFile: "pnpm-lock.yaml", expectedRunner: "pnpm", expectedArgv: (name) => ["pnpm", "run", "--", name] },
+      { lockFile: "yarn.lock", expectedRunner: "yarn", expectedArgv: (name) => ["yarn", "run", name] },
+      { lockFile: "bun.lock", expectedRunner: "bun", expectedArgv: (name) => ["bun", "run", "--", name] },
+    ];
+
+    for (const { lockFile, expectedRunner, expectedArgv } of runners) {
+      const { launchWorkspace, gitService } = await workspaceFixture(t);
+      if (lockFile) await writeFile(join(launchWorkspace, lockFile), "");
+      await writeFile(join(launchWorkspace, "package.json"), JSON.stringify({
+        name: "script-discovery-fixture",
+        scripts: {
+          dev: "echo dev",
+          "build:web": "echo build-web",
+          "test:unit": "echo test-unit",
+          "lint/check": "echo lint-check",
+          "v1.0_release": "echo release",
+          "pkg@1": "echo pkg",
+          "-bad-flag": "true",
+          "--evil": "true",
+          "check; touch /tmp/pwn #": "true",
+          "cmd$(whoami)": "true",
+          "back`tick`": "true",
+          "has space": "true",
+          "pipe|cat": "true",
+          "ctrl\nline": "true",
+          "nul\0byte": "true",
+          "   ": "true",
+          "": "true",
+        },
+      }));
+      await writeFile(join(launchWorkspace, "Makefile"), [
+        ".PHONY: test",
+        "build-all: deps",
+        "\t@echo build",
+        "check_1.0:",
+        "\t@echo check",
+        "bad;target:",
+        "\t@echo bad",
+      ].join("\n"));
+
+      const result = await gitService.discoverScripts({ path: launchWorkspace });
+      assert.equal(result.runner, expectedRunner);
+      const pkgScripts = result.scripts.filter((s) => s.source === "package.json");
+      assert.deepEqual(
+        pkgScripts.map((s) => s.name),
+        ["dev", "build:web", "test:unit", "lint/check", "v1.0_release", "pkg@1"],
+      );
+      for (const script of pkgScripts) {
+        assert.deepEqual(script.argv, expectedArgv(script.name));
+      }
+
+      const makeScripts = result.scripts.filter((s) => s.source === "Makefile");
+      assert.deepEqual(makeScripts.map((s) => s.name), ["make build-all", "make check_1.0"]);
+      assert.deepEqual(makeScripts.map((s) => s.argv), [
+        ["make", "--", "build-all"],
+        ["make", "--", "check_1.0"],
+      ]);
+    }
+  });
+
+  it("blocks shell metacharacter script keys from creating a canary file and runs valid scripts via argv", { timeout: 10000 }, async (t) => {
+    const config = await workspaceFixture(t);
+    const { launchWorkspace, gitService } = config;
+    const canaryFile = join(launchWorkspace, "canary-pwned");
+    const payloadKey = `check; touch ${canaryFile} #`;
+
+    await writeFile(join(launchWorkspace, "package.json"), JSON.stringify({
+      name: "canary-fixture",
+      scripts: {
+        [payloadKey]: "true",
+        "build:web": "echo BUILD_WEB_OK",
+      },
+    }));
+
+    const events = new EventEmitter();
+    const ptyManager = createPtyManager({
+      ...config,
+      onFleetEvent: ({ pane }) => {
+        if (pane?.exited) events.emit(`exit:${pane.id}`, pane);
+      },
+    });
+    t.after(() => ptyManager.disposeAll());
+
+    const handler = createControlPlaneHandler({ gitService, ptyManager, securityHeaders: () => ({}) });
+    const scriptsRes = await callControl(handler, "/api/git/scripts", { path: launchWorkspace });
+    assert.equal(scriptsRes.status, 200);
+    assert.equal(scriptsRes.body.scripts.some((s) => s.name === payloadKey), false);
+
+    const validScript = scriptsRes.body.scripts.find((s) => s.name === "build:web");
+    assert.ok(validScript);
+    assert.deepEqual(validScript.argv, ["npm", "run", "--", "build:web"]);
+
+    for (const script of scriptsRes.body.scripts) {
+      const spawnRes = await callControl(handler, "/api/pty/panes/spawn", {
+        cwd: launchWorkspace,
+        workspace: launchWorkspace,
+        argv: script.argv,
+        title: script.name,
+      });
+      assert.equal(spawnRes.status, 200);
+      const paneId = spawnRes.body.pane.id;
+      const pane = ptyManager.listPanes().find((p) => p.id === paneId);
+      if (!pane?.exited) {
+        await once(events, `exit:${paneId}`);
+      }
+      const exitedPane = ptyManager.listPanes().find((p) => p.id === paneId);
+      assert.equal(exitedPane?.exitCode, 0);
+      if (script.name === "build:web") {
+        assert.match(ptyManager.readTail(paneId, 50), /BUILD_WEB_OK/);
+      }
+    }
+
+    await assert.rejects(lstat(canaryFile), { code: "ENOENT" });
+  });
+});

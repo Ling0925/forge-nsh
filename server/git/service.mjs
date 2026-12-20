@@ -1107,14 +1107,17 @@ export function createGitService({
       }
     }
 
+    const SAFE_PACKAGE_SCRIPT_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,79}$/;
+
     try {
       const rawPkg = await readWorkspaceFile("package.json");
       const pkg = JSON.parse(rawPkg);
-      if (pkg?.scripts && typeof pkg.scripts === "object") {
+      if (pkg?.scripts && typeof pkg.scripts === "object" && !Array.isArray(pkg.scripts)) {
         for (const [name, cmd] of Object.entries(pkg.scripts)) {
-          if (typeof cmd !== "string" || !name.trim()) continue;
+          if (typeof cmd !== "string" || !SAFE_PACKAGE_SCRIPT_NAME.test(name)) continue;
           const invoke = runner === "npm" ? `npm run ${name}` : `${runner} ${name}`;
-          scripts.push({ name, command: invoke, detail: cmd.slice(0, 120), source: "package.json" });
+          const argv = runner === "yarn" ? ["yarn", "run", name] : [runner, "run", "--", name];
+          scripts.push({ name, command: invoke, argv, detail: cmd.slice(0, 120), source: "package.json" });
         }
       }
     } catch {
@@ -1130,7 +1133,13 @@ export function createGitService({
         const target = match[1];
         if (target.startsWith(".") || seen.has(target)) continue;
         seen.add(target);
-        scripts.push({ name: `make ${target}`, command: `make ${target}`, detail: "Makefile target", source: "Makefile" });
+        scripts.push({
+          name: `make ${target}`,
+          command: `make ${target}`,
+          argv: ["make", "--", target],
+          detail: "Makefile target",
+          source: "Makefile",
+        });
       }
     } catch {
       // No Makefile
