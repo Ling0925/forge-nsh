@@ -332,6 +332,34 @@ describe("transcript-actions.ts: in-transcript search matching & index stepping"
     assert.equal(mod.stepSearchIndex(-1, 3, 1), 0);
     assert.equal(mod.stepSearchIndex(-1, 3, -1), 2);
   });
+
+  it("groups history and merges live tail while preserving trace:<firstId> keys and history metadata index", async () => {
+    const mod = await import("../src/transcript-actions.ts");
+    const history = [
+      { id: "s1:user-0", kind: "user", text: "Check build" },
+      { id: "s1:r1", kind: "reasoning", text: "Step 1", charCount: 6 },
+      {
+        id: "s1:t1",
+        kind: "tool_group",
+        calls: [{ id: "c1", name: "read_file", label: "读取", icon: "file", category: "read", summary: "a.ts", status: "done" }],
+      },
+    ];
+    const liveReasoning = { id: "s1:r2", kind: "reasoning", text: "Step 2", charCount: 6, live: true };
+    const liveAssistant = { id: "s1:a1", kind: "assistant", text: "All green", live: true };
+
+    const groupedHistory = mod.groupTranscriptEntries(history);
+    const merged = mod.mergeGroupedTranscriptTail(groupedHistory, [liveReasoning, liveAssistant]);
+    assert.deepEqual(merged, mod.groupTranscriptEntries([...history, liveReasoning, liveAssistant]));
+    assert.equal(merged[0], groupedHistory[0]);
+    assert.equal(merged[1].id, "trace:s1:r1");
+    assert.equal(merged[1].steps.length, 3);
+
+    const index = mod.buildHistoryMetadataIndex(history);
+    assert.equal(index.itemIds.has("s1:t1"), true);
+    assert.equal(index.lastUserText, "Check build");
+    assert.equal(index.lastReasoning.id, "s1:r1");
+    assert.equal(index.lastAssistant, undefined);
+  });
 });
 
 describe("Track B UI wiring & Design Guardrails (MessageRows, ToolActivity, Transcript)", () => {
