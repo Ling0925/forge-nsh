@@ -57,6 +57,7 @@ import {
 import { elevatedShadow, focusRingClass, motionClasses, subtleShadow, textClasses } from "../theme";
 import { findTranscriptMatches, stepSearchIndex } from "../transcript-actions";
 import { Button } from "../ui/button";
+import { Disclosure } from "../ui/disclosure";
 import { Icon, type IconName } from "../ui/icon";
 import { BotDispatchCard, BotManagedStrip, DispatcherNoticeCard } from "./transcript/BotCards";
 import {
@@ -229,12 +230,39 @@ function PlanStrip() {
     <If when={plan() !== undefined && totalCount() > 0}>
       <View class="mx-auto w-full max-w-[780px] px-4 pt-2">
         <View class="rounded-(--radius-xl) border border-border-subtle bg-surface-soft/60 px-3.5 py-2">
-          <BaseButton
-            onPress={() => expanded.update((v) => !v)}
+          <Disclosure
+            open={expanded()}
+            onToggle={() => expanded.update((v) => !v)}
             accessibilityLabel="展开或收起任务计划"
-            class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) ${
+            triggerClass={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) ${
               horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
             } ${focusRingClass}`}
+            content={(
+              <View class="gap-1.5 pt-2">
+                <Each of={plan()?.steps ?? []} key={(step, idx) => `${idx}-${step.step}`}>
+                  {(step) => (
+                    <View class="flex-row items-start gap-2">
+                      <View
+                        class={`mt-1.5 size-1.5 shrink-0 rounded-full ${
+                          step().status === "completed"
+                            ? "bg-success"
+                            : step().status === "in_progress"
+                              ? "bg-primary animate-pulse motion-reduce:animate-none"
+                              : "bg-muted-foreground/40"
+                        }`}
+                      />
+                      <Text
+                        class={`min-w-0 flex-1 text-[12px] leading-4 ${
+                          step().status === "completed" ? "text-muted-foreground" : "text-foreground"
+                        }`}
+                      >
+                        {step().step}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            )}
           >
             <View class="min-w-0 flex-1 flex-row items-center gap-2">
               <Icon name="compass" size="xs" tone="accent" />
@@ -251,33 +279,7 @@ function PlanStrip() {
               </If>
             </View>
             <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
-          </BaseButton>
-          <If when={expanded()}>
-            <View class="gap-1.5 pt-2">
-              <Each of={plan()?.steps ?? []} key={(step, idx) => `${idx}-${step.step}`}>
-                {(step) => (
-                  <View class="flex-row items-start gap-2">
-                    <View
-                      class={`mt-1.5 size-1.5 shrink-0 rounded-full ${
-                        step().status === "completed"
-                          ? "bg-success"
-                          : step().status === "in_progress"
-                            ? "bg-primary animate-pulse motion-reduce:animate-none"
-                            : "bg-muted-foreground/40"
-                      }`}
-                    />
-                    <Text
-                      class={`min-w-0 flex-1 text-[12px] leading-4 ${
-                        step().status === "completed" ? "text-muted-foreground" : "text-foreground"
-                      }`}
-                    >
-                      {step().step}
-                    </Text>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </If>
+          </Disclosure>
         </View>
       </View>
     </If>

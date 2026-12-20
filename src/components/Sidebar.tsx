@@ -1,5 +1,5 @@
 import { colorScheme, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Button as BaseButton, Input } from "nsh/base";
+import { Button as BaseButton, Input, Toggle, ToggleGroup } from "nsh/base";
 import { ARIA_LABELS, ariaQuickSettleThread } from "../copy";
 import { aggregateSessionChanges, attentionDotClass, workspaceDisplayName } from "../fleet";
 import type { SessionSummary } from "../protocol";
@@ -66,7 +66,7 @@ import {
   resolveWorkspaceCardDiffStat,
   type SidebarQuickFilterMode,
 } from "../triage-model";
-import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Disclosure, Icon, registerFocusTarget, RowContextMenu, Tab, Tabs } from "../ui";
 
 function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   const att = attentionFor(session);
@@ -303,6 +303,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
       ? (isDark() ? "border border-border-subtle bg-surface-raised" : "border border-border-subtle bg-background")
       : "border border-transparent bg-transparent hover:bg-surface-hover";
 
+  const stageTabRefs = new Map<SidebarMode, ViewRef>();
   const activeMode = (): SidebarMode => {
     if (stageMode() === "terminal" || isPtyThread(activeSessionId())) return "terminal";
     if (isBotSessionActive()) return "dispatcher";
@@ -573,14 +574,28 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           />
         </View>
 
-        <View
-          class="w-full flex-row items-center gap-1 rounded-(--radius-lg) border border-border-subtle/70 bg-surface-inset p-1"
-          role="tablist"
+        <Tabs
+          items={[
+            { id: "workbench" as const },
+            { id: "terminal" as const },
+            { id: "dispatcher" as const, disabled: botOpening() || connectionState() !== "online" },
+          ]}
+          activeId={activeMode()}
+          onSelect={(mode) => {
+            if (mode === "workbench") switchToWorkbench();
+            else if (mode === "terminal") switchToTerminal();
+            else switchToDispatcher();
+          }}
+          orientation="horizontal"
           accessibilityLabel="主舞台模式切换"
+          getTabRef={(id) => stageTabRefs.get(id)}
+          class="w-full flex-row items-center gap-1 rounded-(--radius-lg) border border-border-subtle/70 bg-surface-inset p-1"
         >
-          <BaseButton
-            role="tab"
+          <Tab
+            ref={(el) => { stageTabRefs.set("workbench", el); }}
             selected={activeMode() === "workbench"}
+            tabId="main-stage-tab-workbench"
+            controls="main-stage-panel"
             onPress={switchToWorkbench}
             accessibilityLabel="工作台模式"
             class={`min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
@@ -597,11 +612,13 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
             >
               工作台
             </Text>
-          </BaseButton>
+          </Tab>
 
-          <BaseButton
-            role="tab"
+          <Tab
+            ref={(el) => { stageTabRefs.set("terminal", el); }}
             selected={activeMode() === "terminal"}
+            tabId="main-stage-tab-terminal"
+            controls="main-stage-panel"
             onPress={switchToTerminal}
             accessibilityLabel="终端模式"
             class={`min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
@@ -618,11 +635,13 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
             >
               终端
             </Text>
-          </BaseButton>
+          </Tab>
 
-          <BaseButton
-            role="tab"
+          <Tab
+            ref={(el) => { stageTabRefs.set("dispatcher", el); }}
             selected={activeMode() === "dispatcher"}
+            tabId="main-stage-tab-dispatcher"
+            controls="main-stage-panel"
             disabled={botOpening() || connectionState() !== "online"}
             onPress={switchToDispatcher}
             accessibilityLabel="调度中心模式"
@@ -645,8 +664,8 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
             >
               调度中心
             </Text>
-          </BaseButton>
-        </View>
+          </Tab>
+        </Tabs>
 
         <BaseButton
           ref={(el) => { pendingBoardBtnRef = el; }}
@@ -860,10 +879,15 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           </If>
         </View>
 
-        <View class="flex-row items-center gap-1 rounded-(--radius-lg) border border-border-subtle/70 bg-surface-inset p-1">
-          <BaseButton
-            selected={filterMode() === "all"}
-            onPress={() => filterMode.set("all")}
+        <ToggleGroup
+          accessibilityLabel="线程筛选"
+          class="flex-row items-center gap-1 rounded-(--radius-lg) border border-border-subtle/70 bg-surface-inset p-1"
+        >
+          <Toggle
+            pressed={filterMode() === "all"}
+            onChange={(event) => {
+              if (event.pressed || filterMode() !== "all") filterMode.set("all");
+            }}
             accessibilityLabel={ARIA_LABELS.sidebarFilterAll}
             class={`flex-1 items-center justify-center rounded-(--radius) px-1.5 ${
               props.compact ? "min-h-9" : "min-h-8"
@@ -877,10 +901,12 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
             >
               全部
             </Text>
-          </BaseButton>
-          <BaseButton
-            selected={filterMode() === "pending"}
-            onPress={() => filterMode.set("pending")}
+          </Toggle>
+          <Toggle
+            pressed={filterMode() === "pending"}
+            onChange={(event) => {
+              if (event.pressed || filterMode() !== "pending") filterMode.set("pending");
+            }}
             accessibilityLabel={ARIA_LABELS.sidebarFilterPending}
             class={`flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1.5 ${
               props.compact ? "min-h-9" : "min-h-8"
@@ -899,10 +925,12 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
                 {filteredGroups().pendingCount}
               </Text>
             </If>
-          </BaseButton>
-          <BaseButton
-            selected={filterMode() === "draft"}
-            onPress={() => filterMode.set("draft")}
+          </Toggle>
+          <Toggle
+            pressed={filterMode() === "draft"}
+            onChange={(event) => {
+              if (event.pressed || filterMode() !== "draft") filterMode.set("draft");
+            }}
             accessibilityLabel={ARIA_LABELS.sidebarFilterDraft}
             class={`flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1.5 ${
               props.compact ? "min-h-9" : "min-h-8"
@@ -921,8 +949,8 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
                 {filteredGroups().draftCount}
               </Text>
             </If>
-          </BaseButton>
-        </View>
+          </Toggle>
+        </ToggleGroup>
       </View>
 
       {/* 平铺单行 3 段线程列表 */}
@@ -959,12 +987,26 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
 
         <If when={filteredGroups().older.length > 0}>
           <View class="gap-0.5">
-            <BaseButton
-              onPress={() => olderExpanded.update((v) => !v)}
+            <Disclosure
+              open={olderExpanded() || filteredGroups().isFiltered}
+              onToggle={() => olderExpanded.update((v) => !v)}
               accessibilityLabel={`切换以往的对话 (${filteredGroups().older.length})`}
-              class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
+              triggerClass={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
                 isRegular() ? "min-h-8" : "min-h-9"
               } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              content={(
+                <View class="gap-0.5">
+                  <Each of={filteredGroups().older} key={(session) => session.id}>
+                    {(session) => (
+                      <ThreadRow
+                        session={session()}
+                        compact={props.compact}
+                        cardWorkspacePath={currentCard()?.workspacePath}
+                      />
+                    )}
+                  </Each>
+                </View>
+              )}
             >
               <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
                 <Icon
@@ -977,20 +1019,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
               <Text class={`shrink-0 ${textClasses.stat} text-dim-foreground`}>
                 {filteredGroups().older.length}
               </Text>
-            </BaseButton>
-            <If when={olderExpanded() || filteredGroups().isFiltered}>
-              <View class="gap-0.5">
-                <Each of={filteredGroups().older} key={(session) => session.id}>
-                  {(session) => (
-                    <ThreadRow
-                      session={session()}
-                      compact={props.compact}
-                      cardWorkspacePath={currentCard()?.workspacePath}
-                    />
-                  )}
-                </Each>
-              </View>
-            </If>
+            </Disclosure>
           </View>
         </If>
 

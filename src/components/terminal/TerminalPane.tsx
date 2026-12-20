@@ -1,5 +1,5 @@
 import { Clipboard, effect, horizontalSizeClass, type InputRef, type JSX, type KeyEvent, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Button as BaseButton, Input, Terminal, type TerminalRef } from "nsh/base";
+import { Button as BaseButton, Input, Terminal, type TerminalRef, Toggle } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh } from "../../copy";
 import { attentionDotClass } from "../../fleet";
 import {
@@ -71,6 +71,9 @@ export function TerminalPane(props: {
   compactHeader?: boolean;
   unifiedBar?: boolean;
   dockControls?: JSX.Element;
+  splitSide?: "primary" | "secondary";
+  isFocusedSide?: boolean;
+  onFocusSide?: () => void;
 }) {
   let termRef: TerminalRef | undefined;
   let mobileInputRef: InputRef | undefined;
@@ -425,13 +428,44 @@ export function TerminalPane(props: {
           style={{ minHeight: props.unifiedBar ? 36 : isRegular() ? 32 : 36 }}
         >
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane()?.state ?? "idle")}`} />
-            <Text
-              class="text-[12px] font-semibold leading-4 text-terminal-fg"
-              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+            <If
+              when={props.splitSide !== undefined && props.onFocusSide !== undefined}
+              else={(
+                <View class="min-w-0 flex-row items-center gap-2">
+                  <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane()?.state ?? "idle")}`} />
+                  <Text
+                    class="text-[12px] font-semibold leading-4 text-terminal-fg"
+                    style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                  >
+                    {pane()?.title ?? "终端"}
+                  </Text>
+                </View>
+              )}
             >
-              {pane()?.title ?? "终端"}
-            </Text>
+              <Toggle
+                pressed={props.isFocusedSide === true}
+                onChange={() => {
+                  props.onFocusSide?.();
+                  termRef?.focus();
+                }}
+                accessibilityLabel={
+                  props.splitSide === "secondary"
+                    ? `聚焦副分屏窗格 ${pane()?.title ?? "终端"}`
+                    : `聚焦主分屏窗格 ${pane()?.title ?? "终端"}`
+                }
+                class={`min-w-0 flex-row items-center gap-2 rounded-(--radius-sm) px-1.5 py-0.5 ${
+                  isRegular() ? "min-h-8" : "min-h-9"
+                } hover:bg-terminal-border/60 ${motionClasses.color} ${focusRingClass}`}
+              >
+                <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane()?.state ?? "idle")}`} />
+                <Text
+                  class="text-[12px] font-semibold leading-4 text-terminal-fg"
+                  style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                >
+                  {pane()?.title ?? "终端"}
+                </Text>
+              </Toggle>
+            </If>
             <If when={hasFailedExit()}>
               <Badge tone="danger" label={`退出 ${pane()!.exitCode}`} />
             </If>

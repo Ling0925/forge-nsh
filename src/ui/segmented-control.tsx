@@ -32,6 +32,7 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
   return (
     <ToggleGroup
       disabled={props.disabled}
+      accessibilityLabel={props.accessibilityLabel}
       class={`w-fit flex-row items-center gap-1 rounded-(--radius) border border-border bg-surface-inset p-1 ${props.class ?? ""}`}
     >
       {props.options.map((option) => {

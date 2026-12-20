@@ -1,5 +1,5 @@
 import { colorScheme, effect, horizontalSizeClass, type InputRef, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Input } from "nsh/base";
+import { Button as BaseButton, Input, Toggle, ToggleGroup } from "nsh/base";
 import { ARIA_LABELS, ariaToggleModel } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { errorText } from "../format";
@@ -214,60 +214,77 @@ export function NewThreadDialog() {
           />
           <If when={engine() === "pty"}>
             <Scroll horizontal class="w-full min-w-0" contentClass="flex-row gap-1.5">
-              <Each of={ptyPresets()} key={(p) => p.id}>
-                {(preset) => {
-                  const active = () => targetMachine() === "local" && ptyPreset() === preset().id;
-                  return (
-                    <BaseButton
-                      selected={active()}
-                      onPress={() => {
-                        targetMachine.set("local");
-                        ptyPreset.set(preset().id);
-                      }}
-                      class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
-                        active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
-                      }`}
-                    >
-                      <Icon name={preset().isAgent ? "sparkles" : "terminal"} size="xs" tone={active() ? "accent" : "muted"} />
-                      <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-foreground"}`}>
-                        {preset().label}
-                      </Text>
-                    </BaseButton>
-                  );
-                }}
-              </Each>
+              <ToggleGroup accessibilityLabel="终端预设" class="flex-row gap-1.5">
+                <Each of={ptyPresets()} key={(p) => p.id}>
+                  {(preset) => {
+                    const active = () => targetMachine() === "local" && ptyPreset() === preset().id;
+                    return (
+                      <Toggle
+                        pressed={active()}
+                        accessibilityLabel={`终端预设：${preset().label}`}
+                        onChange={(event) => {
+                          if (event.pressed || !active()) {
+                            targetMachine.set("local");
+                            ptyPreset.set(preset().id);
+                          }
+                        }}
+                        class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
+                          active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
+                        }`}
+                      >
+                        <Icon name={preset().isAgent ? "sparkles" : "terminal"} size="xs" tone={active() ? "accent" : "muted"} />
+                        <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-foreground"}`}>
+                          {preset().label}
+                        </Text>
+                      </Toggle>
+                    );
+                  }}
+                </Each>
+              </ToggleGroup>
             </Scroll>
 
             <If when={herdrAvailable() && herdrMachines().length > 0}>
               <View class="gap-1.5 pt-1">
                 <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">目标主机（本机 / 远程 SSH）</Text>
                 <Scroll horizontal class="w-full min-w-0" contentClass="flex-row gap-1.5">
-                  <BaseButton
-                    selected={targetMachine() === "local"}
-                    onPress={() => targetMachine.set("local")}
-                    class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
-                      targetMachine() === "local" ? "bg-surface-hover" : "bg-surface-soft hover:bg-surface-hover"
-                    }`}
-                  >
-                    <Text class={`font-mono text-[12px] leading-4 ${targetMachine() === "local" ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
-                      本机
-                    </Text>
-                  </BaseButton>
-                  <Each of={herdrMachines()} key={(m) => m.id}>
-                    {(m) => (
-                      <BaseButton
-                        selected={targetMachine() === m().id}
-                        onPress={() => targetMachine.set(m().id)}
-                        class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
-                          targetMachine() === m().id ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
-                        }`}
-                      >
-                        <Text class={`font-mono text-[12px] leading-4 ${targetMachine() === m().id ? "font-semibold text-accent-text" : "text-foreground"}`}>
-                          {m().id}
-                        </Text>
-                      </BaseButton>
-                    )}
-                  </Each>
+                  <ToggleGroup accessibilityLabel="目标主机" class="flex-row gap-1.5">
+                    <Toggle
+                      pressed={targetMachine() === "local"}
+                      accessibilityLabel="目标主机：本机"
+                      onChange={(event) => {
+                        if (event.pressed || targetMachine() !== "local") {
+                          targetMachine.set("local");
+                        }
+                      }}
+                      class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
+                        targetMachine() === "local" ? "bg-surface-hover" : "bg-surface-soft hover:bg-surface-hover"
+                      }`}
+                    >
+                      <Text class={`font-mono text-[12px] leading-4 ${targetMachine() === "local" ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
+                        本机
+                      </Text>
+                    </Toggle>
+                    <Each of={herdrMachines()} key={(m) => m.id}>
+                      {(m) => (
+                        <Toggle
+                          pressed={targetMachine() === m().id}
+                          accessibilityLabel={`目标主机：${m().id}`}
+                          onChange={(event) => {
+                            if (event.pressed || targetMachine() !== m().id) {
+                              targetMachine.set(m().id);
+                            }
+                          }}
+                          class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
+                            targetMachine() === m().id ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
+                          }`}
+                        >
+                          <Text class={`font-mono text-[12px] leading-4 ${targetMachine() === m().id ? "font-semibold text-accent-text" : "text-foreground"}`}>
+                            {m().id}
+                          </Text>
+                        </Toggle>
+                      )}
+                    </Each>
+                  </ToggleGroup>
                 </Scroll>
                 <If when={targetMachine() !== "local"}>
                   <Input
@@ -477,28 +494,30 @@ export function NewThreadDialog() {
               </Text>
             </View>
             <Scroll style={{ maxHeight: 108 }} contentClass="flex-row flex-wrap gap-1.5">
-              <Each of={availableModels().slice(0, 16)} key={(m) => m}>
-                {(model) => {
-                  const checked = () => selectedModels().includes(model());
-                  return (
-                    <BaseButton
-                      selected={checked()}
-                      onPress={() => toggleModel(model())}
-                      accessibilityLabel={ariaToggleModel(model())}
-                      class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
-                        checked() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
-                      }`}
-                    >
-                      <If when={checked()}>
-                        <Icon name="check" size="xs" tone="accent" />
-                      </If>
-                      <Text class={`font-mono text-[12px] leading-4 ${checked() ? "font-semibold text-accent-text" : "text-foreground"}`}>
-                        {model()}
-                      </Text>
-                    </BaseButton>
-                  );
-                }}
-              </Each>
+              <ToggleGroup accessibilityLabel="选择参与模型" class="flex-row flex-wrap gap-1.5">
+                <Each of={availableModels().slice(0, 16)} key={(m) => m}>
+                  {(model) => {
+                    const checked = () => selectedModels().includes(model());
+                    return (
+                      <Toggle
+                        pressed={checked()}
+                        onChange={() => toggleModel(model())}
+                        accessibilityLabel={ariaToggleModel(model())}
+                        class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
+                          checked() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
+                        }`}
+                      >
+                        <If when={checked()}>
+                          <Icon name="check" size="xs" tone="accent" />
+                        </If>
+                        <Text class={`font-mono text-[12px] leading-4 ${checked() ? "font-semibold text-accent-text" : "text-foreground"}`}>
+                          {model()}
+                        </Text>
+                      </Toggle>
+                    );
+                  }}
+                </Each>
+              </ToggleGroup>
             </Scroll>
           </View>
         </If>

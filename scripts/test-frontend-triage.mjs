@@ -421,12 +421,16 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
   it("applies GeneralSettings theme changes immediately with clean persistence and preserves Settings accessibility contracts", async () => {
     const generalSrc = await readFile(join(REPO_ROOT, "src/components/settings/GeneralSettings.tsx"), "utf8");
     const settingsSrc = await readFile(join(REPO_ROOT, "src/components/Settings.tsx"), "utf8");
+    const tabsSrc = await readFile(join(REPO_ROOT, "src/ui/tabs.tsx"), "utf8");
     assert.match(generalSrc, /setColorScheme\(nextTheme\)/);
     assert.match(generalSrc, /applyThemePreference\(nextTheme\)/);
     assert.match(generalSrc, /adoptGeneralSettings/);
     assert.match(generalSrc, /<RadioGroup/);
     assert.match(generalSrc, /<Radio/);
-    assert.match(settingsSrc, /role="tab"/);
+    assert.match(settingsSrc, /<Tabs\b/);
+    assert.match(settingsSrc, /<Tab\b/);
+    assert.match(settingsSrc, /<TabPanel\b/);
+    assert.match(tabsSrc, /role="tabpanel"/);
     assert.match(settingsSrc, /if \(settingsSection\(\) !== "provider"\) return undefined;/);
     assert.match(settingsSrc, /setColorScheme\(coreSettings\(\)\?\.theme \?\? "system"\)/);
     assert.equal(/\btext-primary(?!-foreground)\b/.test(generalSrc), false);

@@ -30,6 +30,7 @@ import type { BotDispatchTranscriptItem, DispatcherNoticeTranscriptItem } from "
 import { isExpandableApprovalCommand } from "../../transcript-actions";
 import { Badge, type BadgeTone } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { Disclosure } from "../../ui/disclosure";
 import { Icon } from "../../ui/icon";
 
 function noticeStatusTone(kind: DispatcherNoticeTranscriptItem["notice"]["kind"]): BadgeTone {
@@ -49,10 +50,45 @@ export function BotManagedStrip() {
     <If when={isBotSessionActive() && managed().length > 0}>
       <View class="mx-auto w-full max-w-[780px] px-4 pt-2">
         <View class="rounded-(--radius-xl) border border-border-subtle bg-card px-3.5 py-2">
-          <BaseButton
-            onPress={() => expanded.update((v) => !v)}
+          <Disclosure
+            open={expanded()}
+            onToggle={() => expanded.update((v) => !v)}
             accessibilityLabel={ARIA_LABELS.toggleManagedSessions}
-            class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) ${isRegular() ? "min-h-8" : "min-h-9"} ${focusRingClass}`}
+            triggerClass={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) ${isRegular() ? "min-h-8" : "min-h-9"} ${focusRingClass}`}
+            content={(
+              <View class="gap-1 pt-2">
+                <Each of={managed().slice(0, 12)} key={(s) => s.id}>
+                  {(session) => {
+                    const att = () => attentionFor(session());
+                    const proj = () => projectById(session().projectId);
+                    return (
+                      <BaseButton
+                        onPress={() => void selectSession(session().id)}
+                        accessibilityLabel={ariaOpenManagedTarget(session().title)}
+                        class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover ${isRegular() ? "min-h-8" : "min-h-9"} ${motionClasses.color} ${focusRingClass}`}
+                      >
+                        <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                          <View class={`size-2 shrink-0 rounded-full ${attentionDotClass(att().state)}`} />
+                          <Text
+                            class="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground"
+                            style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                          >
+                            {session().title}
+                          </Text>
+                          <If when={proj() !== undefined}>
+                            <Badge tone="neutral" label={proj()!.name} />
+                          </If>
+                        </View>
+                        <View class="shrink-0 flex-row items-center gap-1.5">
+                          <Text class={`${textClasses.secondary} tabular-nums`}>{att().reason || statusLabel(session().status)}</Text>
+                          <Icon name="arrow-up-right" size="xs" tone="muted" />
+                        </View>
+                      </BaseButton>
+                    );
+                  }}
+                </Each>
+              </View>
+            )}
           >
             <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
               <Icon name="bot" size="xs" tone="default" />
@@ -70,41 +106,7 @@ export function BotManagedStrip() {
               </If>
             </View>
             <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
-          </BaseButton>
-          <If when={expanded()}>
-            <View class="gap-1 pt-2">
-              <Each of={managed().slice(0, 12)} key={(s) => s.id}>
-                {(session) => {
-                  const att = () => attentionFor(session());
-                  const proj = () => projectById(session().projectId);
-                  return (
-                    <BaseButton
-                      onPress={() => void selectSession(session().id)}
-                      accessibilityLabel={ariaOpenManagedTarget(session().title)}
-                      class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover ${isRegular() ? "min-h-8" : "min-h-9"} ${motionClasses.color} ${focusRingClass}`}
-                    >
-                      <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                        <View class={`size-2 shrink-0 rounded-full ${attentionDotClass(att().state)}`} />
-                        <Text
-                          class="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground"
-                          style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-                        >
-                          {session().title}
-                        </Text>
-                        <If when={proj() !== undefined}>
-                          <Badge tone="neutral" label={proj()!.name} />
-                        </If>
-                      </View>
-                      <View class="shrink-0 flex-row items-center gap-1.5">
-                        <Text class={`${textClasses.secondary} tabular-nums`}>{att().reason || statusLabel(session().status)}</Text>
-                        <Icon name="arrow-up-right" size="xs" tone="muted" />
-                      </View>
-                    </BaseButton>
-                  );
-                }}
-              </Each>
-            </View>
-          </If>
+          </Disclosure>
         </View>
       </View>
     </If>
