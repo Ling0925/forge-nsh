@@ -7,10 +7,16 @@ import {
   refreshProviderPresets,
   resetProviderDraft,
 } from "./provider";
+import {
+  adoptSuperAgentSettings,
+  resetSuperAgentDraft,
+  superAgentDirty,
+} from "./super-agent";
 
 export * from "./common";
 export * from "./general";
 export * from "./provider";
+export * from "./super-agent";
 
 /** Load the authoritative settings once when the page opens, then seed clean drafts. */
 export async function prepareSettingsPage(): Promise<void> {
@@ -20,6 +26,7 @@ export async function prepareSettingsPage(): Promise<void> {
   if (!settings) return;
   adoptGeneralSettings(settings);
   adoptProviderSettings(settings);
+  adoptSuperAgentSettings(settings);
   // Presets are helper metadata, not a prerequisite for manual configuration.
   void refreshProviderPresets();
 }
@@ -30,14 +37,15 @@ export function seedSettingsFormsFromCache(): void {
   if (!settings) return;
   adoptGeneralSettings(settings);
   adoptProviderSettings(settings);
+  adoptSuperAgentSettings(settings);
 }
 
 let closingSettings = false;
 
-/** Confirm discarding unsaved edits and clear any typed write-only API key before leaving. */
+/** Confirm discarding unsaved edits and clear any typed write-only secrets before leaving. */
 export async function requestCloseSettings(): Promise<void> {
   if (closingSettings) return;
-  if (providerDirty() || generalDirty()) {
+  if (providerDirty() || generalDirty() || superAgentDirty()) {
     closingSettings = true;
     try {
       const result = await AlertDialog.show({
@@ -57,5 +65,6 @@ export async function requestCloseSettings(): Promise<void> {
   }
   resetGeneralDraft();
   resetProviderDraft();
+  resetSuperAgentDraft();
   closeSettings();
 }
