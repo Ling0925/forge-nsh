@@ -35,6 +35,36 @@ export function isGitRefreshFresh(guard: GitRefreshGuard): boolean {
   );
 }
 
+export function shouldRequestDiffPatch(input: {
+  inspectorOpen: boolean;
+  reviewTab: string;
+  changesSourceMode: string;
+  includePatch?: boolean;
+}): boolean {
+  if (input.includePatch !== undefined) return input.includePatch;
+  return input.inspectorOpen && input.reviewTab === "changes" && input.changesSourceMode !== "checkpoints";
+}
+
+export function canCoalesceGitRefresh(input: {
+  bypassCoalesce: boolean;
+  inFlightKey: string | undefined;
+  reqKey: string;
+  wantPatch: boolean;
+  inFlightIncludePatch: boolean;
+}): boolean {
+  if (input.bypassCoalesce || !input.inFlightKey || input.inFlightKey !== input.reqKey) {
+    return false;
+  }
+  return !input.wantPatch || input.inFlightIncludePatch;
+}
+
+export function needsDiffPatchUpgrade(input: {
+  isGitRepo?: boolean;
+  patchesLoaded: boolean;
+}): boolean {
+  return input.isGitRepo === true && !input.patchesLoaded;
+}
+
 export function formatSettledReason(reason: unknown): string {
   if (reason instanceof Error && reason.message.trim()) return reason.message.trim();
   if (typeof reason === "string" && reason.trim()) return reason.trim();

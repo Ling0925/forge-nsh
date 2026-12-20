@@ -1650,6 +1650,97 @@ describe("Git large output and literal paths", () => {
     assert.equal(unbornBatch.summaries[unbornPath].removed, unbornDiff.totalRemoved);
   });
 
+  it("supports includePatch: false with exact metadata equivalence, isolated cache keys, and >95% smaller JSON on large diffs", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 75000 });
+    const { launchWorkspace: path, gitService: service } = await workspaceFixture(t, { repo: true });
+
+    // Prepare diverse tracked and untracked changes: modified, deleted, renamed, staged new, unicode/tab, binary, oversized, empty, CRLF.
+    const toDelete = "delete-me.txt";
+    const toRename = "rename-src.txt";
+    const renamedDest = "重命名\t文件.txt";
+    await writeFile(join(path, toDelete), "gone1\ngone2\n");
+    await writeFile(join(path, toRename), "stay\n");
+    git(path, "add", "--", toDelete, toRename);
+    git(path, "commit", "-q", "-m", "add fixture files");
+    const baseCommit = git(path, "rev-parse", "HEAD");
+
+    await writeFile(join(path, "tracked.txt"), "line1\nline2\nline3\n");
+    await rm(join(path, toDelete));
+    git(path, "mv", "--", toRename, renamedDest);
+    await writeFile(join(path, "staged-new.txt"), "s1\ns2\n");
+    git(path, "add", "--", "staged-new.txt");
+
+    const untrackedDir = join(path, "untracked");
+    await mkdir(untrackedDir, { recursive: true });
+    await writeFile(join(untrackedDir, "normal.ts"), "export const a = 1;\nexport const b = 2;\n");
+    await writeFile(join(untrackedDir, "crlf.txt"), "x\r\ny");
+    await writeFile(join(untrackedDir, "empty.txt"), "");
+    await writeFile(join(untrackedDir, "bin.dat"), Buffer.from([0x89, 0x50, 0x00, 0x47]));
+    await writeFile(join(untrackedDir, "huge.txt"), "a\n".repeat(40_000));
+
+    // Metadata-only call first within the cache TTL, then default (includePatch: true) call must NOT be served from the metadata-only cache entry.
+    const metaDiff = await service.diff({ path, includePatch: false });
+    const fullDiff = await service.diff({ path });
+
+    assert.equal(metaDiff.includePatch, false);
+    assert.equal(fullDiff.includePatch, true);
+    assert.equal(metaDiff.totalAdded, fullDiff.totalAdded);
+    assert.equal(metaDiff.totalRemoved, fullDiff.totalRemoved);
+    assert.ok(metaDiff.files.every((f) => f.patch === undefined), "metadata-only files must omit patch");
+    assert.ok(fullDiff.files.every((f) => typeof f.patch === "string" && f.patch.length > 0), "full diff must include non-empty patches");
+
+    const stripPatch = (files) =>
+      files
+        .map(({ path: p, kind, added, removed, staged, unstaged, untracked }) => ({
+          path: p, kind, added, removed, staged, unstaged, untracked,
+        }))
+        .sort((a, b) => a.path.localeCompare(b.path));
+    assert.deepEqual(stripPatch(metaDiff.files), stripPatch(fullDiff.files));
+
+    // Staged and branch modes also preserve exact metadata equivalence.
+    const [stagedMeta, stagedFull, branchMeta, branchFull] = await Promise.all([
+      service.diff({ path, mode: "staged", includePatch: false }),
+      service.diff({ path, mode: "staged" }),
+      service.diff({ path, mode: "branch", baseRef: baseCommit, includePatch: false }),
+      service.diff({ path, mode: "branch", baseRef: baseCommit }),
+    ]);
+    assert.deepEqual(stripPatch(stagedMeta.files), stripPatch(stagedFull.files));
+    assert.equal(stagedMeta.totalAdded, stagedFull.totalAdded);
+    assert.equal(stagedMeta.totalRemoved, stagedFull.totalRemoved);
+    assert.deepEqual(stripPatch(branchMeta.files), stripPatch(branchFull.files));
+    assert.equal(branchMeta.totalAdded, branchFull.totalAdded);
+    assert.equal(branchMeta.totalRemoved, branchFull.totalRemoved);
+
+    // /api/git/diff forwards includePatch: false and defaults to includePatch: true.
+    const handler = createControlPlaneHandler({ gitService: service, securityHeaders: () => ({}) });
+    const httpMeta = await callControl(handler, "/api/git/diff", { path, includePatch: false });
+    assert.equal(httpMeta.status, 200);
+    assert.equal(httpMeta.body.includePatch, false);
+    assert.ok(httpMeta.body.files.every((f) => f.patch === undefined));
+    const httpFull = await callControl(handler, "/api/git/diff", { path });
+    assert.equal(httpFull.status, 200);
+    assert.equal(httpFull.body.includePatch, true);
+    assert.ok(httpFull.body.files.every((f) => typeof f.patch === "string" && f.patch.length > 0));
+
+    // Large fixture benchmark: 1+ MiB tracked diff + 20 untracked files -> >95% smaller serialized JSON.
+    const { launchWorkspace: benchPath, gitService: benchService } = await workspaceFixture(t, { repo: true });
+    await writeFile(join(benchPath, "tracked.txt"), `${"a".repeat(120)}\n`.repeat(9000));
+    const benchUntracked = join(benchPath, "gen");
+    await mkdir(benchUntracked, { recursive: true });
+    for (let i = 0; i < 20; i += 1) {
+      await writeFile(join(benchUntracked, `file-${i}.ts`), `export const v${i} = "${"x".repeat(80)}";\n`.repeat(200));
+    }
+    const benchMeta = await benchService.diff({ path: benchPath, includePatch: false });
+    const benchFull = await benchService.diff({ path: benchPath, includePatch: true });
+    assert.deepEqual(stripPatch(benchMeta.files), stripPatch(benchFull.files));
+    assert.equal(benchMeta.totalAdded, benchFull.totalAdded);
+    assert.equal(benchMeta.totalRemoved, benchFull.totalRemoved);
+    const metaBytes = Buffer.byteLength(JSON.stringify(benchMeta));
+    const fullBytes = Buffer.byteLength(JSON.stringify(benchFull));
+    assert.ok(fullBytes > 1024 * 1024, `expected full diff > 1 MiB, got ${fullBytes}`);
+    assert.ok(metaBytes < fullBytes * 0.05, `expected >95% JSON size reduction (${metaBytes} vs ${fullBytes})`);
+  });
+
   it("gzips large control-plane JSON responses >= 4 KiB only when Accept-Encoding includes gzip", async (t) => {
     const { launchWorkspace: rootPath, gitService } = await workspaceFixture(t, { repo: true });
     await writeFile(join(rootPath, "large.txt"), "hello world line\n".repeat(400));
