@@ -2,8 +2,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import dgram from "node:dgram";
-import { createWriteStream } from "node:fs";
-import { chmod, mkdir, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { Agent as HttpAgent, createServer, request as httpRequest } from "node:http";
 import { networkInterfaces } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
@@ -21,13 +20,6 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 let spawnedCore;
 let spawnedDev;
-process.on("exit", () => {
-  for (const child of [spawnedDev, spawnedCore]) {
-    if (child && child.exitCode === null) {
-      try { child.kill("SIGTERM"); } catch {}
-    }
-  }
-});
 
 function option(name) {
   const index = args.indexOf(name);
@@ -241,7 +233,11 @@ async function packagedAppDir() {
   return candidates.find((candidate) => candidate.endsWith("Forge NSH")) ?? candidates[0];
 }
 
-async function serveStatic(request, response, pathname, appRoot, csp) {
+function isWithinRoot(candidate, rootReal) {
+  return candidate === rootReal || candidate.startsWith(rootReal.endsWith(sep) ? rootReal : rootReal + sep);
+}
+
+export async function serveStatic(request, response, pathname, appRoot, csp) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return writeError(response, 405, "Method not allowed", request);
   }
@@ -257,11 +253,11 @@ async function serveStatic(request, response, pathname, appRoot, csp) {
   const relative = decoded === "/" ? "/index.html" : decoded;
   const rootReal = await realpath(appRoot);
   const filePath = resolve(rootReal, `.${relative}`);
-  if (filePath !== rootReal && !filePath.startsWith(rootReal + sep)) {
+  if (!isWithinRoot(filePath, rootReal)) {
     return writeError(response, 403, "Invalid path", request);
   }
   const fileReal = await realpath(filePath).catch(() => undefined);
-  if (!fileReal || (fileReal !== rootReal && !fileReal.startsWith(rootReal + sep))) {
+  if (!fileReal || !isWithinRoot(fileReal, rootReal)) {
     return writeError(response, 404, "Not found", request);
   }
   const info = await stat(fileReal).catch(() => undefined);
@@ -283,9 +279,11 @@ async function serveStatic(request, response, pathname, appRoot, csp) {
   if (accepted.includes("br") || accepted.includes("gzip")) {
     for (const [encoding, suffix] of [["br", ".br"], ["gzip", ".gz"]]) {
       if (!accepted.includes(encoding)) continue;
-      const compressed = await stat(fileReal + suffix).catch(() => undefined);
+      const compressedReal = await realpath(fileReal + suffix).catch(() => undefined);
+      if (!compressedReal || !isWithinRoot(compressedReal, rootReal)) continue;
+      const compressed = await stat(compressedReal).catch(() => undefined);
       if (compressed?.isFile()) {
-        bodyPath = fileReal + suffix;
+        bodyPath = compressedReal;
         bodySize = compressed.size;
         headers["Content-Encoding"] = encoding;
         break;
@@ -550,6 +548,7 @@ async function main() {
   await mkdir(forgeHome, { recursive: true, mode: 0o700 });
   await chmod(forgeHome, 0o700);
   await mkdir(runDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") await chmod(runDir, 0o700);
   workspace = await realpath(workspace);
   runDir = await realpath(runDir);
   const fleetStore = createFleetStore(runDir, { onChange: sendFleetEvent });
@@ -614,7 +613,10 @@ async function main() {
     }
   };
 
-  const logStream = createWriteStream(join(runDir, "service.log"), { flags: "a" });
+  const logPath = join(runDir, "service.log");
+  const logHandle = await open(logPath, "a", 0o600);
+  if (process.platform !== "win32") await logHandle.chmod(0o600);
+  const logStream = logHandle.createWriteStream();
   const log = (line) => {
     const stamped = `[${new Date().toISOString()}] ${line}`;
     logStream.write(`${stamped}\n`);
@@ -878,7 +880,10 @@ async function main() {
   await savePidInfo();
   log(`Forge NSH ready (${pidInfo.mode}): ${origin}`);
   if (pairing.required) {
-    log(`LAN pairing enabled — code: ${pairing.code} | one-click URL: ${pairingUrl}`);
+    log(`LAN pairing enabled — pairing credentials saved to ${pidPath} (mode 0600).`);
+    if (process.stdout.isTTY) {
+      process.stdout.write(`Pairing code: ${pairing.code}\nPairing URL:  ${pairingUrl}\n`);
+    }
   } else {
     log("Loopback / pairing disabled mode.");
   }
@@ -928,7 +933,17 @@ async function main() {
   });
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exit(1);
-});
+const isDirectRun = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+  process.on("exit", () => {
+    for (const child of [spawnedDev, spawnedCore]) {
+      if (child && child.exitCode === null) {
+        try { child.kill("SIGTERM"); } catch {}
+      }
+    }
+  });
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  });
+}

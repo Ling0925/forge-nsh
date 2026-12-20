@@ -18,6 +18,7 @@ import {
 } from "../store";
 import { endpointProblem, idleStatus, type SaveStatus } from "./common";
 import { adoptGeneralSettings } from "./general";
+import { adoptSuperAgentSettings } from "./super-agent";
 
 export interface ProviderDraft {
   id: string;
@@ -427,6 +428,7 @@ function markActionSaved(): void {
 
 function adoptAuthoritativeSettings(settings: PublicSettings, savedSourceId?: string): void {
   adoptGeneralSettings(settings);
+  adoptSuperAgentSettings(settings);
   if (savedSourceId) {
     const source = settings.providerSources?.find((item) => item.id === savedSourceId);
     if (source) {
