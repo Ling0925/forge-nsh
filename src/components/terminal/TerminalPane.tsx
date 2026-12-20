@@ -2,6 +2,7 @@ import { Clipboard, effect, horizontalSizeClass, type InputRef, type JSX, type K
 import { Button as BaseButton, Input, Terminal, type TerminalRef } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh } from "../../copy";
 import { attentionDotClass } from "../../fleet";
+import { shouldUseCompactTerminalActions } from "../../header-model";
 import {
   FOCUS_EXIT_ESCAPE_WINDOW_MS,
   formatTerminalAccessibilityLabel,
@@ -96,12 +97,19 @@ export function TerminalPane(props: {
   const paneBusy = () => isPaneBusy(props.paneId);
   const isRegular = () => horizontalSizeClass() === "regular";
   const isZoomed = () => zoomedPaneId() === props.paneId;
-  const compactActions = () => paneWidth() < 560;
-  const inputBarVisible = () => !isRegular() || showInputBar();
   const hasFailedExit = () =>
     pane()?.exited === true &&
     typeof pane()?.exitCode === "number" &&
     pane()!.exitCode !== 0;
+  const compactActions = () =>
+    shouldUseCompactTerminalActions({
+      paneWidth: paneWidth(),
+      hasFailedExit: hasFailedExit(),
+      hasRestartButton: pane()?.exited === true,
+      hasSettleButton: pane()?.state === "done" || pane()?.state === "blocked",
+      hasDockControls: props.dockControls !== undefined,
+    });
+  const inputBarVisible = () => !isRegular() || showInputBar();
 
   const fitScreenNow = () => {
     if (hasMeasuredSize && socket && socket.readyState === WebSocket.OPEN && lastCols >= 10 && lastRows >= 4) {
@@ -443,13 +451,13 @@ export function TerminalPane(props: {
             </Text>
           </View>
 
-          <View class="relative shrink-0 flex-row items-center justify-end gap-1">
+          <View class="shrink-0 flex-row items-center justify-end gap-1">
             <If when={isRegular()}>
               <If
                 when={compactActions()}
                 else={(
                   <View
-                    class={`pointer-events-none absolute right-full top-0 bottom-0 mr-1 flex-row items-center gap-0.5 rounded-(--radius) bg-terminal-bg pl-2 group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`}
+                    class={`pointer-events-none flex-row items-center gap-0.5 rounded-(--radius) bg-terminal-bg group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`}
                   >
                     <BaseButton
                       onPress={() => void copyScreenTail()}

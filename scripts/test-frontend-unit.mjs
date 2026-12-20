@@ -1153,6 +1153,23 @@ describe("sidebar-model: 3-bucket deduplicated thread grouping", () => {
     assert.equal(endWindow.length, 9);
     assert.equal(endWindow[0].index, 5);
     assert.equal(endWindow[8].index, 13);
+
+    // Width-bounded dot counts across docked (32px buttons) and compact drawer (36px buttons) widths
+    assert.equal(mod.resolveCarouselMaxDots(220, { compact: false }), 5);
+    assert.equal(mod.resolveCarouselMaxDots(252, { compact: false }), 6);
+    assert.equal(mod.resolveCarouselMaxDots(340, { compact: false }), 9);
+    assert.equal(mod.resolveCarouselMaxDots(300, { compact: true }), 7);
+    assert.equal(mod.resolveCarouselMaxDots(268, { compact: true }), 6);
+
+    const docked220 = mod.getCarouselDotWindow(cards, 7, mod.resolveCarouselMaxDots(220, { compact: false }));
+    assert.equal(docked220.length, 5);
+    assert.equal(docked220[0].index, 5);
+    assert.equal(docked220[4].index, 9);
+
+    const compact300 = mod.getCarouselDotWindow(cards, 7, mod.resolveCarouselMaxDots(300, { compact: true }));
+    assert.equal(compact300.length, 7);
+    assert.equal(compact300[0].index, 4);
+    assert.equal(compact300[6].index, 10);
   });
 
   it("reconcileSessionSelection switches out of hidden archived active thread to prior live history thread", async () => {
@@ -3816,48 +3833,104 @@ describe("Responsive 3-tier workbench layout and self-measuring header density",
       showDiffText: false,
       showBranchText: false,
     });
-    assert.deepEqual(mod.resolveHeaderDensity(420, true), {
+    for (const width of [420, 440, 480, 519]) {
+      assert.deepEqual(mod.resolveHeaderDensity(width, true), {
+        showWorkspacePrefix: false,
+        showTitleMinWidth: false,
+        showSeparateFilesButtons: false,
+        showDiffText: false,
+        showBranchText: false,
+      });
+    }
+    assert.deepEqual(mod.resolveHeaderDensity(520, true), {
       showWorkspacePrefix: false,
       showTitleMinWidth: false,
-      showSeparateFilesButtons: false,
+      showSeparateFilesButtons: true,
       showDiffText: false,
       showBranchText: false,
     });
-    assert.deepEqual(mod.resolveHeaderDensity(460, true), {
+    assert.deepEqual(mod.resolveHeaderDensity(560, true), {
       showWorkspacePrefix: false,
-      showTitleMinWidth: false,
-      showSeparateFilesButtons: true,
-      showDiffText: false,
-      showBranchText: false,
-    });
-    assert.deepEqual(mod.resolveHeaderDensity(500, true), {
-      showWorkspacePrefix: true,
       showTitleMinWidth: true,
       showSeparateFilesButtons: true,
       showDiffText: false,
       showBranchText: false,
     });
-    assert.deepEqual(mod.resolveHeaderDensity(540, true), {
+    assert.deepEqual(mod.resolveHeaderDensity(620, true), {
+      showWorkspacePrefix: false,
+      showTitleMinWidth: true,
+      showSeparateFilesButtons: true,
+      showDiffText: true,
+      showBranchText: false,
+    });
+    assert.deepEqual(mod.resolveHeaderDensity(700, true), {
       showWorkspacePrefix: true,
       showTitleMinWidth: true,
       showSeparateFilesButtons: true,
       showDiffText: true,
       showBranchText: false,
     });
-    assert.deepEqual(mod.resolveHeaderDensity(600, true), {
-      showWorkspacePrefix: true,
-      showTitleMinWidth: true,
-      showSeparateFilesButtons: true,
-      showDiffText: true,
-      showBranchText: true,
-    });
-    assert.deepEqual(mod.resolveHeaderDensity(900, true), {
-      showWorkspacePrefix: true,
-      showTitleMinWidth: true,
-      showSeparateFilesButtons: true,
-      showDiffText: true,
-      showBranchText: true,
-    });
+    for (const width of [760, 900, 1280]) {
+      assert.deepEqual(mod.resolveHeaderDensity(width, true), {
+        showWorkspacePrefix: true,
+        showTitleMinWidth: true,
+        showSeparateFilesButtons: true,
+        showDiffText: true,
+        showBranchText: true,
+      });
+    }
+  });
+
+  it("shouldUseCompactTerminalActions accounts for pane width and conditional inline controls", async () => {
+    const mod = await import("../src/header-model.ts");
+
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 0 }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 560 }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 650 }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 719 }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 720 }), false);
+
+    // Conditional inline buttons raise the width required before expanding the inline toolbar
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 720, hasDockControls: true }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 844, hasDockControls: true }), false);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 760, hasRestartButton: true }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 788, hasRestartButton: true }), false);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 740, hasSettleButton: true }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 756, hasSettleButton: true }), false);
+    assert.equal(
+      mod.shouldUseCompactTerminalActions({
+        paneWidth: 960,
+        hasFailedExit: true,
+        hasRestartButton: true,
+        hasSettleButton: true,
+        hasDockControls: true,
+      }),
+      true,
+    );
+    assert.equal(
+      mod.shouldUseCompactTerminalActions({
+        paneWidth: 1040,
+        hasFailedExit: true,
+        hasRestartButton: true,
+        hasSettleButton: true,
+        hasDockControls: true,
+      }),
+      false,
+    );
+  });
+
+  it("wires calibrated overflow paths in TerminalPane, Sidebar, and Inspector", async () => {
+    const paneSrc = await readFile(join(REPO_ROOT, "src/components/terminal/TerminalPane.tsx"), "utf8");
+    assert.match(paneSrc, /shouldUseCompactTerminalActions/);
+    assert.doesNotMatch(paneSrc, /absolute right-full/);
+
+    const sidebarSrc = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
+    assert.match(sidebarSrc, /resolveCarouselMaxDots/);
+    assert.match(sidebarSrc, /onLayout=\{/);
+
+    const inspectorSrc = await readFile(join(REPO_ROOT, "src/components/Inspector.tsx"), "utf8");
+    assert.match(inspectorSrc, /<Scroll horizontal class="min-w-0 flex-1" contentClass="flex-row items-center">[\s\S]*<Tabs/);
+    assert.match(inspectorSrc, /accessibilityLabel="关闭审阅抽屉"/);
   });
 
   it("computeModalLayout keeps dialog width and total height within viewport bounds across viewports", async () => {
