@@ -18,7 +18,7 @@ import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
 import { createControlSocket } from "../server/control-socket.mjs";
 import { createAllowedRoots, createFleetStore } from "../server/fleet-store.mjs";
-import { createGitService } from "../server/git/service.mjs";
+import { createGitService, parseSafeHttpUrl } from "../server/git/service.mjs";
 import { createPaneDetector, stripAnsiForTail } from "../server/pty/detector.mjs";
 import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
 import { createPtyManager } from "../server/pty/manager.mjs";
@@ -1261,6 +1261,31 @@ describe("Git and PTY argument handling", () => {
     }
     await assert.rejects(service.push({ path, remote: "https://example.test/repo" }), /Invalid Git remote/);
     await assert.rejects(service.pull({ path, remote: "not-configured" }), /not configured/);
+  });
+
+  it("validates PR URLs with a strict http/https allowlist", () => {
+    assert.equal(
+      parseSafeHttpUrl("  https://github.com/org/repo/pull/42  "),
+      "https://github.com/org/repo/pull/42",
+    );
+    assert.equal(
+      parseSafeHttpUrl("http://localhost:8080/org/repo/pull/7"),
+      "http://localhost:8080/org/repo/pull/7",
+    );
+    for (const bad of [
+      undefined,
+      null,
+      "",
+      "   ",
+      "not-a-url",
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "vbscript:msgbox(1)",
+      "file:///etc/passwd",
+      "custom://repo/pull/1",
+    ]) {
+      assert.equal(parseSafeHttpUrl(bad), undefined, `Expected ${JSON.stringify(bad)} to be rejected`);
+    }
   });
 
   it("preserves valid branch, worktree, diff, and configured push/pull behavior", async (t) => {

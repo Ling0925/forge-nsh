@@ -72,6 +72,7 @@ import {
   superAgentBusy,
 } from "../../store";
 import { focusRingClass, motionClasses, reactiveToken, textClasses } from "../../theme";
+import { parseSafeHttpUrl } from "../../transcript-actions";
 import { Badge, Button, CascadeMenu, type CascadeMenuItem, EmptyState, Icon, InlineConfirm, SegmentedControl, type SegmentedOption } from "../../ui";
 
 function outboxKindLabel(kind: string): string {
@@ -1032,8 +1033,13 @@ export function ChangesTab() {
                 onPress={() => {
                   const existingUrl = prStatusData()?.url;
                   if (prStatusData()?.hasPr && existingUrl) {
-                    void openUrl(existingUrl).catch(() => {
-                      void Clipboard.writeText(existingUrl);
+                    const safeUrl = parseSafeHttpUrl(existingUrl);
+                    if (!safeUrl) {
+                      showToast("不支持打开该 PR 链接协议", { tone: "danger" });
+                      return;
+                    }
+                    void openUrl(safeUrl).catch(() => {
+                      void Clipboard.writeText(safeUrl);
                       showToast("已复制 PR 链接");
                     });
                     return;
