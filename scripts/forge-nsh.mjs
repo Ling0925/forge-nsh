@@ -21,13 +21,6 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 let spawnedCore;
 let spawnedDev;
-process.on("exit", () => {
-  for (const child of [spawnedDev, spawnedCore]) {
-    if (child && child.exitCode === null) {
-      try { child.kill("SIGTERM"); } catch {}
-    }
-  }
-});
 
 function option(name) {
   const index = args.indexOf(name);
@@ -241,7 +234,11 @@ async function packagedAppDir() {
   return candidates.find((candidate) => candidate.endsWith("Forge NSH")) ?? candidates[0];
 }
 
-async function serveStatic(request, response, pathname, appRoot, csp) {
+function isWithinRoot(candidate, rootReal) {
+  return candidate === rootReal || candidate.startsWith(rootReal.endsWith(sep) ? rootReal : rootReal + sep);
+}
+
+export async function serveStatic(request, response, pathname, appRoot, csp) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return writeError(response, 405, "Method not allowed", request);
   }
@@ -257,11 +254,11 @@ async function serveStatic(request, response, pathname, appRoot, csp) {
   const relative = decoded === "/" ? "/index.html" : decoded;
   const rootReal = await realpath(appRoot);
   const filePath = resolve(rootReal, `.${relative}`);
-  if (filePath !== rootReal && !filePath.startsWith(rootReal + sep)) {
+  if (!isWithinRoot(filePath, rootReal)) {
     return writeError(response, 403, "Invalid path", request);
   }
   const fileReal = await realpath(filePath).catch(() => undefined);
-  if (!fileReal || (fileReal !== rootReal && !fileReal.startsWith(rootReal + sep))) {
+  if (!fileReal || !isWithinRoot(fileReal, rootReal)) {
     return writeError(response, 404, "Not found", request);
   }
   const info = await stat(fileReal).catch(() => undefined);
@@ -283,9 +280,11 @@ async function serveStatic(request, response, pathname, appRoot, csp) {
   if (accepted.includes("br") || accepted.includes("gzip")) {
     for (const [encoding, suffix] of [["br", ".br"], ["gzip", ".gz"]]) {
       if (!accepted.includes(encoding)) continue;
-      const compressed = await stat(fileReal + suffix).catch(() => undefined);
+      const compressedReal = await realpath(fileReal + suffix).catch(() => undefined);
+      if (!compressedReal || !isWithinRoot(compressedReal, rootReal)) continue;
+      const compressed = await stat(compressedReal).catch(() => undefined);
       if (compressed?.isFile()) {
-        bodyPath = fileReal + suffix;
+        bodyPath = compressedReal;
         bodySize = compressed.size;
         headers["Content-Encoding"] = encoding;
         break;
@@ -928,7 +927,17 @@ async function main() {
   });
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exit(1);
-});
+const isDirectRun = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+  process.on("exit", () => {
+    for (const child of [spawnedDev, spawnedCore]) {
+      if (child && child.exitCode === null) {
+        try { child.kill("SIGTERM"); } catch {}
+      }
+    }
+  });
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  });
+}
