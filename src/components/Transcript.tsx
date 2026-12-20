@@ -2,6 +2,7 @@ import { computed, effect, horizontalSizeClass, keymap, Scroll, signal, Text, Vi
 import type { InputRef, KeyEvent, ScrollEvent, ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS } from "../copy";
+import { errorText } from "../format";
 import { ptyPresets } from "../pty-store";
 import {
   applyReserveSpacerLayout,
@@ -58,6 +59,7 @@ import {
   type TranscriptItem,
 } from "../store";
 import { elevatedShadow, focusRingClass, motionClasses, subtleShadow, textClasses } from "../theme";
+import { showToast } from "../toast";
 import {
   findTranscriptMatches,
   type GroupedTranscriptEntry,
@@ -407,7 +409,11 @@ function EmptyTranscript() {
                       icon={preset().isAgent ? "bot" : "terminal"}
                       label={preset().label}
                       disabled={isBusy("create")}
-                      onPress={() => void createThread({ engine: "pty", ptyPreset: preset().id, isolation: "shared" })}
+                      onPress={() => {
+                        void createThread({ engine: "pty", ptyPreset: preset().id, isolation: "shared" }).catch((error) => {
+                          showToast(errorText(error), { tone: "danger" });
+                        });
+                      }}
                     />
                   )}
                 </Each>

@@ -10,7 +10,7 @@ import {
   ariaViewCheckpoint,
   fileStageBadgeZh,
 } from "../../copy";
-import { compactPath, formatTime, oneLine } from "../../format";
+import { compactPath, errorText, formatTime, oneLine } from "../../format";
 import { needsDiffPatchUpgrade } from "../../header-model";
 import {
   diffLineRangeToOneBased,
@@ -466,14 +466,22 @@ export function ChangesTab() {
                       size="xs"
                       label="拒绝"
                       disabled={superAgentBusy()}
-                      onPress={() => void decideOutbox(item().id, false)}
+                      onPress={() => {
+                        void decideOutbox(item().id, false).catch((error) => {
+                          showToast(errorText(error), { tone: "danger" });
+                        });
+                      }}
                     />
                     <Button
                       variant="primary"
                       size="xs"
                       label="批准"
                       disabled={superAgentBusy()}
-                      onPress={() => void decideOutbox(item().id, true)}
+                      onPress={() => {
+                        void decideOutbox(item().id, true).catch((error) => {
+                          showToast(errorText(error), { tone: "danger" });
+                        });
+                      }}
                     />
                   </View>
                 </View>

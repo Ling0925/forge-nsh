@@ -116,7 +116,6 @@ export function NewThreadDialog() {
 
   const submit = async () => {
     if (isBusy("create")) return;
-    if (engine() === "forge" && connectionState() !== "online") return;
     localError.set(undefined);
     const proj = selectedProject();
     const chosenIsolation: ThreadIsolation = projectLocked()
@@ -519,7 +518,7 @@ export function NewThreadDialog() {
         </If>
 
         <If when={localError() !== undefined}>
-          <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">
+          <Text class="text-[13px] leading-5 text-danger-foreground" role="alert">
             {localError()}
           </Text>
         </If>
