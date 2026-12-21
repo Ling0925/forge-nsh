@@ -20,7 +20,13 @@ import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
 import { createControlSocket } from "../server/control-socket.mjs";
 import { createAllowedRoots, createFleetStore } from "../server/fleet-store.mjs";
-import { createGitService, parseSafeHttpUrl } from "../server/git/service.mjs";
+import {
+  createGitService,
+  createNulPathDecoder,
+  parseSafeHttpUrl,
+  selectTopSearchMatches,
+  toSearchEntry,
+} from "../server/git/service.mjs";
 import { createPaneDetector, stripAnsiForTail } from "../server/pty/detector.mjs";
 import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
 import { createPtyManager } from "../server/pty/manager.mjs";
@@ -4475,5 +4481,247 @@ describe("Sidebar diff counts, draft set stability, selector memoization, and be
       snapshotOptimizedMs < snapshotBaselineMs / 10,
       `Expected >=10x faster snapshot updates: baseline=${snapshotBaselineMs.toFixed(2)}ms, optimized=${snapshotOptimizedMs.toFixed(2)}ms`,
     );
+  });
+});
+
+describe("File search index precomputation, top-K selection, streaming git ls-files, and benchmark", () => {
+  function baselineSearchFiles(rawFiles, query, maxItems) {
+    const q = String(query ?? "").trim().toLowerCase();
+    const scored = [];
+    for (const file of rawFiles) {
+      const lower = file.toLowerCase();
+      const base = lower.split("/").pop() ?? lower;
+      let score = -1;
+      if (base === q) score = 1000;
+      else if (base.startsWith(q)) score = 700 - base.length;
+      else if (base.includes(q)) score = 500 - base.length;
+      else if (lower.includes(q)) score = 300 - lower.length;
+      else {
+        let qi = 0;
+        for (let i = 0; i < lower.length && qi < q.length; i += 1) {
+          if (lower[i] === q[qi]) qi += 1;
+        }
+        if (qi === q.length) score = 100 - lower.length;
+      }
+      if (score >= 0) scored.push({ file, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
+    return {
+      files: scored.slice(0, maxItems).map((s) => s.file),
+      total: scored.length,
+      truncated: scored.length > maxItems,
+    };
+  }
+
+  it("matches original full-sort ranking identically on mixed-case, Unicode, tie-broken, and edge-case paths", () => {
+    const rawFiles = [
+      "service",
+      "Service",
+      "src/Service.ts",
+      "src/service.ts",
+      "server/git/service.mjs",
+      "server/api/Service.mjs",
+      "server/beta/service.mjs",
+      "server/alpha/service.mjs",
+      "src/components/ServiceCard.tsx",
+      "src/components/MyService.tsx",
+      "src/services/index.ts",
+      "docs/报告.md",
+      "docs/季度报告/汇总.md",
+      "docs/报告/Index.md",
+      "src/café/Index.tsx",
+      "src/cafe/index.tsx",
+      "src/Äpfel/Service.ts",
+      "src/apfel/service.ts",
+      "a/b/c/s_r_v_c.txt",
+      "very/long/" + "nested/".repeat(16) + "s_e_r_v_i_c_e.txt",
+      "very/long/" + "nested/".repeat(16) + "service-match.txt",
+      "README.md",
+      "package.json",
+    ];
+    const entries = rawFiles.map(toSearchEntry);
+    const queries = ["service", "s", "sr", "报告", "index", "cafe", "café", "apf", "svc", "nonexistent"];
+    const limits = [1, 2, 5, 10, 60];
+
+    for (const query of queries) {
+      for (const limit of limits) {
+        const expected = baselineSearchFiles(rawFiles, query, limit);
+        const actual = selectTopSearchMatches(entries, query.trim().toLowerCase(), limit);
+        assert.deepEqual(
+          actual,
+          expected,
+          `Parity mismatch for query=${JSON.stringify(query)} limit=${limit}`,
+        );
+      }
+    }
+  });
+
+  it("decodes NUL-delimited UTF-8 paths across arbitrary chunk boundaries", () => {
+    const expected = [
+      "src/service.mjs",
+      "docs/季度报告/汇总.md",
+      "src/🚀/launch.ts",
+      "packages/café/über.tsx",
+      "trailing-without-nul.txt",
+    ];
+    const payload = Buffer.from(
+      `${expected[0]}\0${expected[1]}\0${expected[2]}\0\0${expected[3]}\0${expected[4]}`,
+      "utf8",
+    );
+
+    for (const chunkSize of [1, 2, 3, 5, 7, 16, payload.length]) {
+      const decoded = [];
+      const decoder = createNulPathDecoder((file) => decoded.push(file));
+      for (let offset = 0; offset < payload.length; offset += chunkSize) {
+        decoder.push(payload.subarray(offset, offset + chunkSize));
+      }
+      decoder.flush();
+      assert.deepEqual(decoded, expected, `Chunk size ${chunkSize} failed`);
+    }
+  });
+
+  it("streams git ls-files output past 2 MiB (40,000 files) without falling back to 2,500-file walk", async (t) => {
+    const { launchWorkspace: rootPath, gitService: service } = await workspaceFixture(t, { repo: true });
+    const emptyBlob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: rootPath,
+      input: "",
+      encoding: "utf8",
+    }).trim();
+
+    const FILE_COUNT = 40_000;
+    const lines = new Array(FILE_COUNT);
+    let expectedStdoutBytes = 0;
+    for (let i = 0; i < FILE_COUNT; i += 1) {
+      const pkg = String(i % 100).padStart(3, "0");
+      const feat = String(Math.floor(i / 100) % 50).padStart(2, "0");
+      const rel = `packages/pkg-${pkg}/src/components/feature-${feat}/service-${String(i).padStart(5, "0")}.ts`;
+      lines[i] = `100644 ${emptyBlob}\t${rel}`;
+      expectedStdoutBytes += Buffer.byteLength(rel, "utf8") + 1;
+    }
+    assert.ok(
+      expectedStdoutBytes > 2 * 1024 * 1024,
+      `Expected >2 MiB git ls-files stdout, got ${expectedStdoutBytes} bytes`,
+    );
+
+    execFileSync("git", ["update-index", "--index-info"], {
+      cwd: rootPath,
+      input: `${lines.join("\n")}\n`,
+    });
+
+    const emptyQueryRes = await service.searchFiles({ rootPath, query: "", limit: 60 });
+    assert.equal(emptyQueryRes.total, FILE_COUNT + 1);
+    assert.equal(emptyQueryRes.files.length, 60);
+    assert.equal(emptyQueryRes.truncated, true);
+    assert.equal(typeof emptyQueryRes.indexVersion, "number");
+
+    const exactRes = await service.searchFiles({ rootPath, query: "service-39999.ts", limit: 10 });
+    assert.equal(exactRes.total, 1);
+    assert.equal(exactRes.truncated, false);
+    assert.equal(exactRes.files.length, 1);
+    assert.ok(exactRes.files[0].endsWith("/service-39999.ts"));
+
+    const broadRes = await service.searchFiles({ rootPath, query: "service", limit: 60 });
+    assert.equal(broadRes.total, FILE_COUNT);
+    assert.equal(broadRes.files.length, 60);
+    assert.equal(broadRes.truncated, true);
+  });
+
+  it("preserves readdir fallback for non-Git roots and avoids fallback on empty Git repos", async (t) => {
+    const nonGit = await workspaceFixture(t, { repo: false });
+    await mkdir(join(nonGit.launchWorkspace, "nested"), { recursive: true });
+    await writeFile(join(nonGit.launchWorkspace, "nested", "plain.txt"), "hi");
+    const nonGitRes = await nonGit.gitService.searchFiles({ rootPath: nonGit.launchWorkspace, query: "plain" });
+    assert.deepEqual(nonGitRes.files, ["nested/plain.txt"]);
+    assert.equal(nonGitRes.total, 1);
+
+    const emptyGit = await workspaceFixture(t, { repo: true });
+    execFileSync("git", ["rm", "-f", "tracked.txt"], { cwd: emptyGit.launchWorkspace });
+    await writeFile(join(emptyGit.launchWorkspace, ".gitignore"), "ignored.txt\n.gitignore\n");
+    await writeFile(join(emptyGit.launchWorkspace, "ignored.txt"), "secret");
+    const emptyGitRes = await emptyGit.gitService.searchFiles({ rootPath: emptyGit.launchWorkspace, query: "" });
+    assert.deepEqual(emptyGitRes.files, []);
+    assert.equal(emptyGitRes.total, 0);
+  });
+
+  it("benchmark: 30,000-file top-K search latency vs baseline full sort", (t) => {
+    const FILE_COUNT = 30_000;
+    const dirs = [
+      "src/components",
+      "src/hooks",
+      "src/utils",
+      "src/pages",
+      "server/git",
+      "server/pty",
+      "server/routes",
+      "packages/core/src",
+      "packages/ui/components",
+      "scripts/tools",
+    ];
+    const stems = [
+      "service",
+      "component",
+      "search",
+      "store",
+      "controller",
+      "renderer",
+      "adapter",
+      "helper",
+      "dialog",
+      "panel",
+    ];
+    const exts = [".ts", ".tsx", ".mjs", ".css", ".json"];
+    const rawFiles = new Array(FILE_COUNT);
+    for (let i = 0; i < FILE_COUNT; i += 1) {
+      const dir = dirs[i % dirs.length];
+      const mod = String(Math.floor(i / 100)).padStart(3, "0");
+      const stem = stems[(i * 7) % stems.length];
+      const ext = exts[i % exts.length];
+      rawFiles[i] = `${dir}/mod-${mod}/${stem}-${i}${ext}`;
+    }
+    const entries = rawFiles.map(toSearchEntry);
+    const queries = ["s", "sr", "comp", "service"];
+    const LIMIT = 60;
+    const RUNS = 9;
+
+    const median = (values) => {
+      const sorted = [...values].sort((a, b) => a - b);
+      return sorted[Math.floor(sorted.length / 2)];
+    };
+
+    // Warm up JIT for both implementations
+    for (const q of queries) {
+      baselineSearchFiles(rawFiles, q, LIMIT);
+      selectTopSearchMatches(entries, q, LIMIT);
+    }
+
+    for (const q of queries) {
+      const baselineTimes = [];
+      const optimizedTimes = [];
+      let baselineOut;
+      let optimizedOut;
+      for (let r = 0; r < RUNS; r += 1) {
+        const t0 = performance.now();
+        baselineOut = baselineSearchFiles(rawFiles, q, LIMIT);
+        baselineTimes.push(performance.now() - t0);
+
+        const t1 = performance.now();
+        optimizedOut = selectTopSearchMatches(entries, q, LIMIT);
+        optimizedTimes.push(performance.now() - t1);
+      }
+      assert.deepEqual(optimizedOut, baselineOut, `Benchmark parity mismatch for query=${q}`);
+      const baseMed = median(baselineTimes);
+      const optMed = median(optimizedTimes);
+      t.diagnostic(
+        `[benchmark file-search 30k] query=${JSON.stringify(q)} total=${optimizedOut.total}: baseline=${baseMed.toFixed(2)}ms vs optimized=${optMed.toFixed(2)}ms (${(baseMed / Math.max(optMed, 0.01)).toFixed(1)}x)`,
+      );
+      assert.ok(
+        optMed < 10,
+        `Expected single-digit ms median for query=${JSON.stringify(q)}, got ${optMed.toFixed(2)}ms`,
+      );
+      assert.ok(
+        optMed < baseMed,
+        `Expected optimized (${optMed.toFixed(2)}ms) faster than baseline (${baseMed.toFixed(2)}ms) for query=${JSON.stringify(q)}`,
+      );
+    }
   });
 });
