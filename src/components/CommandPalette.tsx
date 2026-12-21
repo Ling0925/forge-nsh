@@ -1,8 +1,21 @@
-import { Clipboard, colorScheme, horizontalSizeClass, type InputRef, type KeyEvent, Scroll, signal, Text, View } from "nsh";
+import {
+  Clipboard,
+  colorScheme,
+  horizontalSizeClass,
+  type InputRef,
+  type KeyEvent,
+  Scroll,
+  type ScrollEvent,
+  type ScrollRef,
+  signal,
+  Text,
+  View,
+} from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh, REASONING_OPTIONS_ZH } from "../copy";
 import { attentionLabel, workspaceDisplayName } from "../fleet";
 import { errorText } from "../format";
+import { computeScrollIntoViewOffset } from "../header-model";
 import type { ReasoningEffort } from "../protocol";
 import { focusPane, ptyPanes, ptyPresets, setStageMode, spawnThreadPane, stageMode, togglePaneZoom } from "../pty-store";
 import { projectScriptsData } from "../review-store";
@@ -70,14 +83,25 @@ import {
 import { Button, Icon, isImeComposingEvent, Kbd, ModalDialog } from "../ui";
 
 export function CommandPalette() {
+  const isRegular = () => horizontalSizeClass() === "regular";
+  const tight = () => !isRegular() || viewportHeight() < 760;
   const query = signal("");
   const highlightedId = signal<string | undefined>(undefined);
   let searchInputRef: InputRef | undefined;
+  let scrollRef: ScrollRef | undefined;
+  let scrollOffsetY = 0;
+  let scrollViewportHeight = 0;
+  let fallbackViewportHeight = 344;
+  const sectionTops = new Map<string, number>();
+  const rowBounds = new Map<string, { group: string; y: number; height: number }>();
 
   const close = () => {
     commandPaletteOpen.set(false);
     query.set("");
     highlightedId.set(undefined);
+    scrollOffsetY = 0;
+    sectionTops.clear();
+    rowBounds.clear();
   };
 
   const rawItems = (): CommandPaletteItemLike[] => {
@@ -557,7 +581,7 @@ export function CommandPalette() {
       });
     } else if (id === "action:next-blocked") jumpToNextBlocked();
     else if (id === "action:toggle-terminal") {
-      setStageMode(stageMode() === "chat" ? "split" : "chat");
+      setStageMode(stageMode() === "chat" ? (isRegular() ? "split" : "terminal") : "chat");
     } else if (id === "action:split-terminal-h") {
       const cwd = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || workspace();
       void spawnThreadPane({ threadId: activeSessionId(), workspace: activeThreadMeta()?.repoRoot || cwd, cwd, preset: "shell", asSplit: "horizontal" });
@@ -642,6 +666,25 @@ export function CommandPalette() {
     if (target) handleSelect(target);
   };
 
+  const scrollItemIntoView = (itemId: string | undefined) => {
+    if (!itemId) return;
+    const measured = rowBounds.get(itemId);
+    if (!measured) return;
+    const itemTop = (sectionTops.get(measured.group) ?? 0) + measured.y;
+    const viewportHeightPx = scrollViewportHeight > 0 ? scrollViewportHeight : fallbackViewportHeight;
+    const nextY = computeScrollIntoViewOffset({
+      itemTop,
+      itemHeight: measured.height,
+      scrollOffsetY,
+      viewportHeight: viewportHeightPx,
+      padding: 4,
+    });
+    if (nextY !== undefined) {
+      scrollOffsetY = nextY;
+      scrollRef?.scrollTo({ y: nextY, animated: false });
+    }
+  };
+
   const handleKeyDown = (event: KeyEvent) => {
     if (event.key === "Escape" || event.key === "escape") {
       close();
@@ -652,24 +695,29 @@ export function CommandPalette() {
     const current = activeHighlightId();
     const currentIdx = current ? enabled.indexOf(current) : 0;
     if (event.key === "ArrowDown") {
-      highlightedId.set(enabled[(currentIdx + 1) % enabled.length]);
+      const nextId = enabled[(currentIdx + 1) % enabled.length];
+      highlightedId.set(nextId);
+      scrollItemIntoView(nextId);
       return;
     }
     if (event.key === "ArrowUp") {
-      highlightedId.set(enabled[(currentIdx - 1 + enabled.length) % enabled.length]);
+      const nextId = enabled[(currentIdx - 1 + enabled.length) % enabled.length];
+      highlightedId.set(nextId);
+      scrollItemIntoView(nextId);
       return;
     }
     if (event.key === "Home") {
-      highlightedId.set(enabled[0]);
+      const nextId = enabled[0];
+      highlightedId.set(nextId);
+      scrollItemIntoView(nextId);
       return;
     }
     if (event.key === "End") {
-      highlightedId.set(enabled[enabled.length - 1]);
+      const nextId = enabled[enabled.length - 1];
+      highlightedId.set(nextId);
+      scrollItemIntoView(nextId);
     }
   };
-
-  const isRegular = () => horizontalSizeClass() === "regular";
-  const tight = () => !isRegular() || viewportHeight() < 760;
 
   return (
     <ModalDialog
@@ -686,7 +734,9 @@ export function CommandPalette() {
         chromeHeight: 140,
       })}
     >
-      {(modal) => (
+      {(modal) => {
+        fallbackViewportHeight = modal.scrollMaxHeight;
+        return (
       <View
         captureKeys={["up", "down", "home", "end", "escape"]}
         onKeyDown={handleKeyDown}
@@ -702,6 +752,8 @@ export function CommandPalette() {
             onChange={(event) => {
               query.set(event.value);
               highlightedId.set(undefined);
+              scrollOffsetY = 0;
+              scrollRef?.scrollTo({ y: 0, animated: false });
             }}
             onKeyPress={(event) => {
               if (event.key === "Escape" && !isImeComposingEvent(event)) close();
@@ -724,11 +776,23 @@ export function CommandPalette() {
 
         <View class="p-2">
           <Scroll
+            ref={(ref) => { scrollRef = ref; }}
             role="listbox"
             accessibilityLabel={ARIA_LABELS.commandPalette}
             class="w-full min-w-0"
             style={{ maxHeight: modal.scrollMaxHeight }}
             contentClass="gap-2"
+            scrollEventThrottle={16}
+            onLayout={(event) => {
+              scrollViewportHeight = event.bounds.size.height;
+            }}
+            onScroll={(event: ScrollEvent) => {
+              scrollOffsetY = event.offset.y;
+              if (event.size.height > 0) scrollViewportHeight = event.size.height;
+            }}
+            onScrollEnd={(event) => {
+              scrollOffsetY = event.offset.y;
+            }}
           >
             <If
               when={filtered().sections.length > 0}
@@ -740,7 +804,12 @@ export function CommandPalette() {
             >
               <Each of={filtered().sections} key={(section) => section.group}>
                 {(section, sectionIdx) => (
-                  <View class="gap-1">
+                  <View
+                    class="gap-1"
+                    onLayout={(event) => {
+                      sectionTops.set(section().group, event.bounds.origin.y);
+                    }}
+                  >
                     <If when={sectionIdx() > 0}>
                       <View class="my-1 h-px bg-border-subtle" />
                     </If>
@@ -758,6 +827,13 @@ export function CommandPalette() {
                             role="option"
                             disabled={item().disabled}
                             selected={isHighlighted()}
+                            onLayout={(event) => {
+                              rowBounds.set(item().id, {
+                                group: section().group,
+                                y: event.bounds.origin.y,
+                                height: event.bounds.size.height,
+                              });
+                            }}
                             onMouseEnter={() => {
                               if (!item().disabled) highlightedId.set(item().id);
                             }}
@@ -796,7 +872,8 @@ export function CommandPalette() {
           </Scroll>
         </View>
       </View>
-      )}
+        );
+      }}
     </ModalDialog>
   );
 }

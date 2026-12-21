@@ -666,8 +666,13 @@ export function TurnDividerRow(props: { item: TurnDividerTranscriptItem }) {
   );
 }
 
-export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embedded?: boolean }) {
+export function ReasoningDisclosure(props: {
+  item: ReasoningTranscriptItem;
+  embedded?: boolean;
+  forceOpen?: boolean;
+}) {
   const open = signal(props.item.live === true);
+  const isOpen = () => open() || props.forceOpen === true;
   const isLive = () => props.item.live === true;
   const enterMotion = useSubtleEnterMotion(props.item.animateEnter === true);
   const displayedReasoning = useSmoothedStreamText(
@@ -682,7 +687,7 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
       style={enterMotion?.style}
     >
       <Collapsible
-        open={open()}
+        open={isOpen()}
         reveal={!isLive()}
         content={(
           <Scroll style={{ maxHeight: 240 }} contentClass="px-3.5 pb-3 pt-1.5">
@@ -695,7 +700,7 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
         )}
       >
         <BaseButton
-          selected={open()}
+          selected={isOpen()}
           onPress={() => open.update((value) => !value)}
           accessibilityLabel={isLive() ? "展开或收起实时思考" : "展开或收起思考过程"}
           class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-soft/60 ${motionClasses.color} ${focusRingClass}`}
@@ -711,7 +716,7 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
             </Text>
             <Text class={`${textClasses.stat} text-dim-foreground`}>{formatCharCount(props.item.charCount)}</Text>
           </View>
-          <Icon name={open() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
+          <Icon name={isOpen() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
         </BaseButton>
       </Collapsible>
     </View>

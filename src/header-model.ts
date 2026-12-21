@@ -1,5 +1,75 @@
 export type HeaderStageMode = "chat" | "split" | "terminal";
 
+export interface EffectiveStageModeInput {
+  readonly stageMode: HeaderStageMode;
+  readonly isRegular: boolean;
+  readonly isPtyThread?: boolean;
+}
+
+/**
+ * Resolves the visible stage mode for the current viewport and thread type.
+ * PTY threads always render in full-screen terminal mode, and `"split"` maps to
+ * `"terminal"` on compact viewports where split panes are not displayed.
+ */
+export function resolveEffectiveStageMode(input: EffectiveStageModeInput): HeaderStageMode {
+  if (input.isPtyThread) return "terminal";
+  if (!input.isRegular && input.stageMode === "split") return "terminal";
+  return input.stageMode;
+}
+
+export interface MobileDraftSubmissionResult {
+  readonly nextDraft: string;
+  readonly sent: boolean;
+}
+
+/**
+ * Preserves the mobile terminal draft whenever `sendRaw` fails to transmit over
+ * a disconnected socket, clearing it only after a confirmed send.
+ */
+export function resolveMobileDraftSubmission(
+  draft: string,
+  sendSucceeded: boolean,
+): MobileDraftSubmissionResult {
+  if (sendSucceeded) {
+    return { nextDraft: "", sent: true };
+  }
+  return { nextDraft: draft, sent: false };
+}
+
+export interface ScrollIntoViewInput {
+  readonly itemTop: number;
+  readonly itemHeight: number;
+  readonly scrollOffsetY: number;
+  readonly viewportHeight: number;
+  readonly padding?: number;
+}
+
+/**
+ * Computes the minimal next vertical scroll offset to keep a keyboard-selected
+ * row within the visible scroll viewport, or `undefined` if already visible.
+ */
+export function computeScrollIntoViewOffset(input: ScrollIntoViewInput): number | undefined {
+  const viewportHeight = Number.isFinite(input.viewportHeight) ? input.viewportHeight : 0;
+  if (viewportHeight <= 0) return undefined;
+  const padding = Math.max(0, Number.isFinite(input.padding) ? (input.padding ?? 0) : 0);
+  const scrollOffsetY = Math.max(0, Number.isFinite(input.scrollOffsetY) ? input.scrollOffsetY : 0);
+  const itemTop = Math.max(0, Number.isFinite(input.itemTop) ? input.itemTop : 0);
+  const itemHeight = Math.max(0, Number.isFinite(input.itemHeight) ? input.itemHeight : 0);
+  const itemBottom = itemTop + itemHeight;
+  const viewTop = scrollOffsetY + padding;
+  const viewBottom = scrollOffsetY + viewportHeight - padding;
+
+  if (itemTop < viewTop) {
+    const next = Math.max(0, itemTop - padding);
+    return next === scrollOffsetY ? undefined : next;
+  }
+  if (itemBottom > viewBottom) {
+    const next = Math.max(0, Math.min(itemTop - padding, itemBottom - viewportHeight + padding));
+    return next === scrollOffsetY ? undefined : next;
+  }
+  return undefined;
+}
+
 export function nextHeaderStageMode(current: HeaderStageMode, isRegular: boolean): HeaderStageMode {
   if (!isRegular) return current === "chat" ? "terminal" : "chat";
   if (current === "chat") return "split";
@@ -199,6 +269,33 @@ export function resolveWorkbenchLayout(
     return { tier: "medium", dockSidebar: true, dockInspector: false };
   }
   return { tier: "wide", dockSidebar: true, dockInspector: true };
+}
+
+export type EffectiveDiffLayoutMode = "unified" | "split";
+
+export interface EffectiveDiffLayoutInput {
+  readonly requested: EffectiveDiffLayoutMode;
+  readonly isRegular: boolean;
+  readonly reviewWidth: number;
+  readonly compact?: boolean;
+}
+
+export interface EffectiveDiffLayout {
+  readonly canSplitDiff: boolean;
+  readonly layout: EffectiveDiffLayoutMode;
+}
+
+/**
+ * Gates split diff layout by effective review drawer width so DiffView always
+ * falls back to unified mode whenever the split toggle is unavailable.
+ */
+export function resolveEffectiveDiffLayout(input: EffectiveDiffLayoutInput): EffectiveDiffLayout {
+  const width = Number.isFinite(input.reviewWidth) && input.reviewWidth > 0 ? input.reviewWidth : 0;
+  const canSplitDiff = !input.compact && input.isRegular && width >= 500;
+  return {
+    canSplitDiff,
+    layout: canSplitDiff ? input.requested : "unified",
+  };
 }
 
 export interface HeaderDensity {

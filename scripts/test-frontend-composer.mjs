@@ -78,6 +78,37 @@ describe("composer-model: inline-argument slash command parser", () => {
     assert.equal(model.parseSlashCommand(""), undefined);
   });
 
+  it("parses unknown slash commands without a spec so submit can block typos", () => {
+    const typo = model.parseSlashCommand("/plna refactor");
+    assert.ok(typo);
+    assert.equal(typo.cmd, "/plna");
+    assert.equal(typo.name, "plna");
+    assert.equal(typo.arg, "refactor");
+    assert.equal(typo.hasTrailingSpace, true);
+    assert.equal(typo.spec, undefined);
+
+    const bareUnknown = model.parseSlashCommand("/unknown");
+    assert.ok(bareUnknown);
+    assert.equal(bareUnknown.cmd, "/unknown");
+    assert.equal(bareUnknown.spec, undefined);
+
+    const bareSlash = model.parseSlashCommand("/");
+    assert.ok(bareSlash);
+    assert.equal(bareSlash.cmd, "/");
+    assert.equal(bareSlash.spec, undefined);
+  });
+
+  it("returns prefix insertion strings only for argument-accepting slash commands", () => {
+    for (const spec of model.SLASH_COMMAND_SPECS) {
+      const insertion = model.getSlashCommandInsertion(spec);
+      if (spec.acceptsArgs) {
+        assert.equal(insertion, `${spec.cmd} `, `Expected "${spec.cmd} " for ${spec.cmd}`);
+      } else {
+        assert.equal(insertion, undefined, `Expected undefined for bare command ${spec.cmd}`);
+      }
+    }
+  });
+
   it("filters slash autocomplete matches and hides tray once inline args begin", () => {
     const allMatches = model.matchSlashCommands("/");
     assert.equal(allMatches.length, model.SLASH_COMMAND_SPECS.length);
@@ -319,6 +350,32 @@ describe("composer-model: context >= 80% threshold, unconfigured CTA & paste val
     assert.deepEqual(uriPlan.citedPaths, ["src/components/Composer.tsx", "/tmp/other file.txt"]);
   });
 
+  it("aggregates skipped counts when dropped image batches exceed MAX_COMPOSER_IMAGES", () => {
+    const droppedBatch = Array.from({ length: model.MAX_COMPOSER_IMAGES + 3 }, (_, idx) => ({
+      name: `drop-${idx + 1}.png`,
+      type: "image/png",
+      size: 128_000,
+    }));
+    const plan = model.planPasteAttachments({
+      files: [
+        ...droppedBatch,
+        { name: "diagram.svg", type: "image/svg+xml", size: 4_096 },
+        { name: "README.md", type: "text/markdown", size: 2_048 },
+      ],
+      tooLarge: [{ name: "raw-capture.png", type: "image/png", size: model.MAX_COMPOSER_IMAGE_BYTES + 10 }],
+      existingImageCount: 1,
+      maxImages: model.MAX_COMPOSER_IMAGES,
+      maxBytes: model.MAX_COMPOSER_IMAGE_BYTES,
+      workspaceRoot: "/repo/app",
+    });
+
+    assert.deepEqual(plan.acceptedImageIndices, [0, 1, 2]);
+    assert.equal(plan.skippedLimitCount, 4);
+    assert.deepEqual(plan.tooLargeNames, ["raw-capture.png"]);
+    assert.deepEqual(plan.unsupportedImageNames, ["diagram.svg"]);
+    assert.deepEqual(plan.citedPaths, ["README.md"]);
+  });
+
   it("extracts and replaces @mention queries cleanly", () => {
     assert.equal(model.extractMentionQuery("check @comp"), "comp");
     assert.equal(model.extractMentionQuery("@"), "");
@@ -361,8 +418,26 @@ describe("Composer & ShortcutsDialog Phase 2B wiring & design compliance", () =>
     assert.match(src, /<Kbd>⌘⇧Y<\/Kbd>/);
     assert.match(src, /<Kbd>⌘⇧N<\/Kbd>/);
     assert.match(src, /transcriptSearchOpen\.set\(true\)/);
+    assert.match(src, /transcriptSearchQuery\.set\(arg\)/);
+    assert.match(src, /getSlashCommandInsertion\(/);
+    assert.match(src, /未知命令：/);
     assert.match(src, /exportActiveSessionMarkdown\(\)/);
     assert.doesNotMatch(src, /\btext-primary(?!-foreground)\b/);
+  });
+
+  it("wires shared transcriptSearchQuery and permission status handling across store, Transcript, and Composer", async () => {
+    const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+    const transcriptSrc = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
+    const composerSrc = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+
+    assert.match(storeSrc, /export const transcriptSearchQuery = signal\(""\)/);
+    assert.match(storeSrc, /Promise<"updated" \| "busy" \| "offline" \| "error">/);
+    assert.match(transcriptSrc, /transcriptSearchQuery\(\)/);
+    assert.doesNotMatch(transcriptSrc, /const searchQuery = signal\(/);
+    assert.match(composerSrc, /const status = await setPermissionMode\(mode\)/);
+    assert.match(composerSrc, /status === "updated"/);
+    assert.match(composerSrc, /status === "busy"/);
+    assert.match(composerSrc, /status === "offline"/);
   });
 
   it("documents all Phase 2A/2B shortcuts in ShortcutsDialog.tsx in Chinese", async () => {

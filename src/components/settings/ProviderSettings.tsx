@@ -258,7 +258,7 @@ function ProviderEditor() {
             <View style={{ width: 220, maxWidth: "100%" }}>
               <Field label={chosenPreset()?.regionLabel ?? "服务区域"}>
                 <OptionSelect
-                  accessibilityLabel={ARIA_LABELS.providerRegion}
+                  accessibilityLabel={chosenPreset()?.regionLabel ?? ARIA_LABELS.providerRegion}
                   items={regionItems()}
                   value={draft()?.region ?? ""}
                   disabled={disabled()}

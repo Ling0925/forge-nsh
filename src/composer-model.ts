@@ -312,6 +312,10 @@ export function matchSlashCommands(
   return specs.filter((item) => item.cmd.startsWith(prefix));
 }
 
+export function getSlashCommandInsertion(spec: SlashCommandSpec): string | undefined {
+  return spec.acceptsArgs ? `${spec.cmd} ` : undefined;
+}
+
 export function resolveModelQuery(query: string, models: readonly string[]): string | undefined {
   const q = query.trim().toLowerCase();
   if (!q || models.length === 0) return undefined;

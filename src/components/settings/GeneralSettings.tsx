@@ -1,5 +1,5 @@
 import { colorScheme, setColorScheme, Text, View } from "nsh";
-import { Button as BaseButton, Radio, RadioGroup } from "nsh/base";
+import { Radio, RadioGroup } from "nsh/base";
 import {
   ARIA_LABELS,
   ariaPermissionOption,
@@ -136,16 +136,17 @@ export function GeneralSettings() {
         </Field>
 
         <Field label="配色方案">
-          <View class="flex-row flex-wrap gap-2.5" role="radiogroup" accessibilityLabel="配色方案">
+          <RadioGroup class="flex-row flex-wrap gap-2.5" accessibilityLabel="配色方案">
             {THEME_PRESETS.map((preset) => {
               const active = () => themePreset() === preset.id;
               const dots = () => (colorScheme() === "dark" ? preset.swatches.dark : preset.swatches.light);
               return (
-                <BaseButton
-                  role="radio"
-                  selected={active()}
+                <Radio
+                  checked={active()}
                   accessibilityLabel={`配色方案：${preset.label}`}
-                  onPress={() => applyThemePreset(preset.id)}
+                  onChange={(event) => {
+                    if (event.checked) applyThemePreset(preset.id);
+                  }}
                   class={`min-h-10 min-w-[136px] flex-1 flex-row items-center justify-between gap-2.5 rounded-(--radius-lg) border px-3.5 py-2.5 ${motionClasses.color} ${focusRingClass} ${
                     active()
                       ? "border-border-strong bg-surface-soft"
@@ -168,10 +169,10 @@ export function GeneralSettings() {
                   <If when={active()}>
                     <Icon name="check" size="xs" tone="accent" />
                   </If>
-                </BaseButton>
+                </Radio>
               );
             })}
-          </View>
+          </RadioGroup>
         </Field>
 
         <Field label="默认执行权限">
@@ -209,7 +210,7 @@ export function GeneralSettings() {
           >
             <View class="gap-2.5">
               <SegmentedControl
-                accessibilityLabel="请求超时预设"
+                accessibilityLabel="空闲请求超时 预设"
                 value={generalDraft().requestTimeoutMs}
                 options={timeoutPresets}
                 disabled={disabled()}
@@ -225,7 +226,7 @@ export function GeneralSettings() {
                     autoCorrect={false}
                     autoCapitalize="none"
                     class="font-mono tabular-nums"
-                    accessibilityLabel="请求超时毫秒数"
+                    accessibilityLabel="空闲请求超时（毫秒）"
                     onChange={(event) => updateGeneralDraft({ requestTimeoutMs: event.value })}
                   />
                 </View>
@@ -251,7 +252,7 @@ export function GeneralSettings() {
                       autoCapitalize="none"
                       placeholder="自动"
                       class="font-mono tabular-nums"
-                      accessibilityLabel="上下文 Token 预算"
+                      accessibilityLabel="上下文压缩预算 (Token)"
                       onChange={(event) => updateGeneralDraft({ contextBudgetTokens: event.value })}
                     />
                   </View>
@@ -274,7 +275,7 @@ export function GeneralSettings() {
                       autoCorrect={false}
                       autoCapitalize="none"
                       class="font-mono tabular-nums"
-                      accessibilityLabel="旧版字符预算"
+                      accessibilityLabel="字符预算回退（字符）"
                       onChange={(event) => updateGeneralDraft({ contextBudgetChars: event.value })}
                     />
                   </View>

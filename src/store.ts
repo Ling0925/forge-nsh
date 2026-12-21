@@ -87,6 +87,10 @@ import {
   type HoverWindowLike,
   readInitialHoverCapability,
 } from "./hover-capability";
+import {
+  createFleetHelloFallback,
+  createWorkspaceAllowDeduper,
+} from "./refresh-coordinator";
 import { syncRuntimeThemePreset, themePreset } from "./theme";
 import {
   normalizeThemePreset,
@@ -181,7 +185,8 @@ export type BusyAction =
   | "steer"
   | "queue"
   | "cancel"
-  | "approval"
+  | "approval_approve"
+  | "approval_reject"
   | "refresh"
   | "permission"
   | "sessionOp";
@@ -490,6 +495,7 @@ export const recentPrompts = signal<readonly string[]>([]);
 export const runningSubmitMode = signal<RunningSubmitMode>("steer");
 export const composerFocusTick = signal(0);
 export const transcriptSearchOpen = signal(false);
+export const transcriptSearchQuery = signal("");
 const busyActions = signal<ReadonlySet<BusyAction>>(new Set());
 export const sidebarOpen = signal(false);
 export const sidebarCollapsed = signal(false);
@@ -1308,6 +1314,19 @@ export function toggleProjectCollapsed(projectId: string): void {
   persistFleetMeta();
 }
 
+const workspaceAllowDeduper = createWorkspaceAllowDeduper((path) => fleetAllowWorkspace(path));
+
+function allowWorkspaceOnce(path: string): Promise<void> {
+  return workspaceAllowDeduper.allow(path);
+}
+
+const fleetHelloFallback = createFleetHelloFallback({
+  timeoutMs: 1200,
+  onFallback: () => {
+    void Promise.all([refreshThreadMeta(), refreshPtyState()]);
+  },
+});
+
 export function registerWorkspace(path: string): void {
   const trimmed = path.trim();
   if (!trimmed) return;
@@ -1317,7 +1336,7 @@ export function registerWorkspace(path: string): void {
   }
   workspace.set(trimmed);
   persistFleetMeta();
-  void fleetAllowWorkspace(trimmed).catch(() => {});
+  void allowWorkspaceOnce(trimmed).catch(() => {});
 }
 
 export function removeWorkspace(path: string): void {
@@ -1340,7 +1359,7 @@ export function removeWorkspace(path: string): void {
         if (prevActive === path) workspace.set(path);
       });
       persistFleetMeta();
-      void fleetAllowWorkspace(path).catch(() => {});
+      void allowWorkspaceOnce(path).catch(() => {});
     },
   });
 }
@@ -1956,9 +1975,9 @@ export async function refreshProjects(): Promise<void> {
     const list = await client.rpc<readonly Project[]>("listProjects");
     projects.set(list);
     for (const project of list) {
-      if (project.primaryWorkspace) void fleetAllowWorkspace(project.primaryWorkspace).catch(() => {});
+      if (project.primaryWorkspace) void allowWorkspaceOnce(project.primaryWorkspace).catch(() => {});
       for (const extra of project.additionalFolders ?? []) {
-        if (extra) void fleetAllowWorkspace(extra).catch(() => {});
+        if (extra) void allowWorkspaceOnce(extra).catch(() => {});
       }
     }
   } catch {
@@ -1978,8 +1997,8 @@ export async function saveProject(input: SaveProjectInput): Promise<Project> {
       persistFleetMeta();
     }
     await Promise.allSettled([
-      fleetAllowWorkspace(saved.primaryWorkspace),
-      ...(saved.additionalFolders ?? []).filter(Boolean).map((extra) => fleetAllowWorkspace(extra)),
+      allowWorkspaceOnce(saved.primaryWorkspace),
+      ...(saved.additionalFolders ?? []).filter(Boolean).map((extra) => allowWorkspaceOnce(extra)),
     ]);
     return saved;
   } catch (error) {
@@ -2094,14 +2113,14 @@ export async function refreshThreadMeta(): Promise<void> {
 export async function refreshSuperAgent(): Promise<void> {
   if (connectionState() !== "online") return;
   try {
-    const state = await client.rpc<SuperAgentState>("getSuperAgentState");
-    superAgentState.set(state);
-    const [items, suggs, outbox] = await Promise.all([
-      client.rpc<readonly WorkItem[]>("listWorkItems").catch(() => []),
-      client.rpc<readonly Suggestion[]>("listSuggestions", { state: "pending" }).catch(() => []),
-      client.rpc<readonly OutboxItem[]>("listOutbox", { state: "pending" }).catch(() => []),
+    const [state, items, suggs, outbox] = await Promise.all([
+      client.rpc<SuperAgentState>("getSuperAgentState"),
+      client.rpc<readonly WorkItem[]>("listWorkItems").catch(() => [] as readonly WorkItem[]),
+      client.rpc<readonly Suggestion[]>("listSuggestions", { state: "pending" }).catch(() => [] as readonly Suggestion[]),
+      client.rpc<readonly OutboxItem[]>("listOutbox", { state: "pending" }).catch(() => [] as readonly OutboxItem[]),
     ]);
     batch(() => {
+      superAgentState.set(state);
       workItems.set(items);
       suggestions.set(suggs);
       outboxItems.set(outbox);
@@ -2217,7 +2236,7 @@ export async function createThread(options: CreateThreadOptions): Promise<readon
 
   try {
     if (baseWorkspace) {
-      await fleetAllowWorkspace(baseWorkspace).catch(() => {});
+      await allowWorkspaceOnce(baseWorkspace).catch(() => {});
     }
     for (let idx = 0; idx < targetModels.length; idx += 1) {
       const model = targetModels[idx] || undefined;
@@ -2476,11 +2495,13 @@ export async function manualRefresh(): Promise<void> {
   setBusy("refresh", true);
   lastError.set(undefined);
   try {
-    await refreshProjects();
-    await refreshSessions();
-    await syncHostState();
-    await refreshThreadMeta();
-    await refreshSuperAgent();
+    await Promise.all([
+      refreshProjects(),
+      refreshSessions(),
+      syncHostState(),
+      refreshThreadMeta(),
+      refreshSuperAgent(),
+    ]);
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
@@ -2798,12 +2819,13 @@ export async function refreshCoreConfig(): Promise<boolean> {
   const request = ++coreConfigRequest;
   settingsLoadState.set("loading");
   settingsLoadError.set(undefined);
+  const modelsPromise = listProviderModels().catch(() => [] as readonly string[]);
   try {
     const settings = await client.rpc<PublicSettings>("getSettings");
     if (request !== coreConfigRequest) return false;
     adoptCoreSettings(settings);
     settingsLoadState.set("ready");
-    const models = await listProviderModels().catch(() => []);
+    const models = await modelsPromise;
     if (request === coreConfigRequest) availableModels.set(models);
     return true;
   } catch (error) {
@@ -2861,8 +2883,12 @@ export function applyThemePreset(preset: ThemePreset): void {
   });
 }
 
-export async function setPermissionMode(mode: PermissionPreference): Promise<void> {
-  if (isBusy("permission")) return;
+export async function setPermissionMode(
+  mode: PermissionPreference,
+): Promise<"updated" | "busy" | "offline" | "error"> {
+  if (connectionState() !== "online") return "offline";
+  if (isBusy("permission")) return "busy";
+  const previous = permissionMode();
   permissionMode.set(mode);
   setBusy("permission", true);
   lastError.set(undefined);
@@ -2879,14 +2905,18 @@ export async function setPermissionMode(mode: PermissionPreference): Promise<voi
     if (settingsWritable()) {
       await saveSettings({ settings: { defaultPermission: mode } });
     }
+    return "updated";
   } catch (error) {
+    permissionMode.set(previous);
     lastError.set(errorText(error));
+    return "error";
   } finally {
     setBusy("permission", false);
   }
 }
 
 export async function enableAutoAndApprove(): Promise<void> {
+  if (connectionState() !== "online") return;
   await setPermissionMode("unrestricted");
   if (activeRun().pendingApproval) {
     await answerApproval(true);
@@ -3685,12 +3715,14 @@ export async function answerChildApproval(
 }
 
 export async function answerApproval(approved: boolean): Promise<void> {
+  if (connectionState() !== "online") return;
   const sessionId = activeSessionId();
   if (!sessionId) return;
   const run = runFor(sessionId);
   const approval = run.pendingApproval;
-  if (!run.runId || !approval || isBusy("approval")) return;
-  setBusy("approval", true);
+  if (!run.runId || !approval || isBusy("approval_approve") || isBusy("approval_reject")) return;
+  const busyKey: BusyAction = approved ? "approval_approve" : "approval_reject";
+  setBusy(busyKey, true);
   try {
     await client.rpc<null>("answerApproval", {
       runId: run.runId,
@@ -3705,7 +3737,7 @@ export async function answerApproval(approved: boolean): Promise<void> {
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
-    setBusy("approval", false);
+    setBusy(busyKey, false);
   }
 }
 
@@ -4307,6 +4339,8 @@ function openEventStream(cursor: number): void {
     },
     onClose: (code) => {
       socketState.set("offline");
+      workspaceAllowDeduper.reset();
+      fleetHelloFallback.cancel();
       if (code === 4001) {
         reconnectAttempt = 0;
         connectionState.set("offline");
@@ -4338,6 +4372,7 @@ async function reconnect(options?: { readonly forceFull?: boolean }): Promise<bo
         }
       }
 
+      workspaceAllowDeduper.reset();
       const info = await client.connect();
       reconnectAttempt = 0;
       batch(() => {
@@ -4359,6 +4394,8 @@ async function reconnect(options?: { readonly forceFull?: boolean }): Promise<bo
       void refreshSuperAgent();
       return true;
     } catch (error) {
+      workspaceAllowDeduper.reset();
+      fleetHelloFallback.cancel();
       connectionState.set("offline");
       if (isAuthFailureError(error)) {
         reconnectAttempt = 0;
@@ -4414,6 +4451,8 @@ function bindNetworkLifecycle(): void {
   };
   win?.window?.addEventListener?.("offline", () => {
     socketState.set("offline");
+    workspaceAllowDeduper.reset();
+    fleetHelloFallback.cancel();
   });
   win?.window?.addEventListener?.("online", () => {
     void reconnectNow();
@@ -4439,6 +4478,7 @@ function bindFleetSync(): void {
   fleetSyncBound = true;
   onFleetMetaEvent((event) => {
     if (event.type === "hello") {
+      fleetHelloFallback.markHelloReceived();
       batch(() => {
         if (event.threads) threadMetaMap.set(event.threads);
         if (event.settled !== undefined) settledMap.set(event.settled);
@@ -4477,6 +4517,7 @@ export async function boot(): Promise<void> {
     if (authState().required && !authState().authenticated) {
       return;
     }
+    workspaceAllowDeduper.reset();
     connectionState.set("offline");
     scheduleReconnect();
     return;
@@ -4485,7 +4526,7 @@ export async function boot(): Promise<void> {
   bootStarted = true;
   await Promise.all([hydrateFleetMeta(), hydrateComposerState()]);
   for (const dir of registeredWorkspaces()) {
-    if (dir) void fleetAllowWorkspace(dir).catch(() => {});
+    if (dir) void allowWorkspaceOnce(dir).catch(() => {});
   }
   connectionState.set("connecting");
   try {
@@ -4497,10 +4538,10 @@ export async function boot(): Promise<void> {
       lastCursor.set(info.cursor);
     });
     openEventStream(info.cursor);
+    fleetHelloFallback.resetBeforeConnect();
     connectFleetEvents();
+    fleetHelloFallback.arm();
     await Promise.all([
-      refreshThreadMeta(),
-      refreshPtyState(),
       refreshProjects(),
       refreshSessions(),
       syncHostState(),
@@ -4509,6 +4550,8 @@ export async function boot(): Promise<void> {
     void refreshSuperAgent();
   } catch (error) {
     bootStarted = false;
+    workspaceAllowDeduper.reset();
+    fleetHelloFallback.cancel();
     connectionState.set("offline");
     lastError.set(errorText(error));
     scheduleReconnect();

@@ -440,6 +440,7 @@ export function CenterHeader() {
             ref={(el) => registerFocusTarget("sidebar-drawer", el)}
             variant="ghost"
             size="icon"
+            expanded={dockSidebar() ? !sidebarCollapsed() : sidebarOpen()}
             class={iconBtnClass()}
             onPress={toggleSidebar}
             accessibilityLabel={dockSidebar() ? "展开侧边栏" : "打开侧边栏"}
@@ -616,6 +617,7 @@ export function CenterHeader() {
           <Button
             variant="ghost"
             size={density().showDiffText && compactDiff() ? "xs" : "icon"}
+            expanded={inspectorOpen() && reviewTab() === "changes"}
             class={
               density().showDiffText && compactDiff()
                 ? `relative min-h-8 flex-row items-center gap-1.5 rounded-(--radius) border border-transparent px-2 ${
@@ -659,6 +661,7 @@ export function CenterHeader() {
         <Button
           variant="ghost"
           size="icon"
+          pressed={terminalActive()}
           class={iconBtnClass(terminalActive())}
           disabled={isPtyThread(activeSessionId())}
           onPress={toggleTerminalStage}
@@ -689,6 +692,7 @@ export function CenterHeader() {
           <Button
             variant="ghost"
             size="icon"
+            expanded={inspectorOpen() && reviewTab() === "files"}
             class={iconBtnClass(inspectorOpen() && reviewTab() === "files")}
             onPress={() => {
               if (inspectorOpen() && reviewTab() === "files") {
@@ -708,6 +712,7 @@ export function CenterHeader() {
           ref={(el) => registerFocusTarget("inspector-drawer", el)}
           variant="ghost"
           size="icon"
+          expanded={inspectorOpen()}
           class={iconBtnClass(inspectorOpen())}
           onPress={toggleInspector}
           accessibilityLabel={

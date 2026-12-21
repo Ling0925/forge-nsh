@@ -1,4 +1,4 @@
-import { horizontalSizeClass, signal, Text, View } from "nsh";
+import { horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Collapsible } from "nsh/base";
 import {
   ARIA_LABELS,
@@ -165,14 +165,18 @@ function FileChangeEvidence(props: { change: ToolChangeItem }) {
 
       <If when={hunks().length > 0}>
         <View class="overflow-hidden rounded-(--radius-lg) border border-code-border bg-code">
-          {hunks().map((hunk) => <DiffHunkView hunk={hunk} />)}
-          <If when={omitted() > 0}>
-            <View class="bg-surface-soft px-2.5 py-1">
-              <Text class={`${textClasses.stat} text-dim-foreground`}>
-                … 省略 {omitted()} 行
-              </Text>
+          <Scroll style={{ maxHeight: 240 }}>
+            <View>
+              {hunks().map((hunk) => <DiffHunkView hunk={hunk} />)}
+              <If when={omitted() > 0}>
+                <View class="bg-surface-soft px-2.5 py-1">
+                  <Text class={`${textClasses.stat} text-dim-foreground`}>
+                    … 省略 {omitted()} 行
+                  </Text>
+                </View>
+              </If>
             </View>
-          </If>
+          </Scroll>
         </View>
       </If>
     </View>
@@ -222,10 +226,14 @@ function CommandEvidence(props: { call: ToolExecutionItem }) {
               <CopyButton text={result()!.stdout} accessibilityLabel={ARIA_LABELS.copyStdout} />
             </View>
           </View>
-          <View selectable class="rounded-(--radius) border border-code-border bg-code px-2.5 py-1.5">
-            <Text class="font-mono text-[12px] leading-5 text-code-foreground selection:bg-selection">
-              {result()!.stdout}
-            </Text>
+          <View class="overflow-hidden rounded-(--radius) border border-code-border bg-code">
+            <Scroll style={{ maxHeight: 240 }} contentClass="px-2.5 py-1.5">
+              <View selectable>
+                <Text class="font-mono text-[12px] leading-5 text-code-foreground selection:bg-selection">
+                  {result()!.stdout}
+                </Text>
+              </View>
+            </Scroll>
           </View>
         </View>
       </If>
@@ -238,10 +246,14 @@ function CommandEvidence(props: { call: ToolExecutionItem }) {
               <CopyButton text={result()!.stderr} accessibilityLabel={ARIA_LABELS.copyStderr} />
             </View>
           </View>
-          <View selectable class="rounded-(--radius) border border-danger-border bg-danger-soft px-2.5 py-1.5">
-            <Text class="font-mono text-[12px] leading-5 text-danger-foreground selection:bg-selection">
-              {result()!.stderr}
-            </Text>
+          <View class="overflow-hidden rounded-(--radius) border border-danger-border bg-danger-soft">
+            <Scroll style={{ maxHeight: 240 }} contentClass="px-2.5 py-1.5">
+              <View selectable>
+                <Text class="font-mono text-[12px] leading-5 text-danger-foreground selection:bg-selection">
+                  {result()!.stderr}
+                </Text>
+              </View>
+            </Scroll>
           </View>
         </View>
       </If>
@@ -270,8 +282,9 @@ function CommandEvidence(props: { call: ToolExecutionItem }) {
   );
 }
 
-function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
-  const expanded = signal(false);
+function ToolRow(props: { call: ToolExecutionItem; indented?: boolean; forceOpen?: boolean }) {
+  const manualExpanded = signal(false);
+  const expanded = () => manualExpanded() || props.forceOpen === true;
   const isError = () => props.call.status === "error";
   const isRegular = () => horizontalSizeClass() === "regular";
   const hasCommandEvidence = () =>
@@ -333,10 +346,14 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
                       <CopyButton text={formattedArguments() ?? ""} accessibilityLabel={ariaCopyToolInput(props.call.label)} />
                     </View>
                   </View>
-                  <View selectable class="rounded-(--radius) border border-code-border bg-code px-2.5 py-1.5">
-                    <Text class="font-mono text-[12px] leading-5 text-muted-foreground selection:bg-selection">
-                      {formattedArguments()}
-                    </Text>
+                  <View class="overflow-hidden rounded-(--radius) border border-code-border bg-code">
+                    <Scroll style={{ maxHeight: 240 }} contentClass="px-2.5 py-1.5">
+                      <View selectable>
+                        <Text class="font-mono text-[12px] leading-5 text-muted-foreground selection:bg-selection">
+                          {formattedArguments()}
+                        </Text>
+                      </View>
+                    </Scroll>
                   </View>
                 </View>
               </If>
@@ -352,14 +369,17 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
                     </View>
                   </View>
                   <View
-                    selectable
-                    class={`rounded-(--radius) border px-2.5 py-1.5 ${
+                    class={`overflow-hidden rounded-(--radius) border ${
                       isError() ? "border-danger-border bg-danger-soft" : "border-code-border bg-code"
                     }`}
                   >
-                    <Text class={`font-mono text-[12px] leading-5 selection:bg-selection ${isError() ? "text-danger-foreground" : "text-code-foreground"}`}>
-                      {props.call.output}
-                    </Text>
+                    <Scroll style={{ maxHeight: 240 }} contentClass="px-2.5 py-1.5">
+                      <View selectable>
+                        <Text class={`font-mono text-[12px] leading-5 selection:bg-selection ${isError() ? "text-danger-foreground" : "text-code-foreground"}`}>
+                          {props.call.output}
+                        </Text>
+                      </View>
+                    </Scroll>
                   </View>
                 </View>
               </If>
@@ -373,7 +393,7 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
             <BaseButton
               selected={expanded()}
               disabled={!hasDetails()}
-              onPress={() => expanded.update((value) => !value)}
+              onPress={() => manualExpanded.update((value) => !value)}
               accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
               class={`w-full flex-row items-center gap-2 ${props.indented ? "rounded-(--radius) px-2.5" : "px-3"} py-1.5 ${motionClasses.color} ${focusRingClass} ${
                 isError() ? "enabled:hover:bg-danger-soft/60" : "enabled:hover:bg-surface-hover"
@@ -418,7 +438,7 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
             <BaseButton
               selected={expanded()}
               disabled={!hasDetails()}
-              onPress={() => expanded.update((value) => !value)}
+              onPress={() => manualExpanded.update((value) => !value)}
               accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
               class={`shrink-0 flex-row items-center gap-2 rounded-(--radius-sm) px-1 py-1 ${focusRingClass}`}
               style={{ minHeight: rowMinHeight() }}
@@ -457,7 +477,7 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
             <BaseButton
               selected={expanded()}
               disabled={!hasDetails()}
-              onPress={() => expanded.update((value) => !value)}
+              onPress={() => manualExpanded.update((value) => !value)}
               accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
               class={`shrink-0 flex-row items-center gap-2 rounded-(--radius-sm) px-1 py-1 ${focusRingClass}`}
               style={{ minHeight: rowMinHeight() }}
@@ -485,12 +505,18 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
   );
 }
 
-export function ToolGroupRow(props: { item: ToolGroupTranscriptItem; embedded?: boolean }) {
+export function ToolGroupRow(props: {
+  item: ToolGroupTranscriptItem;
+  embedded?: boolean;
+  forceOpen?: boolean;
+  matchedCallIds?: readonly string[];
+}) {
   const isSingle = () => props.item.calls.length === 1;
   const stats = () => groupSummary(props.item.calls);
   const groupOpen = signal(
     props.item.calls.some((call) => call.status === "pending" || call.status === "error"),
   );
+  const isGroupOpen = () => groupOpen() || props.forceOpen === true;
   const dotClass = () => stats().errors > 0
     ? "bg-danger"
     : stats().pending > 0
@@ -511,21 +537,32 @@ export function ToolGroupRow(props: { item: ToolGroupTranscriptItem; embedded?: 
     >
       <If
         when={!isSingle()}
-        else={<ToolRow call={props.item.calls[0]!} />}
+        else={(
+          <ToolRow
+            call={props.item.calls[0]!}
+            forceOpen={props.matchedCallIds?.includes(props.item.calls[0]!.id) === true}
+          />
+        )}
       >
         <Collapsible
-          open={groupOpen()}
+          open={isGroupOpen()}
           reveal
           content={(
             <View class="mb-1.5 ml-4 mr-2 gap-0.5 border-l-2 border-border-subtle pl-2 pt-0.5">
               <Each of={props.item.calls} key={(call) => call.id}>
-                {(call) => <ToolRow call={call()} indented />}
+                {(call) => (
+                  <ToolRow
+                    call={call()}
+                    indented
+                    forceOpen={props.matchedCallIds?.includes(call().id) === true}
+                  />
+                )}
               </Each>
             </View>
           )}
         >
           <BaseButton
-            selected={groupOpen()}
+            selected={isGroupOpen()}
             onPress={() => groupOpen.update((value) => !value)}
             accessibilityLabel={`展开或收起 ${props.item.calls.length} 个工具步骤`}
             class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-hover/70 ${motionClasses.color} ${focusRingClass}`}
@@ -554,7 +591,7 @@ export function ToolGroupRow(props: { item: ToolGroupTranscriptItem; embedded?: 
               <If when={stats().duration !== undefined}>
                 <Text class={`${textClasses.stat} text-dim-foreground`}>{stats().duration}</Text>
               </If>
-              <Icon name={groupOpen() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
+              <Icon name={isGroupOpen() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
             </View>
           </BaseButton>
         </Collapsible>
