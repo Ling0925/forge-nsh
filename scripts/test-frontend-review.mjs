@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   canCoalesceGitRefresh,
   needsDiffPatchUpgrade,
+  resolveEffectiveDiffLayout,
   shouldRequestDiffPatch,
 } from "../src/header-model.ts";
 import {
@@ -437,5 +438,74 @@ describe("Metadata-only diff mode for Tier 1 refreshes", () => {
     assert.match(changesSrc, /gitDiffPatchesLoaded/);
     assert.match(changesSrc, /needsDiffPatchUpgrade\(/);
     assert.match(changesSrc, /patchText:\s*f\.patch \?\? ""/);
+  });
+});
+
+describe("Effective diff layout gating & ChangesTab session form reset", () => {
+  it("allows split diff only for wide non-compact regular drawers and falls back to unified otherwise", () => {
+    assert.deepEqual(
+      resolveEffectiveDiffLayout({ requested: "split", isRegular: true, reviewWidth: 500, compact: false }),
+      { canSplitDiff: true, layout: "split" },
+    );
+    assert.deepEqual(
+      resolveEffectiveDiffLayout({ requested: "unified", isRegular: true, reviewWidth: 640 }),
+      { canSplitDiff: true, layout: "unified" },
+    );
+    // Narrowed docked drawer below 500px
+    assert.deepEqual(
+      resolveEffectiveDiffLayout({ requested: "split", isRegular: true, reviewWidth: 499, compact: false }),
+      { canSplitDiff: false, layout: "unified" },
+    );
+    assert.deepEqual(
+      resolveEffectiveDiffLayout({ requested: "split", isRegular: true, reviewWidth: 400 }),
+      { canSplitDiff: false, layout: "unified" },
+    );
+    // Medium 400px overlay ModalDrawer passes compact=true even if persisted reviewWidth >= 500
+    assert.deepEqual(
+      resolveEffectiveDiffLayout({ requested: "split", isRegular: true, reviewWidth: 640, compact: true }),
+      { canSplitDiff: false, layout: "unified" },
+    );
+    // Compact viewport
+    assert.deepEqual(
+      resolveEffectiveDiffLayout({ requested: "split", isRegular: false, reviewWidth: 640, compact: false }),
+      { canSplitDiff: false, layout: "unified" },
+    );
+    // Non-finite or non-positive widths
+    assert.deepEqual(
+      resolveEffectiveDiffLayout({ requested: "split", isRegular: true, reviewWidth: Number.NaN }),
+      { canSplitDiff: false, layout: "unified" },
+    );
+    assert.deepEqual(
+      resolveEffectiveDiffLayout({ requested: "split", isRegular: true, reviewWidth: 0 }),
+      { canSplitDiff: false, layout: "unified" },
+    );
+  });
+
+  it("wires compact prop from Inspector, shared effective layout in ChangesTab, and session-only Git form reset", async () => {
+    const inspectorSrc = await readFile(join(REPO_ROOT, "src/components/Inspector.tsx"), "utf8");
+    assert.match(inspectorSrc, /<ChangesTab\s+compact=\{props\.compact\}\s*\/>/);
+
+    const changesSrc = await readFile(join(REPO_ROOT, "src/components/review/ChangesTab.tsx"), "utf8");
+    assert.match(changesSrc, /resolveEffectiveDiffLayout\(/);
+    assert.match(changesSrc, /compact:\s*props\.compact/);
+    assert.match(changesSrc, /layout=\{effectiveDiffLayout\(\)\.layout\}/);
+    assert.doesNotMatch(changesSrc, /layout=\{isRegular\(\)\s*\?\s*diffLayoutMode\(\)\s*:\s*"unified"\}/);
+
+    const sessionResetMatch = changesSrc.match(/effect\(\(\)\s*=>\s*\{\s*activeSessionId\(\);([\s\S]*?)\}\);/);
+    assert.ok(sessionResetMatch, "ChangesTab.tsx should have a dedicated session-only reset effect");
+    const resetBody = sessionResetMatch[1];
+    assert.doesNotMatch(resetBody, /selectedDiffPath\(|selectedCommitHash\(|selectedCheckpointId\(|changesSourceMode\(/);
+    for (const resetCall of [
+      'commitMsg.set("")',
+      "prFormOpen.set(false)",
+      'prTitle.set("")',
+      'prBody.set("")',
+      'prBase.set("")',
+      "prDraft.set(false)",
+      "newBranchOpen.set(false)",
+      'newBranchName.set("")',
+    ]) {
+      assert.ok(resetBody.includes(resetCall), `session reset effect should include ${resetCall}`);
+    }
   });
 });

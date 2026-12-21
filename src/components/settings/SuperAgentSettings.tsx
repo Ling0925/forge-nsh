@@ -1,5 +1,4 @@
 import { horizontalSizeClass, signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
 import { ariaEditProfile, permissionLabelZh } from "../../copy";
 import type { AgentProfile } from "../../protocol";
 import {
@@ -102,37 +101,51 @@ export function SuperAgentSettings() {
       >
         <If when={agentProfileDraft().open}>
           <View class="gap-3 rounded-(--radius-xl) border border-border bg-background p-4">
-            <View class={isRegular() ? "flex-row gap-2" : "flex-col gap-2"}>
-              <SettingsInput
-                value={agentProfileDraft().id}
-                onChange={(e) => updateAgentProfileDraft({ id: e.value })}
-                placeholder="角色 ID（如 reviewer）"
-                accessibilityLabel="角色 ID"
-                class="min-w-0 flex-1 font-mono"
-              />
-              <SettingsInput
-                value={agentProfileDraft().name}
-                onChange={(e) => updateAgentProfileDraft({ name: e.value })}
-                placeholder="显示名称"
-                accessibilityLabel="角色显示名称"
-                class="min-w-0 flex-1"
-              />
+            <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
+              <View class="min-w-0 flex-1">
+                <Field label="角色 ID" required>
+                  <SettingsInput
+                    required
+                    value={agentProfileDraft().id}
+                    onChange={(e) => updateAgentProfileDraft({ id: e.value })}
+                    placeholder="角色 ID（如 reviewer）"
+                    accessibilityLabel="角色 ID"
+                    class="font-mono"
+                  />
+                </Field>
+              </View>
+              <View class="min-w-0 flex-1">
+                <Field label="显示名称" required>
+                  <SettingsInput
+                    required
+                    value={agentProfileDraft().name}
+                    onChange={(e) => updateAgentProfileDraft({ name: e.value })}
+                    placeholder="显示名称"
+                    accessibilityLabel="显示名称"
+                  />
+                </Field>
+              </View>
             </View>
-            <SettingsInput
-              value={agentProfileDraft().description}
-              onChange={(e) => updateAgentProfileDraft({ description: e.value })}
-              placeholder="角色职责简介"
-              accessibilityLabel="角色职责简介"
-            />
-            <Input
-              multiline
-              value={agentProfileDraft().instructions}
-              onChange={(e) => updateAgentProfileDraft({ instructions: e.value })}
-              placeholder="系统指令（Prompt）…"
-              accessibilityLabel="系统指令"
-              class="min-h-[64px] rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              style={{ minHeight: 64 }}
-            />
+            <Field label="角色职责简介">
+              <SettingsInput
+                value={agentProfileDraft().description}
+                onChange={(e) => updateAgentProfileDraft({ description: e.value })}
+                placeholder="角色职责简介"
+                accessibilityLabel="角色职责简介"
+              />
+            </Field>
+            <Field label="系统指令" required>
+              <SettingsInput
+                multiline
+                required
+                value={agentProfileDraft().instructions}
+                onChange={(e) => updateAgentProfileDraft({ instructions: e.value })}
+                placeholder="系统指令（Prompt）…"
+                accessibilityLabel="系统指令"
+                class="min-h-[64px] py-2"
+                style={{ minHeight: 64 }}
+              />
+            </Field>
             <View class="flex-row flex-wrap items-center justify-between gap-2">
               <View class="flex-row flex-wrap items-center gap-2">
                 <View class="flex-row gap-1">
@@ -299,7 +312,7 @@ export function SuperAgentSettings() {
                   value={superAgentDraft().maxWorkers}
                   onChange={(e) => updateSuperAgentDraft({ maxWorkers: e.value })}
                   placeholder="2"
-                  accessibilityLabel="最大 Worker 并发数"
+                  accessibilityLabel="最大并发数（Worker）"
                   class="font-mono tabular-nums"
                 />
               </Field>
@@ -323,7 +336,7 @@ export function SuperAgentSettings() {
                   value={superAgentDraft().webhookPort}
                   onChange={(e) => updateSuperAgentDraft({ webhookPort: e.value })}
                   placeholder="8787"
-                  accessibilityLabel="Webhook 监听端口"
+                  accessibilityLabel="Webhook 端口"
                   class="font-mono tabular-nums"
                 />
               </Field>
@@ -334,7 +347,7 @@ export function SuperAgentSettings() {
               value={superAgentDraft().githubRepos}
               onChange={(e) => updateSuperAgentDraft({ githubRepos: e.value })}
               placeholder="GitHub 仓库（owner/repo，逗号分隔）"
-              accessibilityLabel="监听的 GitHub 仓库列表"
+              accessibilityLabel="监听仓库列表（GitHub）"
               class="font-mono"
             />
           </Field>
@@ -344,7 +357,7 @@ export function SuperAgentSettings() {
               value={superAgentDraft().webhookSecret}
               onChange={(e) => updateSuperAgentDraft({ webhookSecret: e.value })}
               placeholder={coreSettings()?.superAgent?.github?.hasWebhookSecret ? "Webhook 密钥（已保存，留空则保持不变）" : "输入 GitHub Webhook 密钥"}
-              accessibilityLabel="GitHub Webhook 密钥"
+              accessibilityLabel="Webhook 密钥（GitHub）"
               class="font-mono"
             />
           </Field>
@@ -366,38 +379,50 @@ export function SuperAgentSettings() {
           </View>
 
           <If when={superAgentDraft().backend === "board"}>
-            <View class="gap-2.5 border-l-2 border-border pl-4">
-              <SettingsInput
-                value={superAgentDraft().boardUrl}
-                onChange={(e) => updateSuperAgentDraft({ boardUrl: e.value })}
-                placeholder="看板服务 URL"
-                accessibilityLabel="看板服务 URL"
-                class="font-mono"
-              />
-              <View class={isRegular() ? "flex-row gap-2" : "flex-col gap-2"}>
+            <View class="gap-3 border-l-2 border-border pl-4">
+              <Field label="看板服务 URL">
                 <SettingsInput
-                  value={superAgentDraft().boardProjectId}
-                  onChange={(e) => updateSuperAgentDraft({ boardProjectId: e.value })}
-                  placeholder="项目 ID"
-                  accessibilityLabel="看板项目 ID"
-                  class="min-w-0 flex-1 font-mono"
+                  value={superAgentDraft().boardUrl}
+                  onChange={(e) => updateSuperAgentDraft({ boardUrl: e.value })}
+                  placeholder="看板服务 URL"
+                  accessibilityLabel="看板服务 URL"
+                  class="font-mono"
                 />
-                <SettingsInput
-                  value={superAgentDraft().boardAccountable}
-                  onChange={(e) => updateSuperAgentDraft({ boardAccountable: e.value })}
-                  placeholder="负责人 ID"
-                  accessibilityLabel="看板负责人 ID"
-                  class="min-w-0 flex-1 font-mono"
-                />
+              </Field>
+              <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
+                <View class="min-w-0 flex-1">
+                  <Field label="看板项目 ID">
+                    <SettingsInput
+                      value={superAgentDraft().boardProjectId}
+                      onChange={(e) => updateSuperAgentDraft({ boardProjectId: e.value })}
+                      placeholder="项目 ID"
+                      accessibilityLabel="看板项目 ID"
+                      class="font-mono"
+                    />
+                  </Field>
+                </View>
+                <View class="min-w-0 flex-1">
+                  <Field label="看板负责人 ID">
+                    <SettingsInput
+                      value={superAgentDraft().boardAccountable}
+                      onChange={(e) => updateSuperAgentDraft({ boardAccountable: e.value })}
+                      placeholder="负责人 ID"
+                      accessibilityLabel="看板负责人 ID"
+                      class="font-mono"
+                    />
+                  </Field>
+                </View>
               </View>
-              <SettingsInput
-                masked
-                value={superAgentDraft().boardToken}
-                onChange={(e) => updateSuperAgentDraft({ boardToken: e.value })}
-                placeholder={coreSettings()?.superAgent?.board?.hasToken ? "看板令牌（已保存）" : "输入看板 API 令牌"}
-                accessibilityLabel="看板 API 令牌"
-                class={`${controlHeightClass()} font-mono`}
-              />
+              <Field label="看板 API 令牌">
+                <SettingsInput
+                  masked
+                  value={superAgentDraft().boardToken}
+                  onChange={(e) => updateSuperAgentDraft({ boardToken: e.value })}
+                  placeholder={coreSettings()?.superAgent?.board?.hasToken ? "看板令牌（已保存）" : "输入看板 API 令牌"}
+                  accessibilityLabel="看板 API 令牌"
+                  class={`${controlHeightClass()} font-mono`}
+                />
+              </Field>
             </View>
           </If>
 

@@ -89,25 +89,33 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   return await response.json() as T;
 }
 
-export async function refreshHerdr(): Promise<void> {
+export async function refreshHerdr(options?: { knownAvailable?: boolean }): Promise<void> {
+  const knownAvailable = options?.knownAvailable ?? runtimeInfo()?.herdrAvailable;
+  if (knownAvailable === false) {
+    batch(() => {
+      herdrAvailable.set(false);
+      herdrVersion.set(undefined);
+      herdrTerminals.set([]);
+      herdrMachines.set([]);
+    });
+    return;
+  }
   try {
-    const status = await fetchJson<{ available: boolean; version?: string }>("/api/herdr/status");
-    herdrAvailable.set(status.available);
-    herdrVersion.set(status.version);
-    if (!status.available) {
-      batch(() => {
-        herdrTerminals.set([]);
-        herdrMachines.set([]);
-      });
-      return;
-    }
-    const [termRes, machRes] = await Promise.all([
+    const [status, termRes, machRes] = await Promise.all([
+      fetchJson<{ available: boolean; version?: string }>("/api/herdr/status"),
       fetchJson<{ terminals?: HerdrTerminalDto[] }>("/api/herdr/list").catch(() => ({ terminals: [] })),
       fetchJson<{ machines?: HerdrMachineDto[] }>("/api/herdr/machines").catch(() => ({ machines: [] })),
     ]);
     batch(() => {
-      herdrTerminals.set(termRes.terminals ?? []);
-      herdrMachines.set(machRes.machines ?? []);
+      herdrAvailable.set(status.available);
+      herdrVersion.set(status.version);
+      if (!status.available) {
+        herdrTerminals.set([]);
+        herdrMachines.set([]);
+      } else {
+        herdrTerminals.set(termRes.terminals ?? []);
+        herdrMachines.set(machRes.machines ?? []);
+      }
     });
   } catch {
     // Optional bridge.
@@ -129,7 +137,7 @@ export async function refreshIntegrations(): Promise<void> {
       plugins.set(pluginList);
       runtimeInfo.set(runtime);
     });
-    await refreshHerdr();
+    await refreshHerdr({ knownAvailable: runtime?.herdrAvailable });
   } catch (error) {
     integrationsError.set(errorText(error));
   } finally {
