@@ -1,5 +1,5 @@
 import { effect, horizontalSizeClass, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Toggle, ToggleGroup } from "nsh/base";
+import { Button as BaseButton, ResizablePanel, Toggle, ToggleGroup } from "nsh/base";
 import type { PtyPaneSummary } from "../../pty-client";
 import {
   activePaneId,
@@ -25,6 +25,7 @@ import { resolveSplitPaneFocusSide, type SplitPaneSide } from "../../ui/aria";
 import { Icon } from "../../ui/icon";
 import { InlineConfirm } from "../../ui/inline-confirm";
 import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
+import { SplitPanelGroup } from "../../ui/split-panel-group";
 import { StatusIndicator } from "../../ui/status-indicator";
 import { Tab, TabPanel, Tabs } from "../../ui/tabs";
 import { TerminalPane } from "./TerminalPane";
@@ -428,10 +429,10 @@ export function TerminalDock(props: { full?: boolean }) {
           <If
             when={!isSplitVisible()}
             else={(
-              <ResizablePanelGroup
+              <SplitPanelGroup
                 axis={paneSplitAxis()}
+                tone="terminal"
                 class="min-h-0 flex-1"
-                handleClass="bg-terminal-border group-hover:bg-terminal-muted group-active:bg-primary transition-colors"
               >
                 <ResizablePanel minSize={180}>
                   <View
@@ -457,7 +458,7 @@ export function TerminalDock(props: { full?: boolean }) {
                     />
                   </View>
                 </ResizablePanel>
-              </ResizablePanelGroup>
+              </SplitPanelGroup>
             )}
           >
             <TerminalPane

@@ -40,6 +40,7 @@ import {
   openProjectDialog,
   openReview,
   openSettings,
+  openSidebarDrawer,
   removeWorktreeTargetSessionId,
   renameTargetSessionId,
   reviewTab,
@@ -49,6 +50,7 @@ import {
   sidebarOpen,
   snoozeSession,
   themePreset,
+  toggleInspectorDrawer,
   togglePinSession,
   viewportWidth,
   workspace,
@@ -147,7 +149,7 @@ export function CenterHeader() {
     if (dockSidebar()) {
       sidebarCollapsed.update((v) => !v);
     } else {
-      sidebarOpen.set(true);
+      openSidebarDrawer();
     }
   };
 
@@ -409,7 +411,7 @@ export function CenterHeader() {
       openReview("changes");
       return;
     }
-    inspectorOpen.update((v) => !v);
+    toggleInspectorDrawer();
   };
 
   return (

@@ -1,5 +1,5 @@
 import { effect, horizontalSizeClass, type InputRef, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Button as BaseButton, Input } from "nsh/base";
+import { Button as BaseButton } from "nsh/base";
 import { compactPath, errorText } from "../format";
 import type { WorkspaceDirectoryPage } from "../protocol";
 import { panesForThread } from "../pty-store";
@@ -20,7 +20,7 @@ import {
   workspaceBrowserOpen,
 } from "../store";
 import { elevatedShadow, focusRingClass, motionClasses } from "../theme";
-import { Button, EmptyState, Heading, Icon, ModalDialog } from "../ui";
+import { Button, EmptyState, FormField, FormInput, Heading, Icon, ModalDialog } from "../ui";
 
 export function WorkspaceBrowserDialog() {
   const page = signal<WorkspaceDirectoryPage | undefined>();
@@ -195,7 +195,6 @@ export function WorkspaceBrowserDialog() {
 }
 
 export function RenameThreadDialog() {
-  const isRegular = () => horizontalSizeClass() === "regular";
   const draft = signal("");
   const localError = signal<string | undefined>();
   const submitting = signal(false);
@@ -214,8 +213,12 @@ export function RenameThreadDialog() {
 
   const submit = async () => {
     const id = renameTargetSessionId();
+    if (!id || submitting() || isBusy("sessionOp")) return;
     const title = draft().trim();
-    if (!id || !title || submitting() || isBusy("sessionOp")) return;
+    if (!title) {
+      localError.set("请输入线程名称。");
+      return;
+    }
     localError.set(undefined);
     submitting.set(true);
     try {
@@ -249,21 +252,32 @@ export function RenameThreadDialog() {
         style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <Heading level={2} variant="heading">重命名线程</Heading>
-        <Input
-          ref={(el) => { inputRef = el; }}
-          autoFocus
-          value={draft()}
-          onChange={(event) => draft.set(event.value)}
-          onSubmit={() => void submit()}
-          placeholder="输入线程名称"
-          accessibilityLabel="线程名称"
-          class={`${isRegular() ? "min-h-8" : "min-h-9"} rounded-(--radius) border border-input bg-background px-3 py-2 text-[14px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
-        />
-        <If when={localError() !== undefined}>
-          <Text class="text-[13px] leading-5 text-danger-foreground" role="alert">
-            {localError()}
-          </Text>
-        </If>
+        <FormField
+          id="rename-thread-title"
+          label="线程名称"
+          required
+          error={localError()}
+        >
+          {(field) => (
+            <FormInput
+              ref={(el) => { inputRef = el; }}
+              autoFocus
+              value={draft()}
+              invalid={field.invalid()}
+              required={field.required()}
+              labelledBy={field.labelId}
+              describedBy={field.describedBy()}
+              onChange={(event) => {
+                draft.set(event.value);
+                if (localError() !== undefined) localError.set(undefined);
+              }}
+              onSubmit={() => void submit()}
+              placeholder="输入线程名称"
+              accessibilityLabel="线程名称"
+              class="py-2 text-[14px]"
+            />
+          )}
+        </FormField>
         <View class="flex-row items-center justify-end gap-2">
           <Button variant="ghost" size="sm" label="取消" onPress={close} />
           <Button

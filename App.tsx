@@ -1,6 +1,6 @@
 import "./src/fonts";
 import { effect, horizontalSizeClass, keymap, mount, Notifications, Text, View, type ViewRef } from "nsh";
-import { Button as BaseButton, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { Button as BaseButton, ResizablePanel } from "nsh/base";
 import { Head } from "nsh/web";
 import { CenterHeader } from "./src/components/CenterHeader";
 import { CommandPalette } from "./src/components/CommandPalette";
@@ -78,13 +78,15 @@ import {
   sidebarWidth,
   stepAdjacentThread,
   threadMetaFor,
+  toggleInspectorDrawer,
+  toggleSidebarDrawer,
   transcriptSearchOpen,
   viewportWidth,
   visibleSessions,
   workspace,
 } from "./src/store";
-import { elevatedShadow, focusRingClass, motionClasses, resizeHandleClass, resizeHandleThumbClass } from "./src/theme";
-import { applyDocumentLanguage, Button, focusLandmarkTarget, Heading, Icon, ModalDrawer, StatusMessage, TabPanel } from "./src/ui";
+import { elevatedShadow, focusRingClass, motionClasses } from "./src/theme";
+import { applyDocumentLanguage, Button, focusLandmarkTarget, Heading, Icon, ModalDrawer, SplitPanelGroup, StatusMessage, TabPanel } from "./src/ui";
 
 function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
   const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
@@ -170,10 +172,9 @@ function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
           </View>
         </If>
         <If when={effectiveStage() === "split"}>
-          <ResizablePanelGroup
+          <SplitPanelGroup
             axis="vertical"
             class="min-h-0 flex-1"
-            handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
           >
             <ResizablePanel minSize={180}>
               <View class="h-full min-h-0 flex-1">
@@ -190,7 +191,7 @@ function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
             >
               <TerminalDock />
             </ResizablePanel>
-          </ResizablePanelGroup>
+          </SplitPanelGroup>
         </If>
       </TabPanel>
       </View>
@@ -225,6 +226,12 @@ function Workbench() {
 
   effect(() => {
     if (dockSidebar()) sidebarOpen.set(false);
+  });
+
+  effect(() => {
+    if (!dockSidebar() && sidebarOpen() && inspectorOpen()) {
+      sidebarOpen.set(false);
+    }
   });
 
   const currentCwd = () =>
@@ -385,11 +392,8 @@ function Workbench() {
       closeAllModals("newThread");
       openNewThreadDialog();
     },
-    "mod+b": () => {
-      if (dockSidebar()) sidebarCollapsed.update((v) => !v);
-      else sidebarOpen.update((v) => !v);
-    },
-    "mod+shift+r": () => inspectorOpen.update((v) => !v),
+    "mod+b": () => toggleSidebarDrawer(),
+    "mod+shift+r": () => toggleInspectorDrawer(),
     "mod+enter": () => {
       void backgroundSubmitAndNew();
     },
@@ -440,11 +444,9 @@ function Workbench() {
         <If
           when={dockInspector()}
           else={(
-            <ResizablePanelGroup
+            <SplitPanelGroup
               axis="horizontal"
               class="h-full w-full"
-              handleClass={resizeHandleClass}
-              handleThumbClass={resizeHandleThumbClass}
             >
               <ResizablePanel
                 fixed
@@ -462,14 +464,12 @@ function Workbench() {
               <ResizablePanel minSize={360}>
                 <CenterStage mainRef={(ref) => { mainLandmarkRef = ref; }} />
               </ResizablePanel>
-            </ResizablePanelGroup>
+            </SplitPanelGroup>
           )}
         >
-          <ResizablePanelGroup
+          <SplitPanelGroup
             axis="horizontal"
             class="h-full w-full"
-            handleClass={resizeHandleClass}
-            handleThumbClass={resizeHandleThumbClass}
           >
             <ResizablePanel
               fixed
@@ -500,7 +500,7 @@ function Workbench() {
                 <Inspector />
               </If>
             </ResizablePanel>
-          </ResizablePanelGroup>
+          </SplitPanelGroup>
         </If>
       </If>
 
@@ -627,6 +627,8 @@ function App() {
     return "Forge NSH";
   };
 
+  const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
+
   const inAuthenticatedShell = () =>
     authPhase() !== "checking" && authPhase() !== "error" && !needsPairing();
 
@@ -636,6 +638,9 @@ function App() {
       connectionState: connectionState(),
       needsPairing: needsPairing(),
     });
+
+  const blockedBannerVisible = () =>
+    inAuthenticatedShell() && !settingsOpen() && !layout().dockSidebar && fleetCounts().blocked > 0;
 
   return (
     <View
@@ -674,6 +679,7 @@ function App() {
       </If>
       <ToastHost
         bannerVisible={bannerVisible()}
+        blockedBannerVisible={blockedBannerVisible()}
         settingsOpen={inAuthenticatedShell() && settingsOpen()}
       />
     </View>
