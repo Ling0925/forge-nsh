@@ -514,6 +514,7 @@ export const shortcutsDialogOpen = signal(false);
 export const workspaceBrowserOpen = signal(false);
 export const pendingBoardOpen = signal(false);
 export const renameTargetSessionId = signal<string | undefined>();
+export const removeWorktreeTargetSessionId = signal<string | undefined>();
 export const newThreadDialogOpen = signal(false);
 export const newThreadDefaultWorkspace = signal<string | undefined>();
 export const newThreadDefaultProjectId = signal<string | undefined>();
@@ -622,6 +623,7 @@ export type GlobalModalId =
   | "workspaceBrowser"
   | "pendingBoard"
   | "rename"
+  | "removeWorktree"
   | "newThread"
   | "project";
 
@@ -637,6 +639,7 @@ export function closeAllModals(except?: GlobalModalId): void {
     if (except !== "workspaceBrowser") workspaceBrowserOpen.set(false);
     if (except !== "pendingBoard") pendingBoardOpen.set(false);
     if (except !== "rename") renameTargetSessionId.set(undefined);
+    if (except !== "removeWorktree") removeWorktreeTargetSessionId.set(undefined);
     if (except !== "newThread") newThreadDialogOpen.set(false);
     if (except !== "project") projectDialogOpen.set(false);
     sidebarOpen.set(false);
@@ -2484,6 +2487,7 @@ export async function removeWorktreeForThread(sessionId: string): Promise<boolea
   if (!meta?.worktreePath || isBusy("sessionOp")) return false;
   setBusy("sessionOp", true);
   lastError.set(undefined);
+  const worktreeLabel = meta.worktreePath.split("/").pop() || meta.worktreePath;
   try {
     for (const pane of panesForThread(sessionId)) {
       await closePane(pane.id);
@@ -2505,9 +2509,12 @@ export async function removeWorktreeForThread(sessionId: string): Promise<boolea
       threadMetaMap.set({ ...threadMetaMap(), [sessionId]: updated });
       await archiveSessionCore(sessionId, true);
     }
+    showToast(`已移除工作树 ${worktreeLabel}`, { tone: "primary" });
     return true;
   } catch (error) {
-    lastError.set(errorText(error));
+    const message = errorText(error);
+    lastError.set(message);
+    showToast(`移除工作树失败：${message}`, { tone: "danger" });
     return false;
   } finally {
     setBusy("sessionOp", false);
