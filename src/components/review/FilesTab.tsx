@@ -352,7 +352,7 @@ export function FilesTab() {
             accessibilityLabel={ARIA_LABELS.inFileSearchPrev}
             tooltip="上一处匹配"
           >
-            <Icon name="arrow-up" size="md" tone={findResult().count > 0 ? "default" : "disabled"} />
+            <Icon name="arrow-up" size="xs" tone={findResult().count > 0 ? "default" : "disabled"} />
           </Button>
           <Button
             variant="ghost"

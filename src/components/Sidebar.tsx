@@ -674,7 +674,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            <Icon name="kanban" size="md" tone={fleetCounts().blocked > 0 ? "danger" : "inherit"} />
+            <Icon name="kanban" size="xs" tone={fleetCounts().blocked > 0 ? "danger" : "inherit"} />
             <Text class="text-[12px] font-medium leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
               待处理 / 看板
             </Text>
@@ -742,7 +742,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
                       accessibilityLabel="上一个工作区"
                       class={`group ${props.compact ? "size-9 min-h-9" : "size-8 min-h-8"} items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
-                      <Icon name="chevron-left" size="md" tone="inherit" />
+                      <Icon name="chevron-left" size="xs" tone="inherit" />
                     </BaseButton>
                     <Text class={`${textClasses.stat} text-dim-foreground`}>
                       {currentCard()!.indexLabel}
