@@ -1,7 +1,7 @@
-import { colorScheme, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { colorScheme, computed, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ariaQuickSettleThread } from "../copy";
-import { aggregateSessionChanges, attentionDotClass, workspaceDisplayName } from "../fleet";
+import { attentionDotClass, summarizeSessionDiffCounts, workspaceDisplayName } from "../fleet";
 import type { SessionSummary } from "../protocol";
 import { closePane, focusPane, setStageMode, stageMode, standalonePanes } from "../pty-store";
 import { gitThreadSummaries } from "../review-store";
@@ -138,12 +138,12 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
   const isPinned = () => isSessionPinned(props.session.id);
   const hasDraft = () => draftSessionIds().has(props.session.id);
   const showLiveCue = () => attention().state === "blocked" || attention().state === "working";
-  const diffLabels = () => {
+  const diffLabels = computed(() => {
     const meta = threadMetaFor(props.session.id);
     const worktreePath = meta?.worktreePath;
     const worktreeSummary = worktreePath ? gitThreadSummaries()[worktreePath] : undefined;
     const snap = snapshots()[props.session.id];
-    const ownDiff = snap ? aggregateSessionChanges(snap) : undefined;
+    const ownDiff = snap ? summarizeSessionDiffCounts(snap) : undefined;
     const stat = resolveThreadRowDiffStat({
       isolation: meta?.isolation,
       worktreePath,
@@ -151,12 +151,12 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
       cardWorkspacePath: props.cardWorkspacePath,
       worktreeSummary,
       threadOwnChanges:
-        ownDiff && ownDiff.files.length > 0
+        ownDiff && ownDiff.fileCount > 0
           ? { added: ownDiff.added, removed: ownDiff.removed }
           : undefined,
     });
     return formatCompactDiffStat(stat);
-  };
+  });
   const titleText = () => props.session.title || "未命名线程";
 
   return (
@@ -443,7 +443,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
   };
 
   const rawGroups = () => sidebarThreadGroups();
-  const filteredGroups = () => {
+  const filteredGroups = computed(() => {
     const base = rawGroups();
     const attentionById: Record<string, SidebarAttentionState> = {};
     for (const bucket of [base.active, base.recent, base.older]) {
@@ -458,7 +458,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
       attentionById,
       draftSessionIds: draftSessionIds(),
     });
-  };
+  });
 
   const railWidth = signal(0);
   const effectiveRailWidth = () =>
