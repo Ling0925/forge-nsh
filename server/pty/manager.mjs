@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createAllowedRoots, isInside } from "../fleet-store.mjs";
 import { encodeJsonFrame } from "../ws.mjs";
 import { findBinary } from "./find-binary.mjs";
-import { createPaneDetector, stripAnsiForTail } from "./detector.mjs";
+import { createPaneDetector, stripAnsiForTail, stripAnsiForTailWithMeta } from "./detector.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BRIDGE_SCRIPT = join(__dirname, "pty_bridge.py");
@@ -211,6 +211,72 @@ export function createPtyManager({
 
   function readRingBuffer(pane) {
     return readRingSlice(pane, pane.ringBytes);
+  }
+
+  function lastIndexOfRingByte(ring, capacity, ringStart, ringBytes, ringEnd, needle, fromLogical) {
+    if (fromLogical < 0) return -1;
+    if (ringBytes <= ringEnd) {
+      return ring.subarray(ringStart, ringStart + fromLogical + 1).lastIndexOf(needle);
+    }
+    const olderLen = capacity - ringStart;
+    if (fromLogical >= olderLen) {
+      const foundNew = ring.subarray(0, fromLogical - olderLen + 1).lastIndexOf(needle);
+      if (foundNew >= 0) return olderLen + foundNew;
+    }
+    const endOld = fromLogical >= olderLen ? capacity : ringStart + fromLogical + 1;
+    return ring.subarray(ringStart, endOld).lastIndexOf(needle);
+  }
+
+  function findRingTailBytes(pane, clampedLines) {
+    const ringBytes = pane.ringBytes;
+    if (!ringBytes || !pane.ring) return { tailBytes: 0, stoppedAtClearScreen: false };
+    const ring = pane.ring;
+    const capacity = RING_BUFFER_MAX_BYTES;
+    const ringEnd = pane.ringEnd;
+    const ringStart = (ringEnd + capacity - ringBytes) % capacity;
+
+    function byteAt(logicalPos) {
+      let phys = ringStart + logicalPos;
+      if (phys >= capacity) phys -= capacity;
+      return ring[phys];
+    }
+
+    let newlineCount = 0;
+    for (let pos = ringBytes - 1; pos >= 0; pos -= 1) {
+      const b = byteAt(pos);
+      if (b === 0x0a) {
+        newlineCount += 1;
+        if (newlineCount < clampedLines) continue;
+        // Verify candidateStart (pos + 1) is not inside an OSC sequence (\x1b]... without \x07 or \x1b\\).
+        if (pos > 0) {
+          const lastEsc = lastIndexOfRingByte(ring, capacity, ringStart, ringBytes, ringEnd, 0x1b, pos - 1);
+          if (
+            lastEsc >= 0 &&
+            lastEsc + 1 < ringBytes &&
+            byteAt(lastEsc + 1) === 0x5d &&
+            lastIndexOfRingByte(ring, capacity, ringStart, ringBytes, ringEnd, 0x07, pos - 1) < lastEsc
+          ) {
+            newlineCount -= 1;
+            pos = lastEsc;
+            continue;
+          }
+        }
+        return { tailBytes: ringBytes - (pos + 1), stoppedAtClearScreen: false };
+      }
+      if (b === 0x4a && pos >= 3) {
+        const prev = byteAt(pos - 1);
+        if (
+          (prev === 0x32 || prev === 0x33) &&
+          byteAt(pos - 2) === 0x5b &&
+          byteAt(pos - 3) === 0x1b &&
+          (pos === 3 || byteAt(pos - 4) !== 0x1b)
+        ) {
+          return { tailBytes: ringBytes - (pos - 3), stoppedAtClearScreen: true };
+        }
+      }
+    }
+
+    return { tailBytes: ringBytes, stoppedAtClearScreen: false };
   }
 
   function readRingBufferSince(pane, requestedOffset) {
@@ -547,11 +613,25 @@ export function createPtyManager({
   function readTail(paneId, lines = 80) {
     const pane = panes.get(paneId);
     if (!pane) return undefined;
-    const raw = readRingBuffer(pane);
-    return stripAnsiForTail(raw, {
-      maxLines: Math.max(1, Math.min(500, Number(lines) || 80)),
+    const clampedLines = Math.max(1, Math.min(500, Number(lines) || 80));
+    const { tailBytes, stoppedAtClearScreen } = findRingTailBytes(pane, clampedLines);
+    const raw = readRingSlice(pane, tailBytes);
+    const result = stripAnsiForTailWithMeta(raw, {
+      maxLines: clampedLines,
       maxChars: READ_TAIL_MAX_CHARS,
     });
+    if (
+      tailBytes < pane.ringBytes &&
+      !stoppedAtClearScreen &&
+      !result.sawClearScreen &&
+      result.lineCount < clampedLines
+    ) {
+      return stripAnsiForTail(readRingBuffer(pane), {
+        maxLines: clampedLines,
+        maxChars: READ_TAIL_MAX_CHARS,
+      });
+    }
+    return result.text;
   }
 
   function killPane(paneId) {

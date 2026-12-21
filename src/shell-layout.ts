@@ -38,12 +38,16 @@ export function resolveToastHostTopClass(state: {
   readonly isRegular: boolean;
   readonly bannerVisible: boolean;
   readonly settingsOpen: boolean;
+  readonly blockedBannerVisible?: boolean;
 }): string {
-  if (state.isRegular) {
-    return state.bannerVisible ? "top-24" : "top-14";
-  }
   if (state.settingsOpen) {
+    if (state.isRegular) {
+      return state.bannerVisible ? "top-24" : "top-14";
+    }
     return state.bannerVisible ? "top-36" : "top-28";
+  }
+  if (state.blockedBannerVisible) {
+    return state.bannerVisible ? "top-36" : "top-24";
   }
   return state.bannerVisible ? "top-24" : "top-14";
 }

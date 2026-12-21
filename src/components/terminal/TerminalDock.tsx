@@ -1,5 +1,5 @@
 import { effect, horizontalSizeClass, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Toggle, ToggleGroup } from "nsh/base";
+import { Button as BaseButton, ResizablePanel, Toggle, ToggleGroup } from "nsh/base";
 import type { PtyPaneSummary } from "../../pty-client";
 import {
   activePaneId,
@@ -23,7 +23,9 @@ import { activeSessionId, activeSnapshot, activeThreadMeta, isPtyThread, workspa
 import { focusRingClass, motionClasses } from "../../theme";
 import { resolveSplitPaneFocusSide, type SplitPaneSide } from "../../ui/aria";
 import { Icon } from "../../ui/icon";
+import { InlineConfirm } from "../../ui/inline-confirm";
 import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
+import { SplitPanelGroup } from "../../ui/split-panel-group";
 import { StatusIndicator } from "../../ui/status-indicator";
 import { Tab, TabPanel, Tabs } from "../../ui/tabs";
 import { TerminalPane } from "./TerminalPane";
@@ -45,6 +47,7 @@ function termIconBtnClass(regular: boolean): string {
 export function TerminalDock(props: { full?: boolean }) {
   const isRegular = () => horizontalSizeClass() === "regular";
   const focusedSide = signal<SplitPaneSide>("primary");
+  const confirmClosePaneId = signal<string | undefined>();
   const tabRefs = new Map<string, ViewRef>();
   const threadId = () => activeSessionId();
   const threadCwd = () =>
@@ -148,6 +151,10 @@ export function TerminalDock(props: { full?: boolean }) {
     const id = focusedPaneId();
     return id ? visiblePanes().find((p) => p.id === id) : undefined;
   };
+  effect(() => {
+    focusedPaneId();
+    confirmClosePaneId.set(undefined);
+  });
   const isPurePty = () => isPtyThread(threadId());
 
   const selectTerminalTab = (paneId: string) => {
@@ -268,15 +275,23 @@ export function TerminalDock(props: { full?: boolean }) {
 
           <View class="shrink-0 flex-row items-center gap-1">
             <If when={focusedPane() !== undefined}>
-              <BaseButton
+              <InlineConfirm
+                armed={confirmClosePaneId() === focusedPane()!.id}
+                onArmedChange={(armed) => confirmClosePaneId.set(armed ? focusedPane()!.id : undefined)}
+                variant="ghost"
+                size="icon"
+                confirmSize="xs"
+                surface="terminal"
+                confirmLabel="确认关闭"
+                busy={isPaneBusy(focusedPane()!.id)}
                 disabled={isPaneBusy(focusedPane()!.id)}
-                onPress={() => void closePane(focusedPane()!.id)}
                 accessibilityLabel={`关闭终端 ${focusedPane()!.title}`}
                 tooltip="关闭并结束当前终端进程"
-                class={termIconBtnClass(isRegular())}
-              >
-                <Icon name="close" size="xs" tone="inverse" class="opacity-65 group-hover:opacity-100" />
-              </BaseButton>
+                class="shrink-0 flex-nowrap gap-1"
+                triggerClass={termIconBtnClass(isRegular())}
+                triggerChildren={<Icon name="close" size="xs" tone="inverse" class="opacity-65 group-hover:opacity-100" />}
+                onConfirm={() => void closePane(focusedPane()!.id)}
+              />
             </If>
             <If when={isSplitVisible()}>
               <ToggleGroup accessibilityLabel="分屏窗格焦点" class="flex-row items-center gap-0.5">
@@ -414,10 +429,10 @@ export function TerminalDock(props: { full?: boolean }) {
           <If
             when={!isSplitVisible()}
             else={(
-              <ResizablePanelGroup
+              <SplitPanelGroup
                 axis={paneSplitAxis()}
+                tone="terminal"
                 class="min-h-0 flex-1"
-                handleClass="bg-terminal-border group-hover:bg-terminal-muted group-active:bg-primary transition-colors"
               >
                 <ResizablePanel minSize={180}>
                   <View
@@ -443,7 +458,7 @@ export function TerminalDock(props: { full?: boolean }) {
                     />
                   </View>
                 </ResizablePanel>
-              </ResizablePanelGroup>
+              </SplitPanelGroup>
             )}
           >
             <TerminalPane

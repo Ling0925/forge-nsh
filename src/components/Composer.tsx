@@ -30,6 +30,7 @@ import {
   planPasteAttachments,
   type PromptHistoryState,
   resolveComposerCaptureKeys,
+  resolveComposerLayout,
   resolveModelQuery,
   shouldShowContextCompactPill,
   shouldShowUnconfiguredProviderCta,
@@ -87,6 +88,7 @@ import {
   toggleInputQueuePause,
   transcriptSearchOpen,
   transcriptSearchQuery,
+  viewportWidth,
   workspace,
 } from "../store";
 import { cardShadow, composerShadow, elevatedShadow, focusRingClass, motionClasses, subtleShadow } from "../theme";
@@ -179,6 +181,12 @@ function ComposerConfigTrigger(props: {
   openRequest?: () => ConfigOpenRequest;
 }) {
   const isRegular = () => horizontalSizeClass() === "regular";
+  const popoverLayout = () => resolveComposerLayout(viewportWidth(), isRegular());
+  const configRowClass = () => (
+    popoverLayout().stackPopoverRows
+      ? "flex-col gap-1.5"
+      : "flex-row items-center justify-between gap-2"
+  );
   const configOpen = signal(false);
   const modelListOpen = signal(false);
   let triggerRef: ViewRef | undefined;
@@ -314,8 +322,8 @@ function ComposerConfigTrigger(props: {
               if (event.key === "Escape") closeConfig();
             }}
             accessibilityLabel="运行配置面板"
-            class={`${isRegular() ? "w-[344px]" : "w-[320px]"} rounded-(--radius-xl) border border-border bg-surface-overlay p-4`}
-            style={{ boxShadow: elevatedShadow() }}
+            class="rounded-(--radius-xl) border border-border bg-surface-overlay p-4"
+            style={{ width: popoverLayout().popoverWidth, boxShadow: elevatedShadow() }}
           >
             <Scroll style={{ maxHeight: 420 }} contentClass="gap-3.5">
               <View class="gap-2">
@@ -393,11 +401,12 @@ function ComposerConfigTrigger(props: {
                 </If>
               </View>
 
-              <View class="flex-row items-center justify-between gap-2">
+              <View class={configRowClass()}>
                 <Text class="shrink-0 text-[12px] font-medium leading-4 text-muted-foreground">推理强度</Text>
                 <SegmentedControl
                   accessibilityLabel="推理强度"
                   size="xs"
+                  fullWidth={popoverLayout().fullWidthPopoverControls}
                   value={currentEffort()}
                   options={EFFORT_OPTIONS.map((opt) => ({
                     value: opt.value,
@@ -408,11 +417,12 @@ function ComposerConfigTrigger(props: {
                 />
               </View>
 
-              <View class="flex-row items-center justify-between gap-2">
+              <View class={configRowClass()}>
                 <Text class="shrink-0 text-[12px] font-medium leading-4 text-muted-foreground">执行权限</Text>
                 <SegmentedControl
                   accessibilityLabel="执行权限"
                   size="xs"
+                  fullWidth={popoverLayout().fullWidthPopoverControls}
                   value={currentPerm()}
                   disabled={permDisabled()}
                   options={PERMISSION_MODES.map((option) => ({
@@ -427,11 +437,12 @@ function ComposerConfigTrigger(props: {
                 />
               </View>
 
-              <View class="flex-row items-center justify-between gap-2">
+              <View class={configRowClass()}>
                 <Text class="shrink-0 text-[12px] font-medium leading-4 text-muted-foreground">运行模式</Text>
                 <SegmentedControl
                   accessibilityLabel="运行模式"
                   size="xs"
+                  fullWidth={popoverLayout().fullWidthPopoverControls}
                   value={composerRunMode()}
                   options={[
                     { value: "build", label: "构建", icon: "code", tooltip: "直接编码并执行工具", accessibilityLabel: "构建模式" },
@@ -441,11 +452,12 @@ function ComposerConfigTrigger(props: {
                 />
               </View>
 
-              <View class="flex-row items-center justify-between gap-2">
+              <View class={configRowClass()}>
                 <Text class="shrink-0 text-[12px] font-medium leading-4 text-muted-foreground">运行中发送</Text>
                 <SegmentedControl
                   accessibilityLabel="运行中发送方式"
                   size="xs"
+                  fullWidth={popoverLayout().fullWidthPopoverControls}
                   value={runningSubmitMode()}
                   options={[
                     { value: "steer", label: "即时插话", icon: "bolt", accent: true, tooltip: "在当前工具间隙立即纠偏", accessibilityLabel: "即时插话纠偏" },
@@ -1432,7 +1444,40 @@ export function Composer() {
     recentPromptCount: recentPrompts().length,
   });
 
+  const composerLayout = () => resolveComposerLayout(viewportWidth(), isRegular());
   const actionCircleSizeClass = () => (isRegular() ? "size-8 min-h-8" : "size-9 min-h-9");
+
+  const renderContextCompactPill = () => (
+    <BaseButton
+      disabled={isBusy("sessionOp") || connectionState() !== "online"}
+      onPress={() => {
+        const id = activeSessionId();
+        if (id) void compactSession(id);
+      }}
+      accessibilityLabel={ARIA_LABELS.compactContextNow}
+      tooltip="上下文占用较高，点击压缩当前会话"
+      class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center rounded-(--radius-lg) border border-border bg-surface-soft px-2.5 hover:bg-surface-hover active:bg-surface-pressed disabled:opacity-50 ${motionClasses.color} ${focusRingClass}`}
+      style={{ boxShadow: subtleShadow() }}
+    >
+      <Text class="font-mono text-[12px] font-medium leading-4 text-foreground tabular-nums" style={{ numberOfLines: 1 }}>
+        {formatContextCompactPillLabel(ctxPercent() ?? 80)}
+      </Text>
+    </BaseButton>
+  );
+
+  const renderUnconfiguredCta = () => (
+    <BaseButton
+      onPress={() => openSettings("provider")}
+      accessibilityLabel={ARIA_LABELS.configureProviderNow}
+      tooltip="前往配置模型来源与密钥"
+      class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center gap-1.5 rounded-(--radius-lg) border border-border bg-surface-soft px-2.5 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
+    >
+      <Icon name="settings" size="xs" tone="muted" />
+      <Text class="text-[12px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1 }}>
+        未配置模型 · 去设置
+      </Text>
+    </BaseButton>
+  );
 
   return (
     <View class={`bg-background ${isRegular() ? "px-6 pb-5 pt-2" : "px-3 pb-3 pt-2"}`}>
@@ -1553,6 +1598,17 @@ export function Composer() {
               style={{ minHeight: 44, maxHeight: isRegular() ? 160 : 120 }}
             />
 
+            <If when={composerLayout().statusPillsPlacement === "strip" && (showContextCompactPill() || showUnconfiguredCta())}>
+              <View class="flex-row flex-wrap gap-2">
+                <If when={showContextCompactPill()}>
+                  {renderContextCompactPill()}
+                </If>
+                <If when={showUnconfiguredCta()}>
+                  {renderUnconfiguredCta()}
+                </If>
+              </View>
+            </If>
+
             <View class="flex-row items-center justify-between gap-2">
               <View class="min-w-0 flex-1 flex-row items-center gap-2">
                 <Button
@@ -1577,36 +1633,12 @@ export function Composer() {
                   openRequest={configOpenRequest}
                 />
 
-                <If when={showContextCompactPill()}>
-                  <BaseButton
-                    disabled={isBusy("sessionOp") || connectionState() !== "online"}
-                    onPress={() => {
-                      const id = activeSessionId();
-                      if (id) void compactSession(id);
-                    }}
-                    accessibilityLabel={ARIA_LABELS.compactContextNow}
-                    tooltip="上下文占用较高，点击压缩当前会话"
-                    class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center rounded-(--radius-lg) border border-border bg-surface-soft px-2.5 hover:bg-surface-hover active:bg-surface-pressed disabled:opacity-50 ${motionClasses.color} ${focusRingClass}`}
-                    style={{ boxShadow: subtleShadow() }}
-                  >
-                    <Text class="font-mono text-[12px] font-medium leading-4 text-foreground tabular-nums" style={{ numberOfLines: 1 }}>
-                      {formatContextCompactPillLabel(ctxPercent() ?? 80)}
-                    </Text>
-                  </BaseButton>
+                <If when={composerLayout().statusPillsPlacement === "inline" && showContextCompactPill()}>
+                  {renderContextCompactPill()}
                 </If>
 
-                <If when={showUnconfiguredCta()}>
-                  <BaseButton
-                    onPress={() => openSettings("provider")}
-                    accessibilityLabel={ARIA_LABELS.configureProviderNow}
-                    tooltip="前往配置模型来源与密钥"
-                    class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center gap-1.5 rounded-(--radius-lg) border border-border bg-surface-soft px-2.5 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
-                  >
-                    <Icon name="settings" size="xs" tone="muted" />
-                    <Text class="text-[12px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1 }}>
-                      未配置模型 · 去设置
-                    </Text>
-                  </BaseButton>
+                <If when={composerLayout().statusPillsPlacement === "inline" && showUnconfiguredCta()}>
+                  {renderUnconfiguredCta()}
                 </If>
               </View>
 

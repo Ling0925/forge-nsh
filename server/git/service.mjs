@@ -342,8 +342,16 @@ async function resolveFileParent(candidate, rootDir) {
   return join(parentReal, basename(candidate));
 }
 
-function assertOutsideGitMetadata(file, root) {
-  if (relative(root, file).split(sep).includes(".git")) {
+export function hasGitMetadataSegment(targetPath) {
+  if (typeof targetPath !== "string" || !targetPath) return false;
+  return resolve(targetPath).split(sep).includes(".git");
+}
+
+export function assertOutsideGitMetadata(file, root) {
+  const inRelative = typeof root === "string" && root
+    ? relative(root, file).split(sep).includes(".git")
+    : false;
+  if (inRelative || hasGitMetadataSegment(file) || hasGitMetadataSegment(root)) {
     throw forbidden("Accessing .git is forbidden");
   }
 }
@@ -684,6 +692,15 @@ export function createGitService({
     const info = await stat(real).catch(() => undefined);
     if (!info?.isDirectory()) throw new Error(`Not a directory: ${raw}`);
     return real;
+  }
+
+  async function resolveSafeFileDirectory(inputPath, allowedRoots) {
+    const rootDir = await resolveSafeDirectory(inputPath, allowedRoots);
+    if (typeof inputPath === "string" && inputPath.trim()) {
+      assertOutsideGitMetadata(resolve(inputPath.trim()));
+    }
+    assertOutsideGitMetadata(rootDir);
+    return rootDir;
   }
 
   function assertAllowed(real, allowedRoots = getAllowedRoots()) {
@@ -1248,7 +1265,7 @@ export function createGitService({
   }
 
   async function listFiles({ rootPath, dirPath }) {
-    const rootDir = await resolveSafeDirectory(rootPath);
+    const rootDir = await resolveSafeFileDirectory(rootPath);
     const targetRaw = typeof dirPath === "string" && dirPath.trim()
       ? (isAbsolute(dirPath.trim()) ? dirPath.trim() : resolve(rootDir, dirPath.trim()))
       : rootDir;
@@ -1285,7 +1302,7 @@ export function createGitService({
   }
 
   async function readFilePreview({ rootPath, filePath }) {
-    const rootDir = await resolveSafeDirectory(rootPath);
+    const rootDir = await resolveSafeFileDirectory(rootPath);
     const candidate = resolveFileCandidate(rootDir, filePath);
     assertOutsideGitMetadata(candidate, rootDir);
     const realTarget = await realpath(candidate);
@@ -1390,7 +1407,7 @@ export function createGitService({
 
   async function searchFiles({ rootPath, query = "", limit = 60 }) {
     const allowedRoots = getAllowedRoots();
-    const rootDir = await resolveSafeDirectory(rootPath, allowedRoots);
+    const rootDir = await resolveSafeFileDirectory(rootPath, allowedRoots);
     const now = Date.now();
     let cached = fileSearchCache.get(rootDir);
     if (!cached || cached.expiresAt <= now) {
@@ -1439,7 +1456,7 @@ export function createGitService({
   }
 
   async function writeFileContent({ rootPath, filePath, content }) {
-    const rootDir = await resolveSafeDirectory(rootPath);
+    const rootDir = await resolveSafeFileDirectory(rootPath);
     const candidate = resolveFileCandidate(rootDir, filePath);
     assertOutsideGitMetadata(candidate, rootDir);
     const target = await resolveFileParent(candidate, rootDir);
