@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 const COOKIE_NAME = "forge_nsh_session";
+const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const FAILURE_WINDOW_MS = 60_000;
 const IP_FAILURE_LIMIT = 5;
 const TOTAL_FAILURE_LIMIT = 10;
@@ -49,7 +50,8 @@ function randomToken() {
  * Loopback is exempt by default per ADR-3, unless exposed through a public origin.
  */
 export function createAuthManager({
-  runDir, host, enabled, publicOrigin, trustProxyTls = false, pairingTtlMs = 10 * 60_000,
+  runDir, host, enabled, publicOrigin, trustProxyTls = false,
+  pairingTtlMs = 10 * 60_000, sessionTtlMs = DEFAULT_SESSION_TTL_MS,
   onTokensRevoked, onPairingRotated,
 }) {
   const required = Boolean(enabled) && (Boolean(publicOrigin) || !isLoopbackHost(host));
@@ -62,16 +64,37 @@ export function createAuthManager({
   const failuresByIp = new Map();
   let consecutiveFailures = 0;
 
+  function isSessionExpired(info, now = Date.now()) {
+    if (!info || typeof info !== "object" || typeof info.createdAt !== "string") return true;
+    const createdAtMs = Date.parse(info.createdAt);
+    if (!Number.isFinite(createdAtMs)) return true;
+    return now - createdAtMs >= sessionTtlMs;
+  }
+
+  function pruneExpiredSessions(now = Date.now()) {
+    const revoked = new Set();
+    for (const [token, info] of Object.entries(sessions)) {
+      if (isSessionExpired(info, now)) {
+        delete sessions[token];
+        revoked.add(token);
+      }
+    }
+    if (!revoked.size) return null;
+    onTokensRevoked?.(revoked);
+    return save();
+  }
+
   async function load() {
     try {
       const raw = await readFile(storePath, "utf8");
       const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object" && parsed.sessions && typeof parsed.sessions === "object") {
+      if (parsed && typeof parsed === "object" && parsed.sessions && typeof parsed.sessions === "object" && !Array.isArray(parsed.sessions)) {
         sessions = parsed.sessions;
       }
     } catch {
       // Fresh session store.
     }
+    await pruneExpiredSessions();
   }
 
   function save() {
@@ -119,8 +142,14 @@ export function createAuthManager({
   function isAuthenticated(request) {
     if (!required) return true;
     const token = sessionTokenFromRequest(request);
-    if (!token) return false;
-    return Object.prototype.hasOwnProperty.call(sessions, token);
+    if (!token || !Object.hasOwn(sessions, token)) return false;
+    if (isSessionExpired(sessions[token])) {
+      delete sessions[token];
+      onTokensRevoked?.(new Set([token]));
+      save().catch(() => {});
+      return false;
+    }
+    return true;
   }
 
   function isSecureRequest(request) {
@@ -133,7 +162,8 @@ export function createAuthManager({
     if (clear) {
       return `${COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secureAttr}`;
     }
-    return `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${60 * 60 * 24 * 30}${secureAttr}`;
+    const maxAgeSeconds = Math.max(0, Math.floor(sessionTtlMs / 1000));
+    return `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}${secureAttr}`;
   }
 
   function rateLimitError(oldestFailure, now) {
@@ -235,6 +265,7 @@ export function createAuthManager({
   }
 
   function statusFor(request) {
+    pruneExpiredSessions()?.catch(() => {});
     const authenticated = isAuthenticated(request);
     const currentToken = sessionTokenFromRequest(request);
     const devices = authenticated

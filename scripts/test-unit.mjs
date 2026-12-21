@@ -654,6 +654,108 @@ describe("LAN pairing security", () => {
     assert.equal(loaded.isAuthenticated(cookieRequest(third)), true);
     assert.deepEqual(await readdir(runDir), ["auth-sessions.json"]);
   });
+
+  it("prunes expired and malformed sessions on load and rejects them on status and rotate", async (t) => {
+    const runDir = await tempDirectory(t, "session-load-expiry");
+    const storePath = join(runDir, "auth-sessions.json");
+    const expiredToken = "inert-expired-session-token-marker";
+    const missingCreatedAtToken = "missing-created-at-token";
+    const invalidCreatedAtToken = "invalid-created-at-token";
+    const validToken = "valid-recent-session-token";
+    await writeFile(storePath, JSON.stringify({
+      version: 1,
+      sessions: {
+        [expiredToken]: { id: "dead0001", label: "Old Browser", createdAt: "2020-01-01T00:00:00.000Z" },
+        [missingCreatedAtToken]: { id: "dead0002", label: "No Timestamp" },
+        [invalidCreatedAtToken]: { id: "dead0003", label: "Bad Timestamp", createdAt: "not-a-timestamp" },
+        [validToken]: { id: "live0001", label: "Current Browser", createdAt: new Date().toISOString() },
+      },
+    }));
+
+    const revokedBatches = [];
+    const authManager = createAuthManager({
+      runDir, host: "10.0.0.1", enabled: true,
+      onTokensRevoked: (tokens) => revokedBatches.push(tokens),
+    });
+    await authManager.load();
+
+    assert.equal(revokedBatches.length, 1);
+    assert.deepEqual(revokedBatches[0], new Set([expiredToken, missingCreatedAtToken, invalidCreatedAtToken]));
+
+    const persisted = JSON.parse(await readFile(storePath, "utf8"));
+    assert.deepEqual(Object.keys(persisted.sessions), [validToken]);
+
+    const expiredReq = { headers: { cookie: `forge_nsh_session=${expiredToken}` } };
+    const validReq = { headers: { cookie: `forge_nsh_session=${validToken}` } };
+    assert.equal(authManager.isAuthenticated(expiredReq), false);
+    assert.equal(authManager.isAuthenticated({ headers: { cookie: `forge_nsh_session=${missingCreatedAtToken}` } }), false);
+    assert.equal(authManager.isAuthenticated({ headers: { cookie: `forge_nsh_session=${invalidCreatedAtToken}` } }), false);
+    assert.equal(authManager.isAuthenticated(validReq), true);
+
+    const handler = createControlPlaneHandler({ authManager, securityHeaders: () => ({}) });
+    const expiredStatus = await callControl(handler, "/api/auth/status", undefined, "10.0.0.2", expiredReq.headers);
+    assert.equal(expiredStatus.status, 200);
+    assert.equal(expiredStatus.body.authenticated, false);
+    assert.equal(expiredStatus.body.deviceCount, 1);
+    assert.equal(expiredStatus.body.pairingCode, undefined);
+    assert.equal(expiredStatus.body.pairingToken, undefined);
+    assert.equal(expiredStatus.body.devices, undefined);
+
+    const rotateRes = await callControl(handler, "/api/auth/rotate", {}, "10.0.0.2", expiredReq.headers);
+    assert.equal(rotateRes.status, 401);
+
+    const validStatus = await callControl(handler, "/api/auth/status", undefined, "10.0.0.2", validReq.headers);
+    assert.equal(validStatus.status, 200);
+    assert.equal(validStatus.body.authenticated, true);
+    assert.equal(validStatus.body.deviceCount, 1);
+    assert.deepEqual(validStatus.body.devices.map((d) => d.id), ["live0001"]);
+  });
+
+  it("evicts sessions once sessionTtlMs elapses across isAuthenticated, statusFor, and /api/auth/rotate", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
+    const runDir = await tempDirectory(t, "session-ttl");
+    const revokedBatches = [];
+    const authManager = createAuthManager({
+      runDir, host: "192.168.8.108", enabled: true, sessionTtlMs: 60_000,
+      onTokensRevoked: (tokens) => revokedBatches.push(tokens),
+    });
+    const handler = createControlPlaneHandler({ authManager, securityHeaders: () => ({}) });
+
+    const first = await authManager.pair({ code: authManager.getPairingCredentials().code });
+    assert.match(first.cookie, /Max-Age=60(?:;|$)/);
+    const second = await authManager.pair({ token: authManager.getPairingCredentials().token });
+
+    t.mock.timers.tick(59_999);
+    assert.equal(authManager.isAuthenticated(cookieRequest(first)), true);
+    assert.equal(authManager.isAuthenticated(cookieRequest(second)), true);
+    assert.equal(authManager.statusFor(cookieRequest(first)).deviceCount, 2);
+
+    t.mock.timers.tick(1);
+    const firstToken = authManager.sessionTokenFromRequest(cookieRequest(first));
+    const secondToken = authManager.sessionTokenFromRequest(cookieRequest(second));
+    assert.equal(authManager.isAuthenticated(cookieRequest(first)), false);
+    assert.deepEqual(revokedBatches.shift(), new Set([firstToken]));
+
+    const rotateExpired = await callControl(handler, "/api/auth/rotate", {}, "192.168.8.10", cookieRequest(first).headers);
+    assert.equal(rotateExpired.status, 401);
+
+    const statusExpired = await callControl(handler, "/api/auth/status", undefined, "192.168.8.10", cookieRequest(second).headers);
+    assert.equal(statusExpired.status, 200);
+    assert.equal(statusExpired.body.authenticated, false);
+    assert.equal(statusExpired.body.deviceCount, 0);
+    assert.equal(statusExpired.body.pairingCode, undefined);
+    assert.deepEqual(revokedBatches.shift(), new Set([secondToken]));
+
+    // Loopback-exempt manager remains authenticated while still pruning expired sessions from status.
+    const loopback = createAuthManager({ runDir, host: "127.0.0.1", enabled: true, sessionTtlMs: 60_000 });
+    await loopback.load();
+    assert.equal(loopback.required, false);
+    assert.equal(loopback.isAuthenticated({ headers: {} }), true);
+    const loopbackStatus = loopback.statusFor({ headers: {} });
+    assert.equal(loopbackStatus.authenticated, true);
+    assert.equal(loopbackStatus.deviceCount, 0);
+    assert.deepEqual(loopbackStatus.devices, []);
+  });
 });
 
 function git(cwd, ...args) {
