@@ -368,6 +368,88 @@ describe("PTY 4-state detector", () => {
     assert.ok(capped.includes("row-449:"));
   });
 
+  it("stripAnsiForTail matches full-buffer stripping across clear-screen, OSC newlines, overwrites, and clamping", () => {
+    const FULL_TOKEN_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|(\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?)?$)|\x1b[^\r\n]|\r|\n|[^\x1b\r\n]+/g;
+    function referenceStripAnsiForTail(rawText, { maxLines = 500, maxChars = 32 * 1024 } = {}) {
+      if (!rawText) return "";
+      const lines = [""];
+      let carriageReturn = false;
+      for (const [token, incomplete] of rawText.matchAll(FULL_TOKEN_RE)) {
+        if (incomplete) continue;
+        if (token === "\x1b[2J" || token === "\x1b[3J") {
+          lines.length = 1;
+          lines[0] = "";
+          carriageReturn = false;
+        } else if (token === "\x1b[2K" || (carriageReturn && /^\x1b\[0?K$/.test(token))) {
+          lines[lines.length - 1] = "";
+          carriageReturn = false;
+        } else if (token.startsWith("\x1b")) {
+          continue;
+        } else if (token === "\r") {
+          carriageReturn = true;
+        } else if (token === "\n") {
+          carriageReturn = false;
+          lines.push("");
+        } else {
+          if (carriageReturn) {
+            lines[lines.length - 1] = "";
+            carriageReturn = false;
+          }
+          lines[lines.length - 1] += token;
+        }
+      }
+      const clampedLines = Math.max(1, Math.min(500, Number(maxLines) || 80));
+      let joined = lines.slice(-clampedLines).join("\n");
+      if (joined.length > maxChars) {
+        joined = joined.slice(-maxChars);
+        const firstNewline = joined.indexOf("\n");
+        if (firstNewline >= 0 && firstNewline < joined.length - 1) {
+          joined = joined.slice(firstNewline + 1);
+        }
+      }
+      return joined;
+    }
+
+    const cases = [
+      // Clear-screen resets (\x1b[2J and \x1b[3J)
+      "old-1\nold-2\nold-3\x1b[2Jafter-2J-1\nafter-2J-2",
+      "old-1\nold-2\nold-3\x1b[3Jafter-3J-1\nafter-3J-2\nafter-3J-3",
+      "\x1b[2Jonly-after-leading-clear",
+      // Escaped \x1b\x1b[2J must stay intact; triple \x1b\x1b\x1b[2J clears
+      "before-1\nbefore-2\n\x1b\x1b[2Jkept-line\nlast-line",
+      "before-1\nbefore-2\n\x1b\x1b\x1b[2Jcleared-to-here\nlast-line",
+      // OSC payloads with embedded newlines (BEL, ST, mid-line, and incomplete trailing)
+      "L0\nL1\nL2\x1b]0;title-a\ntitle-b\ntitle-c\x07L3\nL4",
+      "L0\nL1\nL2\x1b]777;notify;part1\npart2\npart3\x1b\\L3\nL4\nL5",
+      "L0\nL1\nL2\nL3\x1b]0;unterminated\nwith\nnewlines",
+      "L0\n\x1b]0;a\nb\x07\nL1\n\x1b]0;c\nd\x1b\\\nL2\nL3",
+      // Heavy >32 KiB raw \r and \x1b[2K overwrites collapsing to short clean output
+      "header-1\nheader-2\n" + Array.from({ length: 1200 }, (_, i) => `\x1b[33mprogress-${String(i).padStart(4, "0")}-${"=".repeat(24)}\x1b[0m\r\x1b[0K`).join("") + "done-line\nfinal-line",
+      "a\nb\nc\ntemp-line\x1b[2Kreplaced-line\nnext-line",
+      // Trailing newlines and edge inputs
+      "\n\n\n\n",
+      "\nleading-newline",
+      "single-line-without-newline",
+    ];
+
+    for (const sample of cases) {
+      for (const maxLines of [1, 2, 3, 5, 80, 500, 0, -5, 999]) {
+        assert.equal(
+          stripAnsiForTail(sample, { maxLines }),
+          referenceStripAnsiForTail(sample, { maxLines }),
+          `mismatch for maxLines=${maxLines} on sample=${JSON.stringify(sample.slice(0, 60))}`,
+        );
+      }
+      for (const maxChars of [16, 64, 32 * 1024]) {
+        assert.equal(
+          stripAnsiForTail(sample, { maxLines: 5, maxChars }),
+          referenceStripAnsiForTail(sample, { maxLines: 5, maxChars }),
+          `mismatch for maxChars=${maxChars}`,
+        );
+      }
+    }
+  });
+
   it("matches exact 4096-char screenTail semantics across chunked ANSI, overwrites, >4096-char lines, split escapes, and OSC notices", () => {
     // 1. Chunked ANSI output and intra-chunk / cross-chunk carriage-return + eraseLine overwrites.
     const det = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
@@ -2419,6 +2501,163 @@ describe("PTY bridge lifecycle and terminal bytes", () => {
     pty.attachClient(pane.id, staleClient, { offset: lastOffset });
     assert.equal(staleClient.messages[0].type, "snapshot");
     assert.ok(staleClient.messages[0].offset > afterDeltaOffset + 256 * 1024);
+  });
+
+  it("readTail matches full-ring stripping on 256 KiB wrapped ring buffers, split UTF-8, clear-screen, and OSC newlines", { timeout: 10000 }, async (t) => {
+    const FULL_TOKEN_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|(\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?)?$)|\x1b[^\r\n]|\r|\n|[^\x1b\r\n]+/g;
+    function referenceStripAnsiForTail(rawText, { maxLines = 80, maxChars = 32 * 1024 } = {}) {
+      if (!rawText) return "";
+      const lines = [""];
+      let carriageReturn = false;
+      for (const [token, incomplete] of rawText.matchAll(FULL_TOKEN_RE)) {
+        if (incomplete) continue;
+        if (token === "\x1b[2J" || token === "\x1b[3J") {
+          lines.length = 1;
+          lines[0] = "";
+          carriageReturn = false;
+        } else if (token === "\x1b[2K" || (carriageReturn && /^\x1b\[0?K$/.test(token))) {
+          lines[lines.length - 1] = "";
+          carriageReturn = false;
+        } else if (token.startsWith("\x1b")) {
+          continue;
+        } else if (token === "\r") {
+          carriageReturn = true;
+        } else if (token === "\n") {
+          carriageReturn = false;
+          lines.push("");
+        } else {
+          if (carriageReturn) {
+            lines[lines.length - 1] = "";
+            carriageReturn = false;
+          }
+          lines[lines.length - 1] += token;
+        }
+      }
+      const clampedLines = Math.max(1, Math.min(500, Number(maxLines) || 80));
+      let joined = lines.slice(-clampedLines).join("\n");
+      if (joined.length > maxChars) {
+        joined = joined.slice(-maxChars);
+        const firstNewline = joined.indexOf("\n");
+        if (firstNewline >= 0 && firstNewline < joined.length - 1) {
+          joined = joined.slice(firstNewline + 1);
+        }
+      }
+      return joined;
+    }
+
+    const { launchWorkspace } = await workspaceFixture(t);
+    const pty = createPtyManager({ launchWorkspace });
+    t.after(() => pty.disposeAll());
+
+    const program = [
+      "import sys",
+      // Phase 1: Overflow 256 KiB ring buffer with ANSI + multi-byte UTF-8 (wrapping boundary)
+      "for i in range(2800):",
+      "    sys.stdout.write(f'\\x1b[32mwrap-{i:04d}\\x1b[0m 🚀日本語 ' + 'x'*70 + '\\n')",
+      "sys.stdout.write('PHASE_1_DONE\\n')",
+      "sys.stdout.flush()",
+      "sys.stdin.readline()",
+      // Phase 2: Escaped \x1b\x1b[2J must stay intact (not clear earlier lines)
+      "sys.stdout.write('BEFORE_ESC_ESC\\n\\x1b\\x1b[2JAFTER_ESC_ESC\\nPHASE_2_DONE\\n')",
+      "sys.stdout.flush()",
+      "sys.stdin.readline()",
+      // Phase 3: Real \x1b[2J and \x1b[3J clear-screen resets
+      "sys.stdout.write('\\x1b[2JPOST_2J_1\\nPOST_2J_2\\nPHASE_3A_DONE\\n')",
+      "sys.stdout.flush()",
+      "sys.stdin.readline()",
+      "sys.stdout.write('\\x1b[3JPOST_3J_1\\nPOST_3J_2\\nPHASE_3B_DONE\\n')",
+      "sys.stdout.flush()",
+      "sys.stdin.readline()",
+      // Phase 4: Re-fill >256 KiB + OSC payloads with embedded newlines (BEL and ST)
+      "for i in range(2700):",
+      "    sys.stdout.write(f'\\x1b[36mosc-bg-{i:04d}\\x1b[0m ' + 'y'*80 + '\\n')",
+      "sys.stdout.write('KEEP_A\\nKEEP_B\\x1b]0;osc-line1\\nosc-line2\\nosc-line3\\x07_CONT\\nKEEP_C\\x1b]777;notify;n1\\nn2\\x1b\\\\_END\\nPHASE_4_DONE\\n')",
+      "sys.stdout.flush()",
+      "sys.stdin.readline()",
+      // Phase 5: >40 KiB raw \r / \x1b[2K overwrites on a single line
+      "sys.stdout.write('BEFORE_PROGRESS\\n')",
+      "for i in range(1000):",
+      "    sys.stdout.write(f'\\x1b[33mstep-{i:04d}-' + '='*30 + '\\x1b[0m\\r\\x1b[2K')",
+      "sys.stdout.write('FINAL_PROGRESS\\nPHASE_5_DONE\\n')",
+      "sys.stdout.flush()",
+    ].join("\n");
+
+    const pane = await pty.spawnPane({ argv: ["python3", "-c", program] });
+
+    function getSnapshot() {
+      const client = new TestPtyClient();
+      pty.attachClient(pane.id, client);
+      const snap = client.messages[0].data;
+      client.close();
+      return snap;
+    }
+
+    async function waitForMarker(marker) {
+      for (let i = 0; i < 400; i += 1) {
+        if ((pty.readTail(pane.id, 20) || "").includes(marker)) return;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      throw new Error(`Timed out waiting for marker ${marker}`);
+    }
+
+    function assertMatchesFullRing(lineCounts, label) {
+      const snap = getSnapshot();
+      for (const n of lineCounts) {
+        assert.equal(
+          pty.readTail(pane.id, n),
+          referenceStripAnsiForTail(snap, { maxLines: n, maxChars: 32 * 1024 }),
+          `${label}: readTail(${n}) mismatch`,
+        );
+      }
+      return snap;
+    }
+
+    // Phase 1: full 256 KiB wrapped ANSI + UTF-8 ring
+    await waitForMarker("PHASE_1_DONE");
+    const snap1 = assertMatchesFullRing([1, 20, 60, 80, 200, 500], "phase1-wrapped-utf8");
+    assert.ok(Buffer.byteLength(snap1) >= 250 * 1024);
+    assert.ok(pty.readTail(pane.id, 10).includes("🚀日本語"));
+
+    // Phase 2: \x1b\x1b[2J
+    pty.writeInput(pane.id, "\n");
+    await waitForMarker("PHASE_2_DONE");
+    assertMatchesFullRing([2, 5, 80], "phase2-double-esc-2J");
+    const tail2 = pty.readTail(pane.id, 10);
+    assert.ok(tail2.includes("BEFORE_ESC_ESC"));
+    assert.ok(tail2.includes("[2JAFTER_ESC_ESC"));
+
+    // Phase 3A: \x1b[2J
+    pty.writeInput(pane.id, "\n");
+    await waitForMarker("PHASE_3A_DONE");
+    assertMatchesFullRing([1, 5, 80], "phase3a-clear-2J");
+    const tail3a = pty.readTail(pane.id, 80);
+    assert.ok(!tail3a.includes("PHASE_2_DONE"));
+    assert.ok(tail3a.includes("POST_2J_1"));
+
+    // Phase 3B: \x1b[3J
+    pty.writeInput(pane.id, "\n");
+    await waitForMarker("PHASE_3B_DONE");
+    assertMatchesFullRing([1, 5, 80], "phase3b-clear-3J");
+    const tail3b = pty.readTail(pane.id, 80);
+    assert.ok(!tail3b.includes("POST_2J_1"));
+    assert.ok(tail3b.includes("POST_3J_1"));
+
+    // Phase 4: OSC payloads with embedded newlines on a wrapped 256 KiB ring
+    pty.writeInput(pane.id, "\n");
+    await waitForMarker("PHASE_4_DONE");
+    assertMatchesFullRing([2, 3, 4, 5, 60, 80], "phase4-osc-newlines");
+    const tail4 = pty.readTail(pane.id, 5);
+    assert.ok(tail4.includes("KEEP_A"));
+    assert.ok(tail4.includes("KEEP_B_CONT"));
+    assert.ok(tail4.includes("KEEP_C_END"));
+
+    // Phase 5: >40 KiB raw \r / \x1b[2K overwrites
+    pty.writeInput(pane.id, "\n");
+    await waitForMarker("PHASE_5_DONE");
+    assertMatchesFullRing([2, 5, 80], "phase5-heavy-overwrites");
+    const tail5 = pty.readTail(pane.id, 5);
+    assert.ok(tail5.includes("BEFORE_PROGRESS"));
+    assert.ok(tail5.includes("FINAL_PROGRESS"));
   });
 
   async function spawnNonProcBridge(t, { argv, psDelaySeconds = 0, trackStarted = false }) {
