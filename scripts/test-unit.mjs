@@ -3808,6 +3808,148 @@ describe("Transcript grouping, history metadata index, search memoization, and b
   });
 });
 
+describe("herdr-bridge: version caching & in-flight list coalescing", () => {
+  async function withFakeHc(t) {
+    const dir = await tempDirectory(t, "fake-hc");
+    const logPath = join(dir, "invocations.log");
+    const hcPath = join(dir, "hc");
+    const script = [
+      `#!${process.execPath}`,
+      `import { appendFileSync } from "node:fs";`,
+      `const args = process.argv.slice(2);`,
+      `appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + "\\n");`,
+      `const sleep = (ms) => new Promise((r) => setTimeout(r, ms));`,
+      `if (args[0] === "--version") {`,
+      `  await sleep(30);`,
+      `  process.stdout.write("hc 0.9.42\\n");`,
+      `} else if (args[0] === "ls") {`,
+      `  await sleep(60);`,
+      `  process.stdout.write(JSON.stringify([{ id: "t1", name: "dev", machine: "local", state: "idle", command: "bash" }]));`,
+      `} else if (args[0] === "machine" && args[1] === "ls") {`,
+      `  await sleep(60);`,
+      `  process.stdout.write(JSON.stringify([{ name: "m1", target: "ssh://box", status: "ready" }]));`,
+      `} else {`,
+      `  process.stdout.write("{}");`,
+      `}`,
+    ].join("\n");
+    await writeFile(hcPath, script, { mode: 0o755 });
+    await chmod(hcPath, 0o755);
+
+    const prevPath = process.env.PATH ?? "";
+    process.env.PATH = `${dir}:${prevPath}`;
+    t.after(() => {
+      process.env.PATH = prevPath;
+    });
+
+    const readLog = async () => {
+      const raw = await readFile(logPath, "utf8").catch(() => "");
+      return raw
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    };
+    return { dir, hcPath, readLog };
+  }
+
+  it("caches hc --version across concurrent and repeated status() calls", async (t) => {
+    const { hcPath, readLog } = await withFakeHc(t);
+    const bridge = await createHerdrBridge({ ptyManager: {} });
+    assert.equal(bridge.available, true);
+    assert.equal(bridge.binary, hcPath);
+
+    // Concurrent initial probes share one hc --version subprocess
+    const [s1, s2, s3] = await Promise.all([bridge.status(), bridge.status(), bridge.status()]);
+    assert.equal(s1.available, true);
+    assert.equal(s1.version, "hc 0.9.42");
+    assert.deepEqual(s2, s1);
+    assert.deepEqual(s3, s1);
+
+    // Mutating returned object must not corrupt cached status
+    s1.version = "mutated";
+
+    // Subsequent sequential probes reuse cache without spawning hc --version again
+    const s4 = await bridge.status();
+    const s5 = await bridge.status();
+    assert.equal(s4.version, "hc 0.9.42");
+    assert.deepEqual(s5, s4);
+
+    const calls = await readLog();
+    const versionCalls = calls.filter((argv) => argv[0] === "--version");
+    assert.equal(versionCalls.length, 1, `Expected hc --version to run once, got ${versionCalls.length}`);
+  });
+
+  it("coalesces concurrent listTerminals() and listMachines() across HTTP and control-socket callers", async (t) => {
+    const { dir, readLog } = await withFakeHc(t);
+    const bridge = await createHerdrBridge({ ptyManager: {} });
+    const fleetStore = createFleetStore(dir);
+    const authManager = createAuthManager({ runDir: dir, host: "127.0.0.1", enabled: false });
+    const ptyManager = {
+      listPanes: () => [],
+      getPresets: () => [],
+    };
+    const controlHandler = createControlPlaneHandler({
+      authManager,
+      fleetStore,
+      ptyManager,
+      herdrBridge: bridge,
+      runtimeMeta: { workspace: dir },
+      getFleetCursor: () => 0,
+      securityHeaders: () => ({}),
+    });
+    const runDir = join(dir, "run");
+    const socketPath = join(runDir, "control.sock");
+    const controlSocket = createControlSocket({
+      runDir,
+      socketPath,
+      ptyManager,
+      fleetStore,
+      herdrBridge: bridge,
+    });
+    await controlSocket.start();
+    t.after(() => controlSocket.close());
+    const ctlClient = createControlClient(socketPath);
+
+    // Fire concurrent listTerminals via direct bridge, HTTP route, and control socket
+    const [tDirect, tHttp, tSock] = await Promise.all([
+      bridge.listTerminals(),
+      callControl(controlHandler, "/api/herdr/list", undefined, "127.0.0.1"),
+      ctlClient.call("herdr.list"),
+    ]);
+    assert.equal(tDirect.terminals.length, 1);
+    assert.equal(tHttp.body.terminals.length, 1);
+    assert.equal(tSock.terminals.length, 1);
+
+    // Fire concurrent listMachines via direct bridge, HTTP route, and control socket
+    const [mDirect, mHttp, mSock] = await Promise.all([
+      bridge.listMachines(),
+      callControl(controlHandler, "/api/herdr/machines", undefined, "127.0.0.1"),
+      ctlClient.call("herdr.machines"),
+    ]);
+    assert.equal(mDirect.machines.length, 1);
+    assert.equal(mHttp.body.machines.length, 1);
+    assert.equal(mSock.machines.length, 1);
+
+    const callsAfterConcurrent = await readLog();
+    assert.equal(
+      callsAfterConcurrent.filter((argv) => argv[0] === "ls").length,
+      1,
+      "Concurrent listTerminals() calls must share a single hc ls subprocess",
+    );
+    assert.equal(
+      callsAfterConcurrent.filter((argv) => argv[0] === "machine").length,
+      1,
+      "Concurrent listMachines() calls must share a single hc machine ls subprocess",
+    );
+
+    // A subsequent call after settlement must execute a fresh subprocess
+    await Promise.all([bridge.listTerminals(), bridge.listMachines()]);
+    const callsAfterFollowup = await readLog();
+    assert.equal(callsAfterFollowup.filter((argv) => argv[0] === "ls").length, 2);
+    assert.equal(callsAfterFollowup.filter((argv) => argv[0] === "machine").length, 2);
+  });
+});
+
 describe("Sidebar diff counts, draft set stability, selector memoization, and benchmark", () => {
   let hooksRegistered = false;
   let fleetModPromise;
