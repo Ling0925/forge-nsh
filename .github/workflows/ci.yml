@@ -58,6 +58,7 @@ jobs:
         run: >-
           node --test
           scripts/test-frontend-composer.mjs
+          scripts/test-frontend-refresh.mjs
           scripts/test-frontend-review.mjs
           scripts/test-frontend-transcript.mjs
           scripts/test-frontend-triage.mjs
