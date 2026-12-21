@@ -105,7 +105,7 @@ export function FilesTab() {
   const exitEditorFocus = () => {
     clearEscapeArm();
     (editorRef as { blur?: () => void } | undefined)?.blur?.();
-    if (editing() && cancelEditBtnRef) {
+    if (fileEditing() && cancelEditBtnRef) {
       cancelEditBtnRef.focus();
     } else if (toolbarFocusRef) {
       toolbarFocusRef.focus();
@@ -390,7 +390,7 @@ export function FilesTab() {
       >
         <View
           class="min-h-0 flex-1"
-          accessibilityLabel={formatEditorAccessibilityLabel(filePreview()!.path, editing())}
+          accessibilityLabel={formatEditorAccessibilityLabel(filePreview()!.path, fileEditing())}
           captureKeys={editorCaptureKeys()}
           onKeyDown={handleEditorKeyDown}
         >
@@ -568,7 +568,7 @@ export function FilesTab() {
               )}
             />
           </View>
-          <If when={editing()}>
+          <If when={fileEditing()}>
             <Text class="w-full text-[11px] leading-4 text-muted-foreground">
               {EDITOR_EXIT_HINT_ZH}
             </Text>

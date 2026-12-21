@@ -4486,6 +4486,8 @@ describe("Lifted draft stores and discard confirmation guards", () => {
 
     assert.doesNotMatch(filesTabSrc, /const editing = signal\(/);
     assert.doesNotMatch(filesTabSrc, /const editDraft = signal\(/);
+    assert.doesNotMatch(filesTabSrc, /\bediting\s*\(/);
+    assert.doesNotMatch(filesTabSrc, /\beditDraft\s*\(/);
     assert.match(filesTabSrc, /requestCloseFilePreview/);
     assert.match(filesTabSrc, /requestCancelFileEdit/);
     assert.match(filesTabSrc, /fileEditorDirty/);
