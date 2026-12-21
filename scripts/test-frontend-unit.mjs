@@ -5640,6 +5640,101 @@ describe("Compact terminal input, stage mode, and dialog scroll", () => {
   });
 });
 
+describe("Dialog browser visibility, focus restoration, async race guards, and IME Escape", () => {
+  it("scrolls ProjectDialog inline browser into view, restores focus on apply, guards async directory loads, disables rows while loading, and marks browseError as alert", async () => {
+    const projectSrc = await readFile(join(REPO_ROOT, "src/components/ProjectDialog.tsx"), "utf8");
+
+    // 1. ScrollRef import, declaration, Scroll attachment, and scroll-to-top inside openBrowser.
+    assert.match(projectSrc, /import\s*\{[^}]*\btype ScrollRef\b[^}]*\}\s*from\s*"nsh"/);
+    assert.match(projectSrc, /let scrollRef: ScrollRef \| undefined;/);
+    assert.match(projectSrc, /<Scroll\s+ref=\{\(ref\) => \{ scrollRef = ref; \}\}/);
+    assert.match(
+      projectSrc,
+      /const openBrowser = async[\s\S]{0,260}scrollRef\?\.scrollTo\(\{ y: 0, animated: false \}\);/,
+      "openBrowser must reset outer Scroll to y: 0 so inline browser is visible from any scroll position",
+    );
+
+    // 2. applyBrowsedPath delegates to closeBrowser() so focus returns to the triggering button.
+    assert.match(
+      projectSrc,
+      /const applyBrowsedPath = \(\) => \{[\s\S]*?closeBrowser\(\);\s*\};/,
+      "applyBrowsedPath must call closeBrowser() to restore focus",
+    );
+    const applyBlock = projectSrc.match(/const applyBrowsedPath = \(\) => \{[\s\S]*?\n  \};/)?.[0] ?? "";
+    assert.doesNotMatch(applyBlock, /browseTarget\.set\(undefined\)/, "applyBrowsedPath should delegate closing to closeBrowser()");
+
+    // 3. Monotonic request sequence guard in reset effect, close, closeBrowser, openBrowser, and loadBrowsePath.
+    assert.match(projectSrc, /let browseRequestSeq = 0;/);
+    assert.match(
+      projectSrc,
+      /effect\(\(\) => \{\s*if \(!projectDialogOpen\(\)\) \{\s*browseRequestSeq \+= 1;\s*browseLoading\.set\(false\);\s*return;\s*\}\s*browseRequestSeq \+= 1;/,
+      "dialog reset effect must invalidate pending browse requests on both close and open",
+    );
+    assert.match(
+      projectSrc,
+      /const close = \(\) => \{\s*browseRequestSeq \+= 1;\s*browseTarget\.set\(undefined\);\s*browseLoading\.set\(false\);/,
+      "close() must invalidate pending browse requests and clear browseLoading",
+    );
+    assert.match(
+      projectSrc,
+      /const closeBrowser = \(\) => \{\s*browseRequestSeq \+= 1;/,
+      "closeBrowser() must invalidate pending browse requests",
+    );
+    const seqIncrements = projectSrc.match(/const requestSeq = \+\+browseRequestSeq;/g) ?? [];
+    assert.equal(seqIncrements.length, 2, "both openBrowser and loadBrowsePath must increment browseRequestSeq");
+    const staleGuards = projectSrc.match(/if \(requestSeq !== browseRequestSeq \|\| !projectDialogOpen\(\) \|\| browseTarget\(\) === undefined\) return;/g) ?? [];
+    assert.equal(staleGuards.length, 4, "both openBrowser and loadBrowsePath must guard success and catch paths against stale responses");
+    const finallyGuards = projectSrc.match(/if \(requestSeq === browseRequestSeq && projectDialogOpen\(\) && browseTarget\(\) !== undefined\) \{\s*browseLoading\.set\(false\);\s*\}/g) ?? [];
+    assert.equal(finallyGuards.length, 2, "both openBrowser and loadBrowsePath must guard browseLoading.set(false) in finally");
+
+    // 4. Disabled directory row buttons while loading and role="alert" on browseError().
+    assert.match(
+      projectSrc,
+      /<BaseButton\s+disabled=\{browseLoading\(\)\}\s+onPress=\{\(\) => void loadBrowsePath\(dir\(\)\.path\)\}/,
+      "ProjectDialog directory row buttons must disable while browseLoading() is true",
+    );
+    assert.match(
+      projectSrc,
+      /<Text[^>]*role="alert"[^>]*>\{browseError\(\)\}<\/Text>/,
+      "ProjectDialog browseError() must render with role='alert'",
+    );
+  });
+
+  it("guards WorkspaceBrowserDialog.loadPath against out-of-order and post-close responses", async () => {
+    const dialogsSrc = await readFile(join(REPO_ROOT, "src/components/Dialogs.tsx"), "utf8");
+
+    assert.match(dialogsSrc, /let loadRequestSeq = 0;/);
+    assert.match(dialogsSrc, /const loadPath = async \(targetPath\?: string\) => \{\s*const requestSeq = \+\+loadRequestSeq;/);
+    const staleGuards = dialogsSrc.match(/if \(requestSeq !== loadRequestSeq \|\| !workspaceBrowserOpen\(\)\) return;/g) ?? [];
+    assert.equal(staleGuards.length, 2, "WorkspaceBrowserDialog.loadPath must guard both try and catch paths");
+    assert.match(
+      dialogsSrc,
+      /if \(requestSeq === loadRequestSeq && workspaceBrowserOpen\(\)\) \{\s*loading\.set\(false\);\s*\}/,
+      "WorkspaceBrowserDialog.loadPath must only clear loading when sequence matches and dialog is open",
+    );
+    assert.match(
+      dialogsSrc,
+      /effect\(\(\) => \{\s*if \(!workspaceBrowserOpen\(\)\) \{\s*loadRequestSeq \+= 1;\s*loading\.set\(false\);\s*return;\s*\}/,
+      "WorkspaceBrowserDialog effect must invalidate pending requests and clear loading on close",
+    );
+    assert.match(
+      dialogsSrc,
+      /const close = \(\) => \{\s*loadRequestSeq \+= 1;\s*loading\.set\(false\);\s*workspaceBrowserOpen\.set\(false\);\s*\};/,
+      "WorkspaceBrowserDialog close must invalidate pending requests and clear loading",
+    );
+  });
+
+  it("guards CommandPalette container Escape handling during IME composition", async () => {
+    const paletteSrc = await readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8");
+
+    assert.match(
+      paletteSrc,
+      /const handleKeyDown = \(event: KeyEvent\) => \{\s*if \(event\.key === "Escape" \|\| event\.key === "escape"\) \{\s*if \(!isImeComposingEvent\(event\)\) close\(\);\s*return;\s*\}/,
+      "CommandPalette.handleKeyDown must return early on Escape without calling close() while IME is composing",
+    );
+  });
+});
+
 describe("Settings responsive overflow and compact layouts", () => {
   it("resolves SegmentedControl overflow modes while preserving w-fit default", async () => {
     const { resolveSegmentedControlLayout } = await import("../src/ui/segmented-control-layout.ts");

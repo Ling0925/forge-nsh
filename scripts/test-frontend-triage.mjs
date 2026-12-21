@@ -479,8 +479,12 @@ describe("Modal error propagation & busy states", () => {
     const projectSrc = await readFile(join(REPO_ROOT, "src/components/ProjectDialog.tsx"), "utf8");
     const projectAlertIndex = projectSrc.indexOf('role="alert"');
     const projectScrollIndex = projectSrc.indexOf("<Scroll");
-    assert.ok(projectAlertIndex >= 0 && projectScrollIndex > projectAlertIndex, "ProjectDialog must render role=alert outside and above Scroll");
-    assert.equal(projectSrc.lastIndexOf('role="alert"') < projectScrollIndex, true, "ProjectDialog must not render role=alert inside Scroll");
+    assert.ok(projectAlertIndex >= 0 && projectScrollIndex > projectAlertIndex, "ProjectDialog must render localError role=alert outside and above Scroll");
+    const projectBeforeScroll = projectSrc.slice(0, projectScrollIndex);
+    const projectAfterScroll = projectSrc.slice(projectScrollIndex);
+    assert.match(projectBeforeScroll, /role="alert"[\s\S]{0,120}\{localError\(\)\}/, "ProjectDialog must render localError with role=alert above Scroll");
+    assert.doesNotMatch(projectAfterScroll, /\{localError\(\)\}/, "ProjectDialog must not render localError inside Scroll");
+    assert.match(projectAfterScroll, /role="alert"[^>]*>\{browseError\(\)\}/, "ProjectDialog inline browser error must render with role=alert");
     assert.match(projectSrc, /onPress=\{\(\) => localError\.set\(undefined\)\}/);
     assert.match(projectSrc, /chromeHeight:[^\n]*localError\(\) !== undefined/);
 
