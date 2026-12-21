@@ -413,6 +413,102 @@ describe("PTY 4-state detector", () => {
     assert.equal(osc777.state, "blocked");
     assert.equal(osc777.reason, "notify;Paused");
   });
+
+  it("handles malformed CSI/OSC escapes and lone ESC before CR/LF identically to regex fallback", () => {
+    // Malformed CSI (\x1b[\r) consumes \x1b[ and lets \r overwrite the current line.
+    const malCsi = createPaneDetector({ isAgentPreset: true });
+    malCsi.onOutput("old\x1b[\rnew");
+    assert.equal(malCsi.getScreenTail(), "new");
+    assert.equal(stripAnsiForTail("old\x1b[\rnew"), "new");
+
+    // Malformed CSI with params before LF consumes \x1b[, keeps params, and preserves LF.
+    const malCsiParam = createPaneDetector({ isAgentPreset: true });
+    malCsiParam.onOutput("foo\x1b[12\nbar");
+    assert.equal(malCsiParam.getScreenTail(), "foo12\nbar");
+    assert.equal(stripAnsiForTail("foo\x1b[12\nbar"), "foo12\nbar");
+
+    // Malformed OSC with unescaped ESC not followed by '\\' consumes \x1b] and resumes scanning.
+    const malOsc = createPaneDetector({ isAgentPreset: true });
+    malOsc.onOutput("pre\x1b]bad\x1b[32mok\x1b[0m");
+    assert.equal(malOsc.getScreenTail(), "prebadok");
+    assert.equal(stripAnsiForTail("pre\x1b]bad\x1b[32mok\x1b[0m"), "prebadok");
+
+    // Lone ESC before CR or LF skips only ESC so CR/LF still executes.
+    const loneEsc = createPaneDetector({ isAgentPreset: true });
+    loneEsc.onOutput("first\x1b\rsecond\x1b\nthird");
+    assert.equal(loneEsc.getScreenTail(), "second\nthird");
+    assert.equal(stripAnsiForTail("first\x1b\rsecond\x1b\nthird"), "second\nthird");
+
+    // Two-byte non-CSI/OSC escape is consumed; oversized incomplete escape (>4096) is dropped.
+    const twoByte = createPaneDetector({ isAgentPreset: true });
+    twoByte.onOutput("a\x1bMb");
+    assert.equal(twoByte.getScreenTail(), "ab");
+    twoByte.onOutput("\x1b]9;" + "x".repeat(4100));
+    twoByte.onOutput("\x07tail");
+    assert.equal(twoByte.evaluate(Date.now() + 100).state, "idle");
+    assert.ok(twoByte.getScreenTail().endsWith("tail"));
+  });
+
+  it("preserves OSC 9/777 notices inside >16 KiB ANSI chunks and clears prior notices on \\x1b[2J", () => {
+    const ansiBlock = Array.from(
+      { length: 240 },
+      (_, i) => `\x1b[38;5;${(i % 200) + 16}m[line-${String(i).padStart(3, "0")}]\x1b[0m \x1b[1;32mINFO\x1b[0m payload-${"x".repeat(48)}\r\n`,
+    ).join("");
+    assert.ok(ansiBlock.length > 16 * 1024);
+
+    // OSC 9 near the start of a >16 KiB ANSI chunk must still trigger blocked.
+    const osc9Det = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    osc9Det.onOutput("\x1b]9;Early approval needed\x07" + ansiBlock);
+    const r9 = osc9Det.evaluate(Date.now() + 100);
+    assert.equal(r9.state, "blocked");
+    assert.equal(r9.reason, "Early approval needed");
+    assert.equal(osc9Det.getScreenTail().length, 4096);
+    assert.ok(!osc9Det.getScreenTail().includes("\x1b["));
+
+    // OSC 777 near the start of a >16 KiB ANSI chunk must still trigger blocked.
+    const osc777Det = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    osc777Det.onOutput("\x1b]777;notify;Long chunk pause\x1b\\" + ansiBlock);
+    const r777 = osc777Det.evaluate(Date.now() + 100);
+    assert.equal(r777.state, "blocked");
+    assert.equal(r777.reason, "notify;Long chunk pause");
+
+    // \x1b[2J inside a >16 KiB chunk clears prior OSC notice and buffered screenTail.
+    const clearedDet = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    clearedDet.onOutput("\x1b]9;Stale notice\x07" + ansiBlock + "\x1b[2J\x1b[32mAfter clear\x1b[0m");
+    assert.equal(clearedDet.getScreenTail(), "After clear");
+    assert.notEqual(clearedDet.evaluate(Date.now() + 100).state, "blocked");
+
+    // Empty OSC 9 / 777 payloads must not trigger blocked.
+    const emptyOsc = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    emptyOsc.onOutput("ok\x1b]9;\x07\x1b]777;\x1b\\");
+    assert.notEqual(emptyOsc.evaluate(Date.now() + 100).state, "blocked");
+  });
+
+  it("evaluates multi-line tails accurately with backward newline scans", () => {
+    // Active spinner in last 4 lines keeps working <4000ms, but yields to idle prompt at >=4000ms.
+    const spinnerDet = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    spinnerDet.onForeground({ comm: "claude", shell: false });
+    const padding = Array.from({ length: 100 }, (_, i) => `log line ${i}: ${"a".repeat(35)}`).join("\n");
+    spinnerDet.onOutput(`${padding}\n⠋ Working\nline 2\nline 3\n❯ `);
+    const now = Date.now();
+    assert.equal(spinnerDet.evaluate(now + 2200).state, "working");
+    assert.equal(spinnerDet.evaluate(now + 4500).state, "done");
+
+    // Spinner older than the last 4 lines does not block idle prompt detection at 2200ms.
+    const oldSpinnerDet = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    oldSpinnerDet.onForeground({ comm: "claude", shell: false });
+    oldSpinnerDet.onOutput(`${padding}\n⠋ Old spinner\nline 1\nline 2\nline 3\n❯ `);
+    assert.equal(oldSpinnerDet.evaluate(Date.now() + 2200).state, "done");
+
+    // Full >4 KiB buffer with TUI dividers and status footer still detects approval and idle prompt.
+    const footerDet = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    footerDet.onForeground({ comm: "claude", shell: false });
+    footerDet.onOutput(
+      `${padding}\nAllow once\n────────────────────\n⏵⏵ accept edits on (shift+tab to cycle) · 55%\n\n\n`,
+    );
+    assert.equal(footerDet.evaluate(Date.now() + 900).state, "blocked");
+    assert.equal(footerDet.evaluate(Date.now() + 900).reason, "Approve");
+  });
 });
 
 describe("AuthManager pairing, rotation, HTTPS cookie & device revocation", () => {
