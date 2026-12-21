@@ -124,6 +124,7 @@ export function token(name) { return "var(--" + name + ")"; }
 export const colorScheme = signal("dark");
 export const horizontalSizeClass = signal("regular");
 export const Storage = { get: async () => null, set: async () => {}, remove: async () => {} };
+export const Clipboard = { writeText: async () => "copied", readText: async () => "" };
 export const UrlScheme = { url: () => undefined };
 `,
       };

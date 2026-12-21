@@ -14,15 +14,31 @@ export function isInside(child, parent) {
 export function createAllowedRoots({ runDir, launchWorkspace, fleetStore }) {
   const workspace = realpathSync(launchWorkspace);
   const fixedRoots = [workspace, ...(runDir ? [join(runDir, "worktrees"), join(runDir, "scratch")] : [])];
-  return () => {
+  let cachedVersion;
+  let cachedRoots;
+
+  const compute = () => {
     const legacy = Object.values(fleetStore?.getAll?.() ?? {}).flatMap((meta) =>
       [meta?.workspace, meta?.repoRoot, meta?.worktreePath]);
     // Do not re-resolve saved roots: replacing a registered directory with a symlink must not grant access elsewhere.
-    return [...new Set([
+    return Object.freeze([...new Set([
       ...fixedRoots,
       ...(fleetStore?.getAllowedWorkspaces?.() ?? []),
       ...legacy.filter(isAbsoluteDirectoryPath).map((path) => resolve(path)),
-    ])];
+    ])]);
+  };
+
+  return () => {
+    if (typeof fleetStore?.getRootsVersion !== "function") {
+      return compute();
+    }
+    const version = fleetStore.getRootsVersion();
+    if (cachedRoots !== undefined && cachedVersion === version) {
+      return cachedRoots;
+    }
+    cachedRoots = compute();
+    cachedVersion = version;
+    return cachedRoots;
   };
 }
 
@@ -40,6 +56,7 @@ export function createFleetStore(runDir, { onChange } = {}) {
     allowedWorkspaces: [],
   };
   let writeChain = Promise.resolve();
+  let rootsVersion = 0;
 
   const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
   const isStamp = (value) => typeof value === "string";
@@ -62,6 +79,7 @@ export function createFleetStore(runDir, { onChange } = {}) {
             ? [...new Set(parsed.allowedWorkspaces.filter(isAbsoluteDirectoryPath).map((path) => resolve(path)))]
             : [],
         };
+        rootsVersion += 1;
       }
     } catch {
       // Fresh state file on first boot.
@@ -138,6 +156,7 @@ export function createFleetStore(runDir, { onChange } = {}) {
       const allowedWorkspaces = [...state.allowedWorkspaces, path];
       await persist({ ...state, allowedWorkspaces });
       state.allowedWorkspaces = allowedWorkspaces;
+      rootsVersion += 1;
       notifyState();
       return path;
     });
@@ -145,6 +164,10 @@ export function createFleetStore(runDir, { onChange } = {}) {
 
   function getAllowedWorkspaces() {
     return [...state.allowedWorkspaces];
+  }
+
+  function getRootsVersion() {
+    return rootsVersion;
   }
 
   function getAll() {
@@ -160,11 +183,19 @@ export function createFleetStore(runDir, { onChange } = {}) {
       throw new Error("sessionId is required");
     }
     return enqueueWrite(async () => {
-      const thread = { ...getThread(sessionId), ...meta, sessionId, updatedAt: new Date().toISOString() };
+      const prev = getThread(sessionId);
+      const thread = { ...prev, ...meta, sessionId, updatedAt: new Date().toISOString() };
       const next = { ...state, threads: { ...state.threads, [sessionId]: thread } };
       // Preserve best-effort persistence for existing thread metadata callers.
       await persist(next).catch(() => {});
       state = next;
+      if (
+        prev?.workspace !== thread.workspace ||
+        prev?.repoRoot !== thread.repoRoot ||
+        prev?.worktreePath !== thread.worktreePath
+      ) {
+        rootsVersion += 1;
+      }
       onChange?.({ type: "thread_updated", thread });
       return thread;
     });
@@ -173,10 +204,18 @@ export function createFleetStore(runDir, { onChange } = {}) {
   async function deleteThread(sessionId) {
     return enqueueWrite(async () => {
       if (typeof sessionId === "string" && Object.hasOwn(state.threads, sessionId)) {
+        const prev = state.threads[sessionId];
         const next = { ...state, threads: { ...state.threads } };
         delete next.threads[sessionId];
         await persist(next).catch(() => {});
         state = next;
+        if (
+          isAbsoluteDirectoryPath(prev?.workspace) ||
+          isAbsoluteDirectoryPath(prev?.repoRoot) ||
+          isAbsoluteDirectoryPath(prev?.worktreePath)
+        ) {
+          rootsVersion += 1;
+        }
         onChange?.({ type: "thread_deleted", sessionId });
       }
       return { ok: true };
@@ -209,6 +248,7 @@ export function createFleetStore(runDir, { onChange } = {}) {
     patchState,
     addAllowedWorkspace,
     getAllowedWorkspaces,
+    getRootsVersion,
     getThread,
     upsertThread,
     deleteThread,
