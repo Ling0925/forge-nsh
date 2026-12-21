@@ -1,19 +1,24 @@
 import { horizontalSizeClass, signal, Text, View } from "nsh";
 import { ariaEditProfile, permissionLabelZh } from "../../copy";
-import type { AgentProfile } from "../../protocol";
+import type { AgentProfile, PermissionPreference } from "../../protocol";
 import {
   adoptSuperAgentSettings,
   agentProfileDraft,
+  agentProfileFieldErrors,
+  agentProfileStatus,
   bootstrapDefaultAgentProfiles,
   removeAgentProfile,
+  resetSuperAgentConfigDraft,
   saveAgentProfile,
   saveSuperAgentConfig,
   startEditingAgentProfile,
   superAgentBusy,
+  superAgentConfigDirty,
+  superAgentConfigStatus,
   superAgentDraft,
-  superAgentError,
+  superAgentFieldErrors,
   superAgentLoaded,
-  superAgentNotice,
+  superAgentValidation,
   toggleAgentProfileDraft,
   updateAgentProfileDraft,
   updateSuperAgentDraft,
@@ -28,8 +33,24 @@ import {
   workItems,
 } from "../../store";
 import { textClasses } from "../../theme";
-import { Badge, Button, Heading, Icon, InlineConfirm, StatusMessage, Switch } from "../../ui";
-import { Field, SettingsGroup, SettingsInput } from "./SettingsControls";
+import { Badge, Button, Heading, Icon, InlineConfirm, SegmentedControl, type SegmentedOption, Switch } from "../../ui";
+import { Field, SaveStatusLine, SettingsGroup, SettingsInput, ValidationList } from "./SettingsControls";
+
+const ISOLATION_OPTIONS: readonly SegmentedOption<"worktree" | "shared">[] = [
+  { value: "worktree", label: "独立工作树" },
+  { value: "shared", label: "共享工作区" },
+];
+
+const PERMISSION_OPTIONS: readonly SegmentedOption<PermissionPreference>[] = [
+  { value: "readonly", label: "只读" },
+  { value: "workspace", label: "询问" },
+  { value: "unrestricted", label: "自动" },
+];
+
+const BACKEND_OPTIONS: readonly SegmentedOption<"local" | "board">[] = [
+  { value: "local", label: "本地存储" },
+  { value: "board", label: "forge-board" },
+];
 
 export function SuperAgentSettings() {
   const confirmRemoveProfileId = signal<string | undefined>();
@@ -43,36 +64,23 @@ export function SuperAgentSettings() {
   });
 
   const isRegular = () => horizontalSizeClass() === "regular";
-  const controlHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
+  const disabled = () => !settingsWritable() || superAgentBusy();
   const profiles = (): readonly AgentProfile[] => coreSettings()?.agentProfiles ?? [];
 
   return (
     <View class="gap-8">
-      <View>
-        <StatusMessage
-          politeness="assertive"
-          message={superAgentError()}
-          textClass="mb-3 text-[12px] leading-4 text-danger-foreground"
-        />
-        <StatusMessage
-          politeness="polite"
-          message={superAgentNotice()}
-          textClass="mb-3 text-[12px] leading-4 text-accent-text"
-        />
-
-        <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius-xl) border border-border-subtle bg-background px-4 py-3">
-          <View class="flex-row items-center gap-2">
-            <Heading level={2} variant="title">超级代理运行状态</Heading>
-            <Badge
-              dot
-              tone={superAgentState()?.enabled ? "outline" : "neutral"}
-              label={superAgentState()?.enabled ? "运行中" : "未启用"}
-            />
-          </View>
-          <Text class={`${textClasses.stat} text-muted-foreground`}>
-            {workItems().length} 个工作项 · {suggestions().length} 条建议 · {outboxItems().length} 项待审批外发
-          </Text>
+      <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius-xl) border border-border-subtle bg-background px-4 py-3">
+        <View class="flex-row items-center gap-2">
+          <Heading level={2} variant="title">超级代理运行状态</Heading>
+          <Badge
+            dot
+            tone={superAgentState()?.enabled ? "outline" : "neutral"}
+            label={superAgentState()?.enabled ? "运行中" : "未启用"}
+          />
         </View>
+        <Text class={`${textClasses.stat} text-muted-foreground`}>
+          {workItems().length} 个工作项 · {suggestions().length} 条建议 · {outboxItems().length} 项待审批外发
+        </Text>
       </View>
 
       <SettingsGroup
@@ -85,7 +93,7 @@ export function SuperAgentSettings() {
                 size="xs"
                 icon="sparkles"
                 label="创建默认 Router 与 Worker"
-                disabled={superAgentBusy() || !settingsWritable()}
+                disabled={disabled()}
                 onPress={() => void bootstrapDefaultAgentProfiles()}
               />
             </If>
@@ -94,6 +102,7 @@ export function SuperAgentSettings() {
               size="xs"
               icon="plus"
               label={agentProfileDraft().open ? "收起" : "新建角色"}
+              disabled={!agentProfileDraft().open && disabled()}
               onPress={() => toggleAgentProfileDraft()}
             />
           </View>
@@ -103,9 +112,11 @@ export function SuperAgentSettings() {
           <View class="gap-3 rounded-(--radius-xl) border border-border bg-background p-4">
             <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
               <View class="min-w-0 flex-1">
-                <Field label="角色 ID" required>
+                <Field label="角色 ID" required error={agentProfileFieldErrors().id}>
                   <SettingsInput
                     required
+                    readonly={disabled()}
+                    invalid={agentProfileFieldErrors().id !== undefined}
                     value={agentProfileDraft().id}
                     onChange={(e) => updateAgentProfileDraft({ id: e.value })}
                     placeholder="角色 ID（如 reviewer）"
@@ -118,6 +129,7 @@ export function SuperAgentSettings() {
                 <Field label="显示名称" required>
                   <SettingsInput
                     required
+                    readonly={disabled()}
                     value={agentProfileDraft().name}
                     onChange={(e) => updateAgentProfileDraft({ name: e.value })}
                     placeholder="显示名称"
@@ -128,6 +140,7 @@ export function SuperAgentSettings() {
             </View>
             <Field label="角色职责简介">
               <SettingsInput
+                readonly={disabled()}
                 value={agentProfileDraft().description}
                 onChange={(e) => updateAgentProfileDraft({ description: e.value })}
                 placeholder="角色职责简介"
@@ -138,6 +151,7 @@ export function SuperAgentSettings() {
               <SettingsInput
                 multiline
                 required
+                readonly={disabled()}
                 value={agentProfileDraft().instructions}
                 onChange={(e) => updateAgentProfileDraft({ instructions: e.value })}
                 placeholder="系统指令（Prompt）…"
@@ -148,50 +162,33 @@ export function SuperAgentSettings() {
             </Field>
             <View class="flex-row flex-wrap items-center justify-between gap-2">
               <View class="flex-row flex-wrap items-center gap-2">
-                <View class="flex-row gap-1">
-                  <Button
-                    variant={agentProfileDraft().isolation === "worktree" ? "secondary" : "ghost"}
-                    size="xs"
-                    label="独立工作树"
-                    onPress={() => updateAgentProfileDraft({ isolation: "worktree" })}
-                  />
-                  <Button
-                    variant={agentProfileDraft().isolation === "shared" ? "secondary" : "ghost"}
-                    size="xs"
-                    label="共享工作区"
-                    onPress={() => updateAgentProfileDraft({ isolation: "shared" })}
-                  />
-                </View>
-                <View class="flex-row gap-1">
-                  <Button
-                    variant={agentProfileDraft().permission === "readonly" ? "secondary" : "ghost"}
-                    size="xs"
-                    label="只读"
-                    onPress={() => updateAgentProfileDraft({ permission: "readonly" })}
-                  />
-                  <Button
-                    variant={agentProfileDraft().permission === "workspace" ? "secondary" : "ghost"}
-                    size="xs"
-                    label="询问"
-                    onPress={() => updateAgentProfileDraft({ permission: "workspace" })}
-                  />
-                  <Button
-                    variant={agentProfileDraft().permission === "unrestricted" ? "secondary" : "ghost"}
-                    size="xs"
-                    label="自动"
-                    onPress={() => updateAgentProfileDraft({ permission: "unrestricted" })}
-                  />
-                </View>
+                <SegmentedControl
+                  size="xs"
+                  accessibilityLabel="工作区隔离方式"
+                  value={agentProfileDraft().isolation}
+                  options={ISOLATION_OPTIONS}
+                  disabled={disabled()}
+                  onChange={(isolation) => updateAgentProfileDraft({ isolation })}
+                />
+                <SegmentedControl
+                  size="xs"
+                  accessibilityLabel="角色执行权限"
+                  value={agentProfileDraft().permission}
+                  options={PERMISSION_OPTIONS}
+                  disabled={disabled()}
+                  onChange={(permission) => updateAgentProfileDraft({ permission })}
+                />
               </View>
               <Button
                 variant="primary"
                 size="xs"
                 label="保存角色"
+                busy={agentProfileStatus().state === "saving"}
                 disabled={
                   !agentProfileDraft().id.trim() ||
                   !agentProfileDraft().name.trim() ||
                   !agentProfileDraft().instructions.trim() ||
-                  superAgentBusy()
+                  disabled()
                 }
                 onPress={() => {
                   const p = agentProfileDraft();
@@ -231,7 +228,7 @@ export function SuperAgentSettings() {
                       variant="ghost"
                       size="icon"
                       class="shrink-0"
-                      disabled={superAgentBusy()}
+                      disabled={disabled()}
                       onPress={() => startEditingAgentProfile(profile())}
                       accessibilityLabel={ariaEditProfile(profile().name)}
                       tooltip="编辑角色"
@@ -241,7 +238,7 @@ export function SuperAgentSettings() {
                     <InlineConfirm
                       confirming={confirmRemoveProfileId() === profile().id}
                       onConfirmingChange={(next) => confirmRemoveProfileId.set(next ? profile().id : undefined)}
-                      disabled={superAgentBusy()}
+                      disabled={disabled()}
                       triggerVariant="ghost"
                       triggerSize="icon"
                       triggerClass="shrink-0"
@@ -261,14 +258,19 @@ export function SuperAgentSettings() {
             </Each>
           </View>
         </If>
+
+        <SaveStatusLine status={agentProfileStatus()} />
       </SettingsGroup>
 
-      <View class="border-t border-border-subtle pt-6">
+      <View class="gap-4 border-t border-border-subtle pt-6">
+        <ValidationList errors={superAgentValidation()} />
+
         <SettingsGroup
           title="超级代理配置"
           actions={(
             <Switch
               checked={superAgentDraft().enabled}
+              disabled={disabled()}
               label={superAgentDraft().enabled ? "已启用" : "已停用"}
               onChange={(val) => updateSuperAgentDraft({ enabled: val })}
             />
@@ -276,6 +278,7 @@ export function SuperAgentSettings() {
         >
           <Field label="Git 工作区路径">
             <SettingsInput
+              readonly={disabled()}
               value={superAgentDraft().workspace}
               onChange={(e) => updateSuperAgentDraft({ workspace: e.value })}
               placeholder="Git 仓库绝对路径"
@@ -285,8 +288,10 @@ export function SuperAgentSettings() {
           </Field>
           <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
             <View class="min-w-0 flex-1">
-              <Field label="Router 角色 ID">
+              <Field label="Router 角色 ID" error={superAgentFieldErrors().routerProfileId}>
                 <SettingsInput
+                  readonly={disabled()}
+                  invalid={superAgentFieldErrors().routerProfileId !== undefined}
                   value={superAgentDraft().routerProfileId}
                   onChange={(e) => updateSuperAgentDraft({ routerProfileId: e.value })}
                   placeholder="Router 角色 ID"
@@ -296,8 +301,10 @@ export function SuperAgentSettings() {
               </Field>
             </View>
             <View class="min-w-0 flex-1">
-              <Field label="Worker 角色 ID">
+              <Field label="Worker 角色 ID" error={superAgentFieldErrors().workerProfileId}>
                 <SettingsInput
+                  readonly={disabled()}
+                  invalid={superAgentFieldErrors().workerProfileId !== undefined}
                   value={superAgentDraft().workerProfileId}
                   onChange={(e) => updateSuperAgentDraft({ workerProfileId: e.value })}
                   placeholder="Worker 角色 ID"
@@ -307,8 +314,13 @@ export function SuperAgentSettings() {
               </Field>
             </View>
             <View class={isRegular() ? "w-28" : "w-full"}>
-              <Field label="最大并发数">
+              <Field label="最大并发数" error={superAgentFieldErrors().maxWorkers}>
                 <SettingsInput
+                  readonly={disabled()}
+                  invalid={superAgentFieldErrors().maxWorkers !== undefined}
+                  keyboardType="numeric"
+                  autoCorrect={false}
+                  autoCapitalize="none"
                   value={superAgentDraft().maxWorkers}
                   onChange={(e) => updateSuperAgentDraft({ maxWorkers: e.value })}
                   placeholder="2"
@@ -322,6 +334,7 @@ export function SuperAgentSettings() {
             <View class="min-w-0 flex-1">
               <Field label="GitHub 账号">
                 <SettingsInput
+                  readonly={disabled()}
                   value={superAgentDraft().githubLogin}
                   onChange={(e) => updateSuperAgentDraft({ githubLogin: e.value })}
                   placeholder="GitHub 用户名"
@@ -331,8 +344,13 @@ export function SuperAgentSettings() {
               </Field>
             </View>
             <View class={isRegular() ? "w-32" : "w-full"}>
-              <Field label="Webhook 端口">
+              <Field label="Webhook 端口" error={superAgentFieldErrors().webhookPort}>
                 <SettingsInput
+                  readonly={disabled()}
+                  invalid={superAgentFieldErrors().webhookPort !== undefined}
+                  keyboardType="numeric"
+                  autoCorrect={false}
+                  autoCapitalize="none"
                   value={superAgentDraft().webhookPort}
                   onChange={(e) => updateSuperAgentDraft({ webhookPort: e.value })}
                   placeholder="8787"
@@ -344,6 +362,7 @@ export function SuperAgentSettings() {
           </View>
           <Field label="监听仓库列表">
             <SettingsInput
+              readonly={disabled()}
               value={superAgentDraft().githubRepos}
               onChange={(e) => updateSuperAgentDraft({ githubRepos: e.value })}
               placeholder="GitHub 仓库（owner/repo，逗号分隔）"
@@ -354,6 +373,7 @@ export function SuperAgentSettings() {
           <Field label="Webhook 密钥">
             <SettingsInput
               masked
+              readonly={disabled()}
               value={superAgentDraft().webhookSecret}
               onChange={(e) => updateSuperAgentDraft({ webhookSecret: e.value })}
               placeholder={coreSettings()?.superAgent?.github?.hasWebhookSecret ? "Webhook 密钥（已保存，留空则保持不变）" : "输入 GitHub Webhook 密钥"}
@@ -362,19 +382,15 @@ export function SuperAgentSettings() {
             />
           </Field>
 
-          <View class="flex-row items-center gap-2 pt-1">
+          <View class="flex-row flex-wrap items-center gap-2 pt-1">
             <Text class={textClasses.secondary}>工作项存储后端：</Text>
-            <Button
-              variant={superAgentDraft().backend === "local" ? "secondary" : "ghost"}
+            <SegmentedControl
               size="xs"
-              label="本地存储"
-              onPress={() => updateSuperAgentDraft({ backend: "local" })}
-            />
-            <Button
-              variant={superAgentDraft().backend === "board" ? "secondary" : "ghost"}
-              size="xs"
-              label="forge-board"
-              onPress={() => updateSuperAgentDraft({ backend: "board" })}
+              accessibilityLabel="工作项存储后端"
+              value={superAgentDraft().backend}
+              options={BACKEND_OPTIONS}
+              disabled={disabled()}
+              onChange={(backend) => updateSuperAgentDraft({ backend })}
             />
           </View>
 
@@ -382,6 +398,7 @@ export function SuperAgentSettings() {
             <View class="gap-3 border-l-2 border-border pl-4">
               <Field label="看板服务 URL">
                 <SettingsInput
+                  readonly={disabled()}
                   value={superAgentDraft().boardUrl}
                   onChange={(e) => updateSuperAgentDraft({ boardUrl: e.value })}
                   placeholder="看板服务 URL"
@@ -393,6 +410,7 @@ export function SuperAgentSettings() {
                 <View class="min-w-0 flex-1">
                   <Field label="看板项目 ID">
                     <SettingsInput
+                      readonly={disabled()}
                       value={superAgentDraft().boardProjectId}
                       onChange={(e) => updateSuperAgentDraft({ boardProjectId: e.value })}
                       placeholder="项目 ID"
@@ -404,6 +422,7 @@ export function SuperAgentSettings() {
                 <View class="min-w-0 flex-1">
                   <Field label="看板负责人 ID">
                     <SettingsInput
+                      readonly={disabled()}
                       value={superAgentDraft().boardAccountable}
                       onChange={(e) => updateSuperAgentDraft({ boardAccountable: e.value })}
                       placeholder="负责人 ID"
@@ -416,24 +435,38 @@ export function SuperAgentSettings() {
               <Field label="看板 API 令牌">
                 <SettingsInput
                   masked
+                  readonly={disabled()}
                   value={superAgentDraft().boardToken}
                   onChange={(e) => updateSuperAgentDraft({ boardToken: e.value })}
                   placeholder={coreSettings()?.superAgent?.board?.hasToken ? "看板令牌（已保存）" : "输入看板 API 令牌"}
                   accessibilityLabel="看板 API 令牌"
-                  class={`${controlHeightClass()} font-mono`}
+                  class="font-mono"
                 />
               </Field>
             </View>
           </If>
 
-          <View class="flex-row justify-end pt-2">
+          <View class="flex-row flex-wrap items-center justify-between gap-3 pt-2">
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                label="重置"
+                disabled={!superAgentConfigDirty() || disabled()}
+                onPress={() => resetSuperAgentConfigDraft()}
+              />
+              <SaveStatusLine
+                status={superAgentConfigStatus()}
+                idleText={superAgentConfigDirty() ? "有未保存更改" : ""}
+              />
+            </View>
             <Button
               variant="primary"
               size="sm"
               icon="check"
-              label={superAgentBusy() ? "保存中…" : "保存超级代理设置"}
-              busy={superAgentBusy()}
-              disabled={superAgentBusy() || !settingsWritable()}
+              label={superAgentConfigStatus().state === "saving" ? "保存中…" : "保存超级代理设置"}
+              busy={superAgentConfigStatus().state === "saving"}
+              disabled={!superAgentConfigDirty() || disabled()}
               onPress={() => void saveSuperAgentConfig()}
             />
           </View>

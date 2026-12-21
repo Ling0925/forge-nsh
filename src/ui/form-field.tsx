@@ -41,6 +41,8 @@ export interface FormFieldProps {
   required?: boolean;
   /** Visual density: `"default"` (13px label) for settings forms, `"compact"` (12px label) for inline review forms. */
   density?: FormFieldDensity;
+  /** Optional trailing action rendered adjacent to the label (e.g. a directory browse button). */
+  headerAction?: JSX.Element;
   class?: string;
   children?: JSX.Element | ((field: FormFieldContext) => JSX.Element);
 }
@@ -164,24 +166,29 @@ export function FormField(props: FormFieldProps) {
       class={`min-w-0 ${isCompact() ? "gap-1" : "gap-1.5"} ${props.class ?? ""}`}
       role="group"
     >
-      <View class="flex-row items-center gap-1.5">
-        <Text
-          testID={ids.labelId}
-          class={
-            isCompact()
-              ? "text-[12px] font-medium leading-4 text-foreground"
-              : "text-[13px] font-medium leading-5 text-foreground"
-          }
-        >
-          {props.label}
-        </Text>
-        <If when={props.required === true}>
+      <View class={props.headerAction !== undefined ? "flex-row items-center justify-between gap-2" : "flex-row items-center gap-1.5"}>
+        <View class="flex-row items-center gap-1.5">
           <Text
-            class="text-[12px] font-medium leading-4 text-muted-foreground"
-            accessibilityLabel="必填"
+            testID={ids.labelId}
+            class={
+              isCompact()
+                ? "text-[12px] font-medium leading-4 text-foreground"
+                : "text-[13px] font-medium leading-5 text-foreground"
+            }
           >
-            * 必填
+            {props.label}
           </Text>
+          <If when={props.required === true}>
+            <Text
+              class="text-[12px] font-medium leading-4 text-muted-foreground"
+              accessibilityLabel="必填"
+            >
+              * 必填
+            </Text>
+          </If>
+        </View>
+        <If when={props.headerAction !== undefined}>
+          {props.headerAction}
         </If>
       </View>
       {typeof props.children === "function" ? props.children(context) : props.children}

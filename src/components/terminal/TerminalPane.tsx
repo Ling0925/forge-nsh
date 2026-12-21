@@ -1,5 +1,5 @@
 import { Clipboard, effect, horizontalSizeClass, type InputRef, type JSX, type KeyEvent, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Button as BaseButton, Input, Terminal, type TerminalRef, Toggle } from "nsh/base";
+import { Button as BaseButton, Terminal, type TerminalRef, Toggle } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh } from "../../copy";
 import { attentionDotClass } from "../../fleet";
 import {
@@ -40,6 +40,7 @@ import { showToast } from "../../toast";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
+import { Input } from "../../ui/input";
 import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
 
 function paneBtnClass(regular: boolean, active = false): string {
@@ -849,7 +850,7 @@ export function TerminalPane(props: {
               submitBehavior="submit"
               placeholder="输入命令或消息…"
               accessibilityLabel={ARIA_LABELS.terminalInput}
-              class="min-w-0 flex-1 rounded-(--radius) border border-terminal-border bg-terminal-bg px-2.5 py-1 font-mono text-[12px] leading-4 text-terminal-fg placeholder:text-terminal-muted focus-visible:outline-2 focus-visible:outline-ring"
+              class="min-w-0 flex-1 border-terminal-border bg-terminal-bg py-1 font-mono text-[12px] text-terminal-fg placeholder:text-terminal-muted"
               style={{ minHeight: isRegular() ? 32 : 36 }}
             />
             <Button
