@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { lstatSync, statSync } from "node:fs";
+import { lstatSync, promises as fsPromises, statSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { registerHooks } from "node:module";
@@ -14,6 +15,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
+import { precompressDirectory } from "./build.mjs";
 import { createFleetEventBroadcaster, serveStatic } from "./forge-nsh.mjs";
 import { acceptWebSocket, encodeJsonFrame, encodeTextFrame } from "../server/ws.mjs";
 import { createAuthManager } from "../server/auth.mjs";
@@ -3545,8 +3547,8 @@ async function startStaticServer(t, appRoot) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const { port } = server.address();
-  const get = (path, headers = {}) => new Promise((resolve, reject) => {
-    const req = httpRequest({ host: "127.0.0.1", port, path, method: "GET", headers }, (res) => {
+  const send = (method, path, headers = {}) => new Promise((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path, method, headers }, (res) => {
       const chunks = [];
       res.on("data", (chunk) => chunks.push(chunk));
       res.on("end", () => {
@@ -3557,7 +3559,8 @@ async function startStaticServer(t, appRoot) {
     req.on("error", reject);
     req.end();
   });
-  return { get };
+  const get = (path, headers = {}) => send("GET", path, headers);
+  return { get, send };
 }
 
 describe("Static asset precompressed sidecar containment", () => {
@@ -3642,6 +3645,212 @@ describe("Static asset precompressed sidecar containment", () => {
     assert.equal(gzRes.headers["content-encoding"], "gzip");
     assert.equal(gzRes.headers["content-length"], String(validGz.length));
     assert.equal(gunzipSync(gzRes.raw).toString("utf8"), validText);
+  });
+
+  it("emits weak ETags, handles If-None-Match 304 (weak comparison, *, comma lists), and uses encoding-specific ETags", async (t) => {
+    const appRoot = await tempDirectory(t, "static-etag");
+    const htmlContent = "<!doctype html><html><body>hello-etag</body></html>";
+    const jsContent = "export const value = 'hello-js-etag';\n".repeat(40);
+    const jsBr = brotliCompressSync(Buffer.from(jsContent));
+    const jsGz = gzipSync(Buffer.from(jsContent));
+
+    await writeFile(join(appRoot, "index.html"), htmlContent);
+    await writeFile(join(appRoot, "app.js"), jsContent);
+    await writeFile(join(appRoot, "app.js.br"), jsBr);
+    await writeFile(join(appRoot, "app.js.gz"), jsGz);
+
+    const { get, send } = await startStaticServer(t, appRoot);
+
+    // HTML 200 emits weak ETag, no-cache, CSP, and security headers
+    const html200 = await get("/");
+    assert.equal(html200.status, 200);
+    assert.match(html200.headers.etag ?? "", /^W\/"\d+-\d+"$/);
+    assert.equal(html200.headers["cache-control"], "no-cache");
+    assert.equal(html200.headers.vary, "Accept-Encoding");
+    assert.equal(html200.headers["content-security-policy"], "default-src 'self'");
+    assert.equal(html200.headers["x-content-type-options"], "nosniff");
+    assert.equal(html200.headers["x-frame-options"], "DENY");
+    assert.equal(html200.headers["referrer-policy"], "no-referrer");
+    assert.equal(html200.body, htmlContent);
+
+    // Exact weak ETag match -> 304 with no body, preserving CSP and security headers
+    const html304 = await get("/", { "If-None-Match": html200.headers.etag });
+    assert.equal(html304.status, 304);
+    assert.equal(html304.raw.length, 0);
+    assert.equal(html304.headers.etag, html200.headers.etag);
+    assert.equal(html304.headers["cache-control"], "no-cache");
+    assert.equal(html304.headers.vary, "Accept-Encoding");
+    assert.equal(html304.headers["content-security-policy"], "default-src 'self'");
+    assert.equal(html304.headers["x-content-type-options"], "nosniff");
+    assert.equal(html304.headers["x-frame-options"], "DENY");
+    assert.equal(html304.headers["referrer-policy"], "no-referrer");
+
+    // RFC 9110 weak comparison: strong-form ETag matches weak ETag
+    const strongForm = html200.headers.etag.slice(2);
+    const html304Strong = await get("/index.html", { "If-None-Match": strongForm });
+    assert.equal(html304Strong.status, 304);
+    assert.equal(html304Strong.raw.length, 0);
+
+    // Wildcard '*' and comma-separated ETag lists
+    const html304Star = await get("/index.html", { "If-None-Match": "*" });
+    assert.equal(html304Star.status, 304);
+    const html304List = await get("/index.html", { "If-None-Match": `W/"1-2", ${html200.headers.etag}, "3-4"` });
+    assert.equal(html304List.status, 304);
+
+    // Non-matching ETag returns 200 with full body
+    const htmlMiss = await get("/index.html", { "If-None-Match": 'W/"999999-1"' });
+    assert.equal(htmlMiss.status, 200);
+    assert.equal(htmlMiss.body, htmlContent);
+
+    // HEAD request returns 200 with ETag and no body, and 304 on matching If-None-Match
+    const head200 = await send("HEAD", "/index.html");
+    assert.equal(head200.status, 200);
+    assert.equal(head200.raw.length, 0);
+    assert.equal(head200.headers.etag, html200.headers.etag);
+    assert.equal(head200.headers["content-length"], String(Buffer.byteLength(htmlContent)));
+    const head304 = await send("HEAD", "/index.html", { "If-None-Match": html200.headers.etag });
+    assert.equal(head304.status, 304);
+    assert.equal(head304.raw.length, 0);
+
+    // Encoding-specific ETags for identity, gzip, and br
+    const jsIdentity = await get("/app.js");
+    const jsGzip = await get("/app.js", { "Accept-Encoding": "gzip" });
+    const jsBrotli = await get("/app.js", { "Accept-Encoding": "gzip, deflate, br" });
+    assert.equal(jsIdentity.status, 200);
+    assert.equal(jsIdentity.headers["content-encoding"], undefined);
+    assert.equal(jsGzip.status, 200);
+    assert.equal(jsGzip.headers["content-encoding"], "gzip");
+    assert.equal(jsBrotli.status, 200);
+    assert.equal(jsBrotli.headers["content-encoding"], "br");
+    assert.notEqual(jsIdentity.headers.etag, jsGzip.headers.etag);
+    assert.notEqual(jsIdentity.headers.etag, jsBrotli.headers.etag);
+    assert.notEqual(jsGzip.headers.etag, jsBrotli.headers.etag);
+    assert.match(jsBrotli.headers.etag ?? "", /^W\/"\d+-\d+-br"$/);
+    assert.match(jsGzip.headers.etag ?? "", /^W\/"\d+-\d+-gzip"$/);
+
+    // Matching br ETag -> 304 without CSP (non-HTML)
+    const jsBr304 = await get("/app.js", {
+      "Accept-Encoding": "gzip, deflate, br",
+      "If-None-Match": jsBrotli.headers.etag,
+    });
+    assert.equal(jsBr304.status, 304);
+    assert.equal(jsBr304.raw.length, 0);
+    assert.equal(jsBr304.headers.etag, jsBrotli.headers.etag);
+    assert.equal(jsBr304.headers["cache-control"], "public, max-age=31536000, immutable");
+    assert.equal(jsBr304.headers["content-security-policy"], undefined);
+
+    // Stale gzip ETag sent with Accept-Encoding: br, gzip must NOT falsely 304
+    const jsCrossEncoding = await get("/app.js", {
+      "Accept-Encoding": "br, gzip",
+      "If-None-Match": jsGzip.headers.etag,
+    });
+    assert.equal(jsCrossEncoding.status, 200);
+    assert.equal(jsCrossEncoding.headers["content-encoding"], "br");
+    assert.equal(jsCrossEncoding.headers.etag, jsBrotli.headers.etag);
+    assert.equal(brotliDecompressSync(jsCrossEncoding.raw).toString("utf8"), jsContent);
+  });
+
+  it("avoids per-request realpath calls after indexing, rejects escaping symlinks, and preserves error/missing-file handling", async (t) => {
+    const base = await tempDirectory(t, "static-index-regression");
+    const appRoot = join(base, "app");
+    const outsideDir = join(base, "outside");
+    await Promise.all([mkdir(appRoot), mkdir(outsideDir)]);
+
+    const secretPath = join(outsideDir, "secret.txt");
+    await writeFile(secretPath, "SECRET_OUTSIDE");
+    await writeFile(join(appRoot, "index.html"), "<html>ok</html>");
+    await writeFile(join(appRoot, "vanishing.txt"), "here-today-gone-tomorrow");
+    await symlink(secretPath, join(appRoot, "escape.txt"));
+    await symlink(secretPath, join(appRoot, "index.html.br"));
+
+    const realpathSpy = t.mock.method(fsPromises, "realpath");
+    const { get, send } = await startStaticServer(t, appRoot);
+
+    // First request triggers one-time indexing
+    const first = await get("/", { "Accept-Encoding": "br, gzip" });
+    assert.equal(first.status, 200);
+    assert.equal(first.headers["content-encoding"], undefined);
+    assert.equal(first.body, "<html>ok</html>");
+    const callsAfterIndex = realpathSpy.mock.callCount();
+    assert.ok(callsAfterIndex > 0, "expected realpath calls during initial indexing");
+
+    // Subsequent requests must not invoke realpath at all
+    for (let i = 0; i < 15; i += 1) {
+      const res = await get("/", { "Accept-Encoding": "br, gzip" });
+      assert.equal(res.status, 200);
+      const res304 = await get("/", { "Accept-Encoding": "br, gzip", "If-None-Match": first.headers.etag });
+      assert.equal(res304.status, 304);
+    }
+    assert.equal((await get("/escape.txt")).status, 404);
+    assert.equal((await get("/missing.js")).status, 404);
+    assert.equal((await get("/../outside/secret.txt")).status, 403);
+    assert.equal((await get("/%E0%A4%A")).status, 400);
+    assert.equal((await send("POST", "/")).status, 405);
+    assert.equal(
+      realpathSpy.mock.callCount(),
+      callsAfterIndex,
+      "serveStatic should not call realpath on requests after indexing",
+    );
+
+    // If a cached file disappears from disk before streaming, return 404 cleanly without crashing
+    await rm(join(appRoot, "vanishing.txt"));
+    const vanished = await get("/vanishing.txt");
+    assert.equal(vanished.status, 404);
+    const stillAlive = await get("/");
+    assert.equal(stillAlive.status, 200);
+  });
+});
+
+describe("Build-time static asset precompression", () => {
+  it("generates .br and .gz sidecars for compressible files >= 1024B and skips small, excluded, or incompressible files", async (t) => {
+    const outDir = await tempDirectory(t, "build-precompress");
+    const nested = join(outDir, "assets");
+    await mkdir(nested, { recursive: true });
+
+    const htmlBody = "<!doctype html><html><body>" + "<p>forge-nsh</p>".repeat(120) + "</body></html>";
+    const jsBody = "export const msg = 'compressible-javascript-payload';\n".repeat(40);
+    const cssBody = ".panel { display: flex; gap: 8px; }\n".repeat(50);
+    const smallJs = "console.log('small');";
+    const fakePng = Buffer.alloc(4096, 0x41);
+    const incompressibleWasm = randomBytes(4096);
+
+    await Promise.all([
+      writeFile(join(outDir, "index.html"), htmlBody),
+      writeFile(join(nested, "app.js"), jsBody),
+      writeFile(join(nested, "styles.css"), cssBody),
+      writeFile(join(nested, "tiny.js"), smallJs),
+      writeFile(join(nested, "logo.png"), fakePng),
+      writeFile(join(nested, "random.wasm"), incompressibleWasm),
+    ]);
+
+    const summary = await precompressDirectory(outDir);
+    assert.equal(summary.brotli, 3);
+    assert.equal(summary.gzip, 3);
+
+    for (const [relPath, original] of [
+      ["index.html", htmlBody],
+      ["assets/app.js", jsBody],
+      ["assets/styles.css", cssBody],
+    ]) {
+      const brBuf = await readFile(join(outDir, `${relPath}.br`));
+      const gzBuf = await readFile(join(outDir, `${relPath}.gz`));
+      assert.ok(brBuf.length < Buffer.byteLength(original), `${relPath}.br should be smaller than original`);
+      assert.ok(gzBuf.length < Buffer.byteLength(original), `${relPath}.gz should be smaller than original`);
+      assert.equal(brotliDecompressSync(brBuf).toString("utf8"), original);
+      assert.equal(gunzipSync(gzBuf).toString("utf8"), original);
+    }
+
+    // Small, excluded, and incompressible files must not produce sidecars
+    for (const absent of [
+      "assets/tiny.js.br",
+      "assets/tiny.js.gz",
+      "assets/logo.png.br",
+      "assets/logo.png.gz",
+      "assets/random.wasm.br",
+      "assets/random.wasm.gz",
+    ]) {
+      await assert.rejects(() => stat(join(outDir, absent)), { code: "ENOENT" });
+    }
   });
 });
 
