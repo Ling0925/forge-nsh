@@ -6836,21 +6836,100 @@ describe("File search index precomputation, top-K selection, streaming git ls-fi
 });
 
 describe("Settings dirty state, refresh feedback, and close guards", () => {
-  let nshLoaderRegistered = false;
   let modulesPromise;
 
   function loadSettingsModules() {
-    if (!nshLoaderRegistered) {
-      nshLoaderRegistered = true;
-      register(new URL("./nsh-test-loader.mjs", import.meta.url));
+    if (!modulesPromise) {
+      const QUERY = "settings-dirty-unit=1";
+      const NSH_URL = "nsh-settings-dirty-test:nsh";
+      const NSH_SOURCE = `
+        export function signal(initial) {
+          let value = initial;
+          const fn = () => value;
+          fn.set = (next) => { value = next; };
+          fn.update = (updater) => { value = updater(value); };
+          fn.peek = () => value;
+          return fn;
+        }
+        export function computed(getter) {
+          const fn = () => getter();
+          fn.peek = () => getter();
+          return fn;
+        }
+        export function batch(fn) { return fn(); }
+        export function untracked(fn) { return fn(); }
+        export function effect() { return () => {}; }
+        let alertDialogHandler = async () => ({ action: "discard" });
+        export function __setAlertDialogHandler(fn) { alertDialogHandler = fn; }
+        export const AlertDialog = {
+          async show(options) { return await alertDialogHandler(options); },
+        };
+        const storageMap = new Map();
+        export const Storage = {
+          async getItem(key) { return storageMap.has(key) ? storageMap.get(key) : null; },
+          async setItem(key, value) { storageMap.set(key, String(value)); },
+          async removeItem(key) { storageMap.delete(key); },
+          _reset() { storageMap.clear(); },
+        };
+        export const UrlScheme = { url: () => "" };
+        export const Clipboard = { writeText: async () => "copied" };
+        export const colorScheme = signal("light");
+        export function setColorScheme(mode) { colorScheme.set(mode); }
+        export function setTheme() {}
+        export function token(name) { return name; }
+        export const platform = "web";
+        export const horizontalSizeClass = signal("regular");
+      `;
+      const hooks = registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === NSH_URL) {
+            return { url: NSH_URL, shortCircuit: true };
+          }
+          if (!context.parentURL?.includes(QUERY)) {
+            return nextResolve(specifier, context);
+          }
+          if (specifier === "nsh" || specifier === "nsh/base") {
+            return { url: NSH_URL, shortCircuit: true };
+          }
+          if (specifier.startsWith(".")) {
+            const parentBase = context.parentURL.split("?")[0];
+            let resolved;
+            if (/\.[a-z]+$/i.test(specifier)) {
+              resolved = nextResolve(specifier, { ...context, parentURL: parentBase });
+            } else {
+              for (const suffix of [".ts", ".tsx", ".mjs", ".js", "/index.ts"]) {
+                try {
+                  resolved = nextResolve(`${specifier}${suffix}`, { ...context, parentURL: parentBase });
+                  break;
+                } catch {}
+              }
+            }
+            if (resolved?.url) {
+              if (resolved.url.endsWith("/src/ui/focus.ts")) {
+                return resolved;
+              }
+              return { ...resolved, url: `${resolved.url}?${QUERY}` };
+            }
+          }
+          return nextResolve(specifier, context);
+        },
+        load(url, context, nextLoad) {
+          if (url === NSH_URL) {
+            return { format: "module", source: NSH_SOURCE, shortCircuit: true };
+          }
+          return nextLoad(url, context);
+        },
+      });
+      modulesPromise = Promise.all([
+        import(NSH_URL),
+        import(`../src/copy.ts?${QUERY}`),
+        import(`../src/store.ts?${QUERY}`),
+        import(`../src/toast.ts?${QUERY}`),
+        import(`../src/settings/index.ts?${QUERY}`),
+      ]).finally(() => {
+        hooks.deregister();
+      });
     }
-    modulesPromise ??= Promise.all([
-      import("nsh"),
-      import("../src/copy.ts"),
-      import("../src/store.ts"),
-      import("../src/toast.ts"),
-      import("../src/settings/index.ts"),
-    ]);
     return modulesPromise;
   }
 
@@ -7150,6 +7229,208 @@ describe("Settings dirty state, refresh feedback, and close guards", () => {
     assert.doesNotMatch(securitySrc, /\bcloseSettings\(/);
     const forceCloseCalls = securitySrc.match(/\bforceCloseSettings\(\)/g) ?? [];
     assert.equal(forceCloseCalls.length, 3);
+  });
+});
+
+describe("ChangesTab bounded git footer, typed busy state, and TerminalPane scoped state", () => {
+  it("maps activeGitAction to per-action busy flags and overflow labels without false Commit spinners", async () => {
+    const {
+      gitOverflowBusyLabel,
+      isGitActionBusy,
+    } = await import("../src/header-model.ts");
+
+    assert.equal(isGitActionBusy(null), false);
+    assert.equal(isGitActionBusy(null, "commit"), false);
+    assert.equal(gitOverflowBusyLabel(null), undefined);
+
+    const actions = [
+      "commit",
+      "commit-and-push",
+      "push",
+      "create-pr",
+      "create-branch",
+      "discard",
+      "pull",
+      "stash-push",
+      "stash-pop",
+      "checkout",
+      "remove-worktree",
+    ];
+    for (const active of actions) {
+      assert.equal(isGitActionBusy(active), true, `${active} should make aggregate gitActionBusy true`);
+      assert.equal(isGitActionBusy(active, active), true, `${active} should match its own busy state`);
+      if (active !== "commit") {
+        assert.equal(isGitActionBusy(active, "commit"), false, `${active} must never spin the Commit button`);
+      }
+      for (const other of actions) {
+        if (other !== active) {
+          assert.equal(isGitActionBusy(active, other), false, `${active} must not spin ${other}`);
+        }
+      }
+    }
+
+    assert.equal(gitOverflowBusyLabel("pull"), "正在拉取远端…");
+    assert.equal(gitOverflowBusyLabel("stash-push"), "正在暂存改动…");
+    assert.equal(gitOverflowBusyLabel("stash-pop"), "正在恢复暂存…");
+    assert.equal(gitOverflowBusyLabel("push"), undefined);
+    assert.equal(gitOverflowBusyLabel("commit"), undefined);
+  });
+
+  it("enforces mutual exclusion between PR and New Branch forms and bounds footer height budget", async () => {
+    const {
+      computeChangesFooterBudget,
+      resolveNextFooterForms,
+    } = await import("../src/header-model.ts");
+
+    let forms = { prFormOpen: false, newBranchOpen: false };
+    forms = resolveNextFooterForms(forms, "pr");
+    assert.deepEqual(forms, { prFormOpen: true, newBranchOpen: false });
+
+    // Opening New Branch while PR form is open closes PR form.
+    forms = resolveNextFooterForms(forms, "branch");
+    assert.deepEqual(forms, { prFormOpen: false, newBranchOpen: true });
+
+    // Opening PR form while New Branch is open closes New Branch.
+    forms = resolveNextFooterForms(forms, "pr");
+    assert.deepEqual(forms, { prFormOpen: true, newBranchOpen: false });
+
+    // Toggling the already open form closes it.
+    forms = resolveNextFooterForms(forms, "pr");
+    assert.deepEqual(forms, { prFormOpen: false, newBranchOpen: false });
+
+    // Compact short viewport preserves usable minimum diff height and caps expandable scroll height.
+    const compactShort = computeChangesFooterBudget({ isRegular: false, containerHeight: 480 });
+    assert.ok(compactShort.diffMinHeight >= 120, `expected diffMinHeight >= 120, got ${compactShort.diffMinHeight}`);
+    assert.ok(compactShort.diffViewMinHeight >= 80, `expected diffViewMinHeight >= 80, got ${compactShort.diffViewMinHeight}`);
+    assert.ok(compactShort.expandableMaxHeight <= 168, `expected compact expandableMaxHeight <= 168, got ${compactShort.expandableMaxHeight}`);
+    assert.ok(
+      compactShort.diffMinHeight + compactShort.expandableMaxHeight < 480,
+      "diff floor + expandable cap must leave room for header and footer controls",
+    );
+
+    // Unmeasured fallback still returns bounded heights for regular and compact viewports.
+    const regularDefault = computeChangesFooterBudget({ isRegular: true });
+    assert.equal(regularDefault.diffMinHeight, 180);
+    assert.equal(regularDefault.expandableMaxHeight, 220);
+
+    const compactDefault = computeChangesFooterBudget({ isRegular: false, containerHeight: 0 });
+    assert.equal(compactDefault.diffMinHeight, 140);
+    assert.equal(compactDefault.expandableMaxHeight, 168);
+  });
+
+  it("isolates mobileDraft per paneId and prunes closed pane entries without leaking memory", async () => {
+    const {
+      prunePaneDrafts,
+      readPaneDraft,
+      writePaneDraft,
+    } = await import("../src/header-model.ts");
+
+    let drafts = {};
+    assert.equal(readPaneDraft(drafts, "pane-1"), "");
+
+    drafts = writePaneDraft(drafts, "pane-1", "git status");
+    assert.equal(readPaneDraft(drafts, "pane-1"), "git status");
+    assert.equal(readPaneDraft(drafts, "pane-2"), "");
+
+    drafts = writePaneDraft(drafts, "pane-2", "npm test");
+    assert.equal(readPaneDraft(drafts, "pane-1"), "git status");
+    assert.equal(readPaneDraft(drafts, "pane-2"), "npm test");
+
+    // Pruning when all panes remain open preserves object identity.
+    const unchanged = prunePaneDrafts(drafts, ["pane-1", "pane-2", "pane-3"]);
+    assert.equal(unchanged, drafts);
+
+    // Closing pane-1 removes its draft while preserving pane-2.
+    drafts = prunePaneDrafts(drafts, ["pane-2"]);
+    assert.equal(readPaneDraft(drafts, "pane-1"), "");
+    assert.equal(readPaneDraft(drafts, "pane-2"), "npm test");
+    assert.deepEqual(Object.keys(drafts), ["pane-2"]);
+
+    // Clearing a pane's draft removes the key instead of storing empty strings.
+    drafts = writePaneDraft(drafts, "pane-2", "");
+    assert.deepEqual(drafts, {});
+  });
+
+  it("computes exponential reconnect backoff up to 15s and resets state on manual reconnect", async () => {
+    const {
+      computeReconnectBackoff,
+      createManualReconnectState,
+      TERMINAL_RECONNECT_MAX_DELAY_MS,
+    } = await import("../src/header-model.ts");
+
+    assert.equal(TERMINAL_RECONNECT_MAX_DELAY_MS, 15000);
+
+    const b0 = computeReconnectBackoff(0, 0.5);
+    assert.equal(b0.attempt, 1);
+    assert.equal(b0.delayMs, 1000);
+
+    const b1 = computeReconnectBackoff(b0.attempt, 0.5);
+    assert.equal(b1.attempt, 2);
+    assert.equal(b1.delayMs, 2000);
+
+    const b4 = computeReconnectBackoff(4, 0.5);
+    assert.equal(b4.attempt, 5);
+    assert.equal(b4.delayMs, 15000);
+
+    // Higher attempts remain capped at 15s base (jitter 0.85..1.15).
+    const b9Min = computeReconnectBackoff(9, 0);
+    const b9Max = computeReconnectBackoff(9, 1);
+    assert.equal(b9Min.delayMs, Math.round(15000 * 0.85));
+    assert.equal(b9Max.delayMs, Math.round(15000 * 1.15));
+
+    // Manual reconnect cancels any backoff timer and resets attempt counter to 0.
+    const manual = createManualReconnectState();
+    assert.deepEqual(manual, { attempt: 0, clearTimer: true });
+    const afterReset = computeReconnectBackoff(manual.attempt, 0.5);
+    assert.equal(afterReset.attempt, 1);
+    assert.equal(afterReset.delayMs, 1000);
+  });
+
+  it("wires activeGitAction, bounded ChangesTab footer, and scoped TerminalPane reconnect controls", async () => {
+    const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+    const [reviewStoreSrc, changesTabSrc, terminalPaneSrc, terminalDockSrc] = await Promise.all([
+      readFile(join(repoRoot, "src/review-store.ts"), "utf8"),
+      readFile(join(repoRoot, "src/components/review/ChangesTab.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/terminal/TerminalPane.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/terminal/TerminalDock.tsx"), "utf8"),
+    ]);
+
+    // review-store.ts: typed activeGitAction + computed gitActionBusy + atomic commit-and-push
+    assert.match(reviewStoreSrc, /export const activeGitAction = signal<GitActionKind \| null>\(null\);/);
+    assert.match(reviewStoreSrc, /export const gitActionBusy = computed\(\(\) => activeGitAction\(\) !== null\);/);
+    assert.match(reviewStoreSrc, /activeGitAction\.set\("commit-and-push"\)/);
+    assert.match(reviewStoreSrc, /activeGitAction\.set\("push"\)/);
+    assert.match(reviewStoreSrc, /activeGitAction\.set\("create-branch"\)/);
+    assert.match(reviewStoreSrc, /activeGitAction\.set\("discard"\)/);
+    assert.match(reviewStoreSrc, /activeGitAction\.set\("pull"\)/);
+
+    // ChangesTab.tsx: Scroll-bounded expandable forms, diff minHeight, per-action busy bindings, overflow busy status
+    assert.match(changesTabSrc, /computeChangesFooterBudget\(/);
+    assert.match(changesTabSrc, /resolveNextFooterForms\(/);
+    assert.match(changesTabSrc, /minHeight:\s*footerBudget\(\)\.diffMinHeight/);
+    assert.match(changesTabSrc, /minHeight:\s*footerBudget\(\)\.diffViewMinHeight/);
+    assert.match(changesTabSrc, /maxHeight:\s*footerBudget\(\)\.expandableMaxHeight/);
+    assert.match(changesTabSrc, /busy=\{isGitActionBusy\(activeGitAction\(\), "commit"\)\}/);
+    assert.match(changesTabSrc, /busy=\{isGitActionBusy\(activeGitAction\(\), "commit-and-push"\)\}/);
+    assert.match(changesTabSrc, /busy=\{isGitActionBusy\(activeGitAction\(\), "push"\)\}/);
+    assert.match(changesTabSrc, /busy=\{isGitActionBusy\(activeGitAction\(\), "create-pr"\)\}/);
+    assert.match(changesTabSrc, /busy=\{isGitActionBusy\(activeGitAction\(\), "create-branch"\)\}/);
+    assert.match(changesTabSrc, /busy=\{isGitActionBusy\(activeGitAction\(\), "discard"\)\}/);
+    assert.match(changesTabSrc, /gitOverflowBusyLabel\(activeGitAction\(\)\)/);
+
+    // TerminalPane.tsx: connected reset, per-pane drafts + pruning, disabled quick keys + toast, manual reconnect in desktop & compact views
+    assert.match(terminalPaneSrc, /mobileDraftsByPane = signal<PaneDraftMap>\(\{\}\)/);
+    assert.match(terminalPaneSrc, /prunePaneDrafts\(current,\s*openIds\)/);
+    assert.match(terminalPaneSrc, /connected\.set\(false\);[\s\S]{0,600}const connect = \(\) =>/);
+    assert.match(terminalPaneSrc, /manualReconnect = \(\) =>/);
+    assert.match(terminalPaneSrc, /createManualReconnectState\(\)/);
+    assert.match(terminalPaneSrc, /MOBILE_QUICK_KEYS\.map[\s\S]{0,120}disabled=\{!connected\(\)\}/);
+    assert.match(terminalPaneSrc, /sendQuickKey\(key\.seq\)/);
+    assert.match(terminalPaneSrc, /tone:\s*"danger"/);
+    assert.equal((terminalPaneSrc.match(/onPress=\{reconnectNow\}/g) ?? []).length, 2, "Reconnect button must render in both desktop header and compact banner");
+
+    // TerminalDock.tsx: single reused TerminalPane instance preserved in single-pane mode
+    assert.match(terminalDockSrc, /<TerminalPane\s+paneId=\{zoomedId\(\) \?\? primaryId\(\)!\}/);
   });
 });
 
@@ -8190,5 +8471,642 @@ describe("Super Agent settings validation, draft cleanup, and offline guards", (
     assert.match(src, /error=\{superAgentFieldErrors\(\)\.routerProfileId\}/);
     assert.match(src, /error=\{superAgentFieldErrors\(\)\.workerProfileId\}/);
     assert.match(src, /error=\{agentProfileFieldErrors\(\)\.id\}/);
+  });
+});
+
+describe("InfoTab workspace memoization and refresh TTL deduplication", () => {
+  let nshHooksRegistered = false;
+  let modulesPromise;
+
+  function loadInfoRefreshModules() {
+    if (!nshHooksRegistered) {
+      nshHooksRegistered = true;
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === "nsh") {
+            return { url: "nsh-info-test:nsh", shortCircuit: true };
+          }
+          if (specifier === "nsh/base") {
+            return { url: "nsh-info-test:nsh-base", shortCircuit: true };
+          }
+          if (
+            context.parentURL?.includes("/src/") &&
+            specifier.startsWith(".") &&
+            !specifier.endsWith(".ts") &&
+            !specifier.endsWith(".tsx") &&
+            !specifier.endsWith(".js") &&
+            !specifier.endsWith(".mjs")
+          ) {
+            return nextResolve(`${specifier}.ts`, context);
+          }
+          return nextResolve(specifier, context);
+        },
+        load(url, context, nextLoad) {
+          if (url === "nsh-info-test:nsh-base") {
+            return {
+              format: "module",
+              shortCircuit: true,
+              source: `
+export const AlertDialog = {
+  async show() {
+    return { action: "discard" };
+  },
+};
+`,
+            };
+          }
+          if (url === "nsh-info-test:nsh") {
+            return {
+              format: "module",
+              shortCircuit: true,
+              source: `
+let activeObserver = null;
+let batchDepth = 0;
+const pendingEffects = new Set();
+
+function markDownstream(node) {
+  for (const sub of Array.from(node.subs)) {
+    if (sub.kind === "computed") {
+      if (!sub.dirty) {
+        sub.dirty = true;
+        markDownstream(sub);
+      }
+    } else if (sub.kind === "effect" && !sub.disposed) {
+      pendingEffects.add(sub);
+    }
+  }
+}
+
+function detachDeps(observer) {
+  for (const dep of observer.deps.keys()) {
+    dep.subs.delete(observer);
+  }
+  observer.deps.clear();
+}
+
+function runEffect(eff, force) {
+  if (eff.disposed) return;
+  if (!force) {
+    let changed = false;
+    for (const [dep, seenVersion] of eff.deps.entries()) {
+      if (dep.refresh) dep.refresh();
+      if (dep.version !== seenVersion) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
+  }
+  detachDeps(eff);
+  const prev = activeObserver;
+  activeObserver = eff;
+  try {
+    if (typeof eff.cleanup === "function") eff.cleanup();
+    eff.cleanup = eff.fn();
+  } finally {
+    activeObserver = prev;
+  }
+}
+
+function flushEffects() {
+  if (batchDepth > 0) return;
+  while (pendingEffects.size > 0) {
+    const queue = Array.from(pendingEffects);
+    pendingEffects.clear();
+    for (const eff of queue) {
+      if (!eff.disposed) runEffect(eff, false);
+    }
+  }
+}
+
+export function signal(initial, options) {
+  let value = initial;
+  const equals = options && "equals" in options ? options.equals : Object.is;
+  const node = { kind: "signal", version: 0, subs: new Set() };
+  function read() {
+    if (activeObserver) {
+      node.subs.add(activeObserver);
+      activeObserver.deps.set(node, node.version);
+    }
+    return value;
+  }
+  read.set = (next) => {
+    if (equals !== false && (typeof equals === "function" ? equals(value, next) : value === next)) return;
+    value = next;
+    node.version += 1;
+    markDownstream(node);
+    flushEffects();
+  };
+  read.update = (fn) => read.set(fn(value));
+  return read;
+}
+
+export function computed(fn) {
+  let value;
+  const node = {
+    kind: "computed",
+    version: 0,
+    initialized: false,
+    dirty: true,
+    deps: new Map(),
+    subs: new Set(),
+    refresh() {
+      if (node.initialized && !node.dirty) return;
+      if (node.initialized) {
+        let changed = false;
+        for (const [dep, seenVersion] of node.deps.entries()) {
+          if (dep.refresh) dep.refresh();
+          if (dep.version !== seenVersion) {
+            changed = true;
+            break;
+          }
+        }
+        node.dirty = false;
+        if (!changed) return;
+      }
+      detachDeps(node);
+      const prev = activeObserver;
+      activeObserver = node;
+      try {
+        const next = fn(value);
+        if (!node.initialized || !Object.is(value, next)) {
+          value = next;
+          node.version += 1;
+        }
+        node.initialized = true;
+        node.dirty = false;
+      } finally {
+        activeObserver = prev;
+      }
+    },
+  };
+  function read() {
+    node.refresh();
+    if (activeObserver) {
+      node.subs.add(activeObserver);
+      activeObserver.deps.set(node, node.version);
+    }
+    return value;
+  }
+  return read;
+}
+
+export function effect(fn) {
+  const eff = { kind: "effect", fn, deps: new Map(), cleanup: undefined, disposed: false };
+  runEffect(eff, true);
+  return () => {
+    eff.disposed = true;
+    detachDeps(eff);
+    if (typeof eff.cleanup === "function") eff.cleanup();
+  };
+}
+
+export function batch(fn) {
+  batchDepth += 1;
+  try {
+    return fn();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0) flushEffects();
+  }
+}
+
+export function untracked(fn) {
+  const prev = activeObserver;
+  activeObserver = null;
+  try {
+    return fn();
+  } finally {
+    activeObserver = prev;
+  }
+}
+
+const memStorage = new Map();
+export const Storage = {
+  async getItem(k) { return memStorage.has(k) ? memStorage.get(k) : null; },
+  async setItem(k, v) { memStorage.set(k, String(v)); },
+  async removeItem(k) { memStorage.delete(k); },
+};
+
+export const Clipboard = {
+  async setString() {},
+  async getString() { return ""; },
+};
+export const UrlScheme = { url: () => "" };
+const currentScheme = signal("dark");
+export function colorScheme() { return currentScheme(); }
+export function setColorScheme(next) { currentScheme.set(next === "light" ? "light" : "dark"); }
+export function setTheme() {}
+export function token(name) { return name; }
+export const horizontalSizeClass = signal("regular");
+`,
+            };
+          }
+          return nextLoad(url, context);
+        },
+      });
+    }
+    modulesPromise ??= Promise.all([
+      import("nsh"),
+      import("../src/store.ts"),
+      import("../src/review-store.ts"),
+    ]);
+    return modulesPromise;
+  }
+
+  function createDeferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function makeSnapshot(id, workspacePath, overrides = {}) {
+    return {
+      version: 1,
+      id,
+      title: "Session",
+      workspace: workspacePath,
+      model: "claude-sonnet",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: new Date().toISOString(),
+      status: "running",
+      ...overrides,
+    };
+  }
+
+  it("wires memoized workspace computed in Inspector.tsx InfoTab and untracked reads in review-store.ts", async () => {
+    const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+    const inspectorSrc = await readFile(join(repoRoot, "src/components/Inspector.tsx"), "utf8");
+    const reviewStoreSrc = await readFile(join(repoRoot, "src/review-store.ts"), "utf8");
+
+    assert.match(inspectorSrc, /import\s*\{[^}]*\bcomputed\b[^}]*\}\s*from\s*["']nsh["']/);
+    const infoTabMatch = inspectorSrc.match(/function InfoTab\(\)\s*\{([\s\S]*?)const endpointText =/);
+    assert.ok(infoTabMatch, "Expected InfoTab function in Inspector.tsx");
+    const infoTabHead = infoTabMatch[1];
+    assert.match(
+      infoTabHead,
+      /const\s+\w+\s*=\s*computed\(\(\)\s*=>\s*activeSnapshot\(\)\?\.workspace\s*\|\|\s*workspace\(\)\s*\|\|\s*""\)/,
+      "InfoTab must define a computed primitive workspace string",
+    );
+    const effectMatch = infoTabHead.match(/effect\(\(\)\s*=>\s*\{([\s\S]*?)\}\);/);
+    assert.ok(effectMatch, "Expected effect inside InfoTab");
+    assert.doesNotMatch(
+      effectMatch[1],
+      /activeSnapshot\(/,
+      "InfoTab effect must not read activeSnapshot() directly",
+    );
+
+    assert.match(
+      reviewStoreSrc,
+      /export async function refreshContextAndDiagnostics\([\s\S]{0,400}untracked\(\(\) =>/,
+      "refreshContextAndDiagnostics must wrap reactive reads in untracked",
+    );
+    assert.match(
+      reviewStoreSrc,
+      /export async function refreshUsageStats\([\s\S]{0,250}untracked\(\(\) =>/,
+      "refreshUsageStats must wrap reactive reads in untracked",
+    );
+  });
+
+  it("does not re-trigger refresh helpers when activeSnapshot updates keep the same workspace string or threadMetaMap changes", async () => {
+    const [nsh, store, review] = await loadInfoRefreshModules();
+    const prevRpc = store.client.rpc;
+    const realDateNow = Date.now;
+    let now = 1_800_000_000_000;
+    Date.now = () => now;
+
+    const calls = [];
+    try {
+      store.client.rpc = async (method, params) => {
+        calls.push({ method, params });
+        if (method === "getUsageStats") return { totalCostUsd: 1.5, totalInputTokens: 100, totalOutputTokens: 50, sessionCount: 2 };
+        if (method === "getProjectContext") return { files: ["README.md"], totalChars: 120 };
+        if (method === "getDiagnostics") return { eventCount: 4, turnCount: 1 };
+        throw new Error(`Unexpected RPC: ${method}`);
+      };
+
+      const sid = "sess-info-memo-1";
+      const ws = "/tmp/ws-info-memo-1";
+      nsh.batch(() => {
+        store.connectionState.set("online");
+        store.inspectorOpen.set(true);
+        store.reviewTab.set("info");
+        store.workspace.set(ws);
+        store.activeSessionId.set(sid);
+        store.snapshots.set({ [sid]: makeSnapshot(sid, ws, { title: "v0" }) });
+      });
+
+      let effectRuns = 0;
+      const infoWorkspace = nsh.computed(() => store.activeSnapshot()?.workspace || store.workspace() || "");
+      const dispose = nsh.effect(() => {
+        effectRuns += 1;
+        const id = store.activeSessionId();
+        if (store.inspectorOpen() && store.reviewTab() === "info" && store.connectionState() === "online") {
+          const resolvedWs = infoWorkspace();
+          void review.refreshUsageStats(resolvedWs || undefined);
+          if (id) void review.refreshContextAndDiagnostics(id);
+        }
+      });
+
+      try {
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(effectRuns, 1);
+        assert.equal(calls.length, 3);
+
+        // New snapshot object references with the same workspace string must NOT re-run the effect or fire RPCs.
+        store.snapshots.set({ [sid]: makeSnapshot(sid, ws, { title: "v1", plan: [{ step: "a", status: "in_progress" }] }) });
+        store.snapshots.set({ [sid]: makeSnapshot(sid, ws, { title: "v2", plan: [{ step: "a", status: "completed" }] }) });
+        // Updating threadMetaMap must NOT re-run the effect (refreshContextAndDiagnostics reads isPtyThread inside untracked).
+        store.threadMetaMap.set({ [sid]: { kind: "agent", workspace: ws, title: "meta-updated" } });
+
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(effectRuns, 1, "Same-workspace snapshot updates and threadMetaMap updates must not re-trigger InfoTab effect");
+        assert.equal(calls.length, 3, "Zero additional RPCs should be fired");
+      } finally {
+        dispose();
+      }
+    } finally {
+      Date.now = realDateNow;
+      store.client.rpc = prevRpc;
+    }
+  });
+
+  it("deduplicates concurrent and within-TTL refreshUsageStats calls, honors force & TTL expiry, and ignores stale workspace responses", async () => {
+    const [, store, review] = await loadInfoRefreshModules();
+    const prevRpc = store.client.rpc;
+    const realDateNow = Date.now;
+    let now = 1_800_100_000_000;
+    Date.now = () => now;
+
+    try {
+      store.connectionState.set("online");
+      const calls = [];
+      const deferreds = [];
+      store.client.rpc = (method, params) => {
+        calls.push({ method, params });
+        const d = createDeferred();
+        deferreds.push(d);
+        return d.promise;
+      };
+
+      // 1. Concurrent calls for the same workspace (even with trailing slash) issue exactly 1 RPC and resolve both callers.
+      const p1 = review.refreshUsageStats("/tmp/ws-dedupe-a");
+      const p2 = review.refreshUsageStats("/tmp/ws-dedupe-a/");
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].method, "getUsageStats");
+      assert.deepEqual(calls[0].params, { filter: { days: 30, workspace: "/tmp/ws-dedupe-a" } });
+      assert.equal(review.usageLoading(), true);
+
+      const statsA1 = { totalCostUsd: 2.25, totalInputTokens: 500, totalOutputTokens: 200, sessionCount: 3 };
+      deferreds[0].resolve(statsA1);
+      await Promise.all([p1, p2]);
+      assert.equal(review.usageLoading(), false);
+      assert.deepEqual(review.usageStats(), statsA1);
+
+      // 2. Calling again within 60s TTL issues zero additional RPCs and does not toggle usageLoading.
+      now += 30_000;
+      await review.refreshUsageStats("/tmp/ws-dedupe-a");
+      assert.equal(calls.length, 1);
+      assert.equal(review.usageLoading(), false);
+
+      // 3. Calling with { force: true } inside TTL issues one new RPC.
+      const pForce = review.refreshUsageStats("/tmp/ws-dedupe-a", { force: true });
+      assert.equal(calls.length, 2);
+      const statsA2 = { totalCostUsd: 3.0, totalInputTokens: 700, totalOutputTokens: 300, sessionCount: 4 };
+      deferreds[1].resolve(statsA2);
+      await pForce;
+      assert.deepEqual(review.usageStats(), statsA2);
+
+      // 4. Advancing past 60s TTL issues one new RPC.
+      now += 61_000;
+      const pExpired = review.refreshUsageStats("/tmp/ws-dedupe-a");
+      assert.equal(calls.length, 3);
+      const statsA3 = { totalCostUsd: 3.5, totalInputTokens: 800, totalOutputTokens: 350, sessionCount: 5 };
+      deferreds[2].resolve(statsA3);
+      await pExpired;
+      assert.deepEqual(review.usageStats(), statsA3);
+
+      // 5. Stale workspace response cannot overwrite newer workspace response.
+      const pSlowB = review.refreshUsageStats("/tmp/ws-dedupe-b");
+      const pFastC = review.refreshUsageStats("/tmp/ws-dedupe-c");
+      assert.equal(calls.length, 5);
+      const statsB = { totalCostUsd: 99.0, totalInputTokens: 1, totalOutputTokens: 1, sessionCount: 1 };
+      const statsC = { totalCostUsd: 4.2, totalInputTokens: 900, totalOutputTokens: 400, sessionCount: 6 };
+
+      deferreds[4].resolve(statsC);
+      await pFastC;
+      assert.deepEqual(review.usageStats(), statsC);
+      assert.equal(review.usageLoading(), false);
+
+      // Now the older /tmp/ws-dedupe-b resolves late — must be ignored.
+      deferreds[3].resolve(statsB);
+      await pSlowB;
+      assert.deepEqual(review.usageStats(), statsC, "Stale workspace response must not overwrite newer usageStats");
+      assert.equal(review.usageLoading(), false);
+    } finally {
+      Date.now = realDateNow;
+      store.client.rpc = prevRpc;
+    }
+  });
+
+  it("deduplicates refreshContextAndDiagnostics concurrently and within TTL, ignores stale session responses, and refetches after expiry", async () => {
+    const [, store, review] = await loadInfoRefreshModules();
+    const prevRpc = store.client.rpc;
+    const realDateNow = Date.now;
+    let now = 1_800_200_000_000;
+    Date.now = () => now;
+
+    try {
+      store.connectionState.set("online");
+      store.activeSessionId.set("sess-ctx-1");
+
+      const calls = [];
+      const pendingByKey = new Map();
+      store.client.rpc = (method, params) => {
+        calls.push({ method, params });
+        const d = createDeferred();
+        const key = `${method}:${params.sessionId}:${calls.length}`;
+        pendingByKey.set(key, d);
+        return d.promise;
+      };
+
+      // 1. Concurrent calls for the same sessionId share one in-flight pair of RPCs.
+      const p1 = review.refreshContextAndDiagnostics("sess-ctx-1");
+      const p2 = review.refreshContextAndDiagnostics("sess-ctx-1");
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls.map((c) => c.method), ["getProjectContext", "getDiagnostics"]);
+
+      const ctx1 = { files: ["a.ts"], totalChars: 42 };
+      const diag1 = { eventCount: 10, turnCount: 2 };
+      pendingByKey.get("getProjectContext:sess-ctx-1:1").resolve(ctx1);
+      pendingByKey.get("getDiagnostics:sess-ctx-1:2").resolve(diag1);
+      await Promise.all([p1, p2]);
+      assert.deepEqual(review.projectContextData(), ctx1);
+      assert.deepEqual(review.diagnosticsData(), diag1);
+
+      // 2. Repeated call within 30s TTL issues zero additional RPCs.
+      now += 15_000;
+      await review.refreshContextAndDiagnostics("sess-ctx-1");
+      assert.equal(calls.length, 2);
+
+      // 3. { force: true } bypasses TTL and issues fresh RPCs.
+      const pForce = review.refreshContextAndDiagnostics("sess-ctx-1", { force: true });
+      assert.equal(calls.length, 4);
+      const ctx1b = { files: ["a.ts", "b.ts"], totalChars: 84 };
+      const diag1b = { eventCount: 12, turnCount: 3 };
+      pendingByKey.get("getProjectContext:sess-ctx-1:3").resolve(ctx1b);
+      pendingByKey.get("getDiagnostics:sess-ctx-1:4").resolve(diag1b);
+      await pForce;
+      assert.deepEqual(review.projectContextData(), ctx1b);
+      assert.deepEqual(review.diagnosticsData(), diag1b);
+
+      // 4. Switching activeSessionId triggers fresh RPCs and ignores stale responses from the prior session.
+      store.activeSessionId.set("sess-ctx-2");
+      review.resetFilesForSession();
+      assert.equal(review.projectContextData(), undefined);
+      assert.equal(review.diagnosticsData(), undefined);
+
+      const pSlow2 = review.refreshContextAndDiagnostics("sess-ctx-2");
+      assert.equal(calls.length, 6);
+
+      // Switch to sess-ctx-3 before sess-ctx-2 resolves.
+      store.activeSessionId.set("sess-ctx-3");
+      review.resetFilesForSession();
+      const pFast3 = review.refreshContextAndDiagnostics("sess-ctx-3");
+      assert.equal(calls.length, 8);
+
+      const ctx3 = { files: ["c.ts"], totalChars: 30 };
+      const diag3 = { eventCount: 3, turnCount: 1 };
+      pendingByKey.get("getProjectContext:sess-ctx-3:7").resolve(ctx3);
+      pendingByKey.get("getDiagnostics:sess-ctx-3:8").resolve(diag3);
+      await pFast3;
+      assert.deepEqual(review.projectContextData(), ctx3);
+      assert.deepEqual(review.diagnosticsData(), diag3);
+
+      // Stale sess-ctx-2 resolves late — must NOT overwrite sess-ctx-3's signals.
+      pendingByKey.get("getProjectContext:sess-ctx-2:5").resolve({ files: ["stale.ts"], totalChars: 999 });
+      pendingByKey.get("getDiagnostics:sess-ctx-2:6").resolve({ eventCount: 999, turnCount: 99 });
+      await pSlow2;
+      assert.deepEqual(review.projectContextData(), ctx3);
+      assert.deepEqual(review.diagnosticsData(), diag3);
+
+      // 5. After TTL expires and resetFilesForSession clears state, sess-ctx-3 refetches cleanly.
+      now += 31_000;
+      review.resetFilesForSession();
+      assert.equal(review.projectContextData(), undefined);
+      assert.equal(review.diagnosticsData(), undefined);
+      const pRefetch = review.refreshContextAndDiagnostics("sess-ctx-3");
+      assert.equal(calls.length, 10);
+      const ctx3Fresh = { files: ["c.ts", "d.ts"], totalChars: 60 };
+      const diag3Fresh = { eventCount: 6, turnCount: 2 };
+      pendingByKey.get("getProjectContext:sess-ctx-3:9").resolve(ctx3Fresh);
+      pendingByKey.get("getDiagnostics:sess-ctx-3:10").resolve(diag3Fresh);
+      await pRefetch;
+      assert.deepEqual(review.projectContextData(), ctx3Fresh);
+      assert.deepEqual(review.diagnosticsData(), diag3Fresh);
+    } finally {
+      Date.now = realDateNow;
+      store.client.rpc = prevRpc;
+    }
+  });
+
+  it("cuts RPC volume in a 20-update snapshot burst from 60 (3 * 20) to 3 while Info tab stays open", async (t) => {
+    const [nsh, store, review] = await loadInfoRefreshModules();
+    const prevRpc = store.client.rpc;
+    const realDateNow = Date.now;
+    let now = 1_800_300_000_000;
+    Date.now = () => now;
+
+    try {
+      const BURST_UPDATES = 20;
+      const ws = "/tmp/ws-burst-bench";
+      const sid = "sess-burst-bench";
+
+      // Measure baseline (unmemoized activeSnapshot() read + uncached RPCs) across 20 snapshot updates.
+      let baselineRpcCount = 0;
+      store.client.rpc = async (method) => {
+        baselineRpcCount += 1;
+        if (method === "getUsageStats") return { totalCostUsd: 1, totalInputTokens: 10, totalOutputTokens: 5, sessionCount: 1 };
+        if (method === "getProjectContext") return { files: [], totalChars: 0 };
+        if (method === "getDiagnostics") return { eventCount: 1, turnCount: 1 };
+        throw new Error(`Unexpected RPC: ${method}`);
+      };
+
+      nsh.batch(() => {
+        store.connectionState.set("online");
+        store.inspectorOpen.set(true);
+        store.reviewTab.set("info");
+        store.workspace.set(ws);
+        store.activeSessionId.set(sid);
+        store.snapshots.set({ [sid]: makeSnapshot(sid, ws, { title: "init-0" }) });
+      });
+
+      const disposeBaseline = nsh.effect(() => {
+        const id = store.activeSessionId();
+        if (store.inspectorOpen() && store.reviewTab() === "info" && store.connectionState() === "online") {
+          const snapshotWs = store.activeSnapshot()?.workspace || store.workspace() || undefined;
+          void store.client.rpc("getUsageStats", { filter: { days: 30, workspace: snapshotWs } });
+          if (id) {
+            void store.client.rpc("getProjectContext", { sessionId: id });
+            void store.client.rpc("getDiagnostics", { sessionId: id });
+          }
+        }
+      });
+      for (let i = 1; i < BURST_UPDATES; i += 1) {
+        store.snapshots.set({ [sid]: makeSnapshot(sid, ws, { title: `update-${i}` }) });
+      }
+      disposeBaseline();
+      await Promise.resolve();
+      assert.equal(baselineRpcCount, 3 * BURST_UPDATES, "Baseline unmemoized InfoTab should issue 60 RPCs across 20 snapshots");
+
+      // Measure optimized path (computed workspace key + TTL/in-flight deduplicated helpers) across 20 snapshot updates.
+      let optimizedRpcCount = 0;
+      const optimizedMethods = [];
+      store.client.rpc = async (method) => {
+        optimizedRpcCount += 1;
+        optimizedMethods.push(method);
+        if (method === "getUsageStats") return { totalCostUsd: 1, totalInputTokens: 10, totalOutputTokens: 5, sessionCount: 1 };
+        if (method === "getProjectContext") return { files: ["README.md"], totalChars: 10 };
+        if (method === "getDiagnostics") return { eventCount: 2, turnCount: 1 };
+        throw new Error(`Unexpected RPC: ${method}`);
+      };
+
+      const optSid = "sess-burst-opt";
+      const optWs = "/tmp/ws-burst-opt";
+      nsh.batch(() => {
+        store.workspace.set(optWs);
+        store.activeSessionId.set(optSid);
+        store.snapshots.set({ [optSid]: makeSnapshot(optSid, optWs, { title: "opt-0" }) });
+      });
+
+      const infoWorkspace = nsh.computed(() => store.activeSnapshot()?.workspace || store.workspace() || "");
+      const disposeOpt = nsh.effect(() => {
+        const id = store.activeSessionId();
+        if (store.inspectorOpen() && store.reviewTab() === "info" && store.connectionState() === "online") {
+          const resolvedWs = infoWorkspace();
+          void review.refreshUsageStats(resolvedWs || undefined);
+          if (id) void review.refreshContextAndDiagnostics(id);
+        }
+      });
+      for (let i = 1; i < BURST_UPDATES; i += 1) {
+        store.snapshots.set({ [optSid]: makeSnapshot(optSid, optWs, { title: `opt-${i}` }) });
+      }
+      disposeOpt();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      t.diagnostic(`[benchmark InfoTab 20-update burst] baseline=${baselineRpcCount} RPCs vs optimized=${optimizedRpcCount} RPCs`);
+      assert.equal(optimizedRpcCount, 3, "Optimized InfoTab must issue exactly 3 RPCs (1 per endpoint) across 20 snapshots");
+      assert.deepEqual(optimizedMethods, ["getUsageStats", "getProjectContext", "getDiagnostics"]);
+    } finally {
+      Date.now = realDateNow;
+      store.client.rpc = prevRpc;
+    }
   });
 });

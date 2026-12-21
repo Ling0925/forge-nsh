@@ -28,28 +28,41 @@ export function WorkspaceBrowserDialog() {
   const submitting = signal(false);
   const error = signal<string | undefined>();
   let closeButtonRef: ViewRef | undefined;
+  let loadRequestSeq = 0;
 
   const loadPath = async (targetPath?: string) => {
+    const requestSeq = ++loadRequestSeq;
     loading.set(true);
     error.set(undefined);
     try {
       const next = await browseDirectories(targetPath);
+      if (requestSeq !== loadRequestSeq || !workspaceBrowserOpen()) return;
       page.set(next);
     } catch (err) {
+      if (requestSeq !== loadRequestSeq || !workspaceBrowserOpen()) return;
       error.set(errorText(err));
     } finally {
-      loading.set(false);
+      if (requestSeq === loadRequestSeq && workspaceBrowserOpen()) {
+        loading.set(false);
+      }
     }
   };
 
   effect(() => {
-    if (workspaceBrowserOpen()) {
-      submitting.set(false);
-      void loadPath();
+    if (!workspaceBrowserOpen()) {
+      loadRequestSeq += 1;
+      loading.set(false);
+      return;
     }
+    submitting.set(false);
+    void loadPath();
   });
 
-  const close = () => workspaceBrowserOpen.set(false);
+  const close = () => {
+    loadRequestSeq += 1;
+    loading.set(false);
+    workspaceBrowserOpen.set(false);
+  };
 
   const selectCurrent = async (createNow: boolean) => {
     const currentPath = page()?.path;
