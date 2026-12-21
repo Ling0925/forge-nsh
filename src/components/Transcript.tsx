@@ -56,6 +56,7 @@ import {
   showLiveWorking,
   snapshots,
   transcriptSearchOpen,
+  transcriptSearchQuery,
   type TranscriptItem,
 } from "../store";
 import { elevatedShadow, focusRingClass, motionClasses, subtleShadow, textClasses } from "../theme";
@@ -845,10 +846,9 @@ export function Transcript() {
   });
   const isRegular = () => horizontalSizeClass() === "regular";
   let searchInputRef: InputRef | undefined;
-  const searchQuery = signal("");
   const searchMatchIndex = signal(0);
   const searchMatches = computed(() =>
-    transcriptSearchOpen() ? findTranscriptMatches(groupedEntries(), searchQuery()) : [],
+    transcriptSearchOpen() ? findTranscriptMatches(groupedEntries(), transcriptSearchQuery()) : [],
   );
   const activeSearchMatch = computed<TranscriptSearchMatch | undefined>(() => {
     const matches = searchMatches();
@@ -930,7 +930,7 @@ export function Transcript() {
 
   effect(() => {
     activeSessionId();
-    searchQuery.set("");
+    transcriptSearchQuery.set("");
     searchMatchIndex.set(0);
   });
   effect(() => {
@@ -948,20 +948,22 @@ export function Transcript() {
       lastAutoScrolledQuery = "";
       return;
     }
-    const q = searchQuery().trim();
+    const q = transcriptSearchQuery().trim();
     const matches = searchMatches();
     if (!q || matches.length === 0) {
       searchMatchIndex.set(0);
       lastAutoScrolledQuery = q;
       return;
     }
+    if (q !== lastAutoScrolledQuery) {
+      lastAutoScrolledQuery = q;
+      searchMatchIndex.set(0);
+      scrollToSearchEntry(matches[0]?.entryId);
+      return;
+    }
     const clamped = Math.max(0, Math.min(searchMatchIndex(), matches.length - 1));
     if (clamped !== searchMatchIndex()) {
       searchMatchIndex.set(clamped);
-    }
-    if (q !== lastAutoScrolledQuery) {
-      lastAutoScrolledQuery = q;
-      scrollToSearchEntry(matches[clamped]?.entryId);
     }
   });
 
@@ -982,10 +984,10 @@ export function Transcript() {
               <Input
                 ref={(ref) => { searchInputRef = ref; }}
                 autoFocus
-                value={searchQuery()}
+                value={transcriptSearchQuery()}
                 onChange={(e) => {
                   searchMatchIndex.set(0);
-                  searchQuery.set(e.value);
+                  transcriptSearchQuery.set(e.value);
                 }}
                 onSubmit={() => stepSearch(1)}
                 placeholder="搜索当前对话…"
@@ -999,7 +1001,7 @@ export function Transcript() {
                 class="shrink-0"
                 textClass={`${textClasses.stat} text-muted-foreground`}
                 message={formatTranscriptSearchStatus(
-                  searchQuery(),
+                  transcriptSearchQuery(),
                   searchMatchIndex(),
                   searchMatches().length,
                 )}
@@ -1143,7 +1145,7 @@ export function Transcript() {
                   const entryId = entry().id;
                   const isSearchActive = () =>
                     transcriptSearchOpen() &&
-                    searchQuery().trim().length > 0 &&
+                    transcriptSearchQuery().trim().length > 0 &&
                     activeSearchEntryId() === entryId;
                   return (
                     <View

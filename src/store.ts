@@ -485,6 +485,7 @@ export const recentPrompts = signal<readonly string[]>([]);
 export const runningSubmitMode = signal<RunningSubmitMode>("steer");
 export const composerFocusTick = signal(0);
 export const transcriptSearchOpen = signal(false);
+export const transcriptSearchQuery = signal("");
 const busyActions = signal<ReadonlySet<BusyAction>>(new Set());
 export const sidebarOpen = signal(false);
 export const sidebarCollapsed = signal(false);
@@ -2872,8 +2873,12 @@ export function applyThemePreset(preset: ThemePreset): void {
   });
 }
 
-export async function setPermissionMode(mode: PermissionPreference): Promise<void> {
-  if (connectionState() !== "online" || isBusy("permission")) return;
+export async function setPermissionMode(
+  mode: PermissionPreference,
+): Promise<"updated" | "busy" | "offline" | "error"> {
+  if (connectionState() !== "online") return "offline";
+  if (isBusy("permission")) return "busy";
+  const previous = permissionMode();
   permissionMode.set(mode);
   setBusy("permission", true);
   lastError.set(undefined);
@@ -2890,8 +2895,11 @@ export async function setPermissionMode(mode: PermissionPreference): Promise<voi
     if (settingsWritable()) {
       await saveSettings({ settings: { defaultPermission: mode } });
     }
+    return "updated";
   } catch (error) {
+    permissionMode.set(previous);
     lastError.set(errorText(error));
+    return "error";
   } finally {
     setBusy("permission", false);
   }
