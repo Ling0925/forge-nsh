@@ -22,6 +22,7 @@ import {
   applyThemePreset,
   archiveSession,
   botCounts,
+  canHover,
   commandPaletteOpen,
   compactSession,
   connectionState,
@@ -537,7 +538,7 @@ export function CenterHeader() {
                     : (activeSnapshot()?.title ?? "未命名线程")}
                 </Heading>
                 <If when={canRenameActive()}>
-                  <View class={`shrink-0 ${intentRevealClass}`}>
+                  <View class={`shrink-0 ${canHover() ? intentRevealClass : "opacity-100 pointer-events-auto"}`}>
                     <Button
                       ref={(el) => { renameTriggerRef = el; }}
                       variant="ghost"

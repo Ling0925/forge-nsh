@@ -1,4 +1,4 @@
-import { horizontalSizeClass, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import { ARIA_LABELS, ariaEditProviderSource } from "../../copy";
 import type { ProviderProtocol, PublicProviderSource } from "../../protocol";
 import {
@@ -30,8 +30,8 @@ import {
   updateProviderDraft,
 } from "../../settings";
 import { endpointProblem } from "../../settings/common";
-import { coreSettings, settingsWritable } from "../../store";
-import { intentRevealClass, subtleShadow, textClasses } from "../../theme";
+import { canHover, coreSettings, settingsWritable } from "../../store";
+import { intentRevealClassFor, subtleShadow, textClasses } from "../../theme";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
@@ -70,7 +70,6 @@ function SourceCard(props: { source: PublicProviderSource }) {
   const selected = () => selectedProviderSourceId() === id;
   const active = () => coreSettings()?.activeSourceId === id;
   const catalogState = () => providerCatalogState()[id];
-  const isRegular = () => horizontalSizeClass() === "regular";
   return (
     <View
       class={`group gap-1.5 rounded-(--radius-lg) border px-4 py-3 ${
@@ -105,7 +104,7 @@ function SourceCard(props: { source: PublicProviderSource }) {
             </Text>
           </View>
         </Button>
-        <View class={`shrink-0 flex-row items-center gap-1.5 ${isRegular() ? intentRevealClass : ""}`}>
+        <View class={`shrink-0 flex-row items-center gap-1.5 ${intentRevealClassFor(canHover())}`}>
           <Button
             variant="outline"
             size="xs"

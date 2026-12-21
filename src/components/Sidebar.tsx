@@ -13,6 +13,7 @@ import {
   attentionFor,
   botCounts,
   botOpening,
+  canHover,
   canNavigateBack,
   canNavigateForward,
   clearActiveSessionToEmptyWorkbench,
@@ -135,6 +136,7 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
   const selected = () => activeSessionId() === props.session.id;
   const attention = () => attentionFor(props.session);
   const isRegular = () => !props.compact && horizontalSizeClass() === "regular";
+  const menuOpen = signal(false);
   const isPinned = () => isSessionPinned(props.session.id);
   const hasDraft = () => draftSessionIds().has(props.session.id);
   const showLiveCue = () => attention().state === "blocked" || attention().state === "working";
@@ -211,7 +213,11 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
             </View>
             <View
               class={`shrink-0 flex-row items-center gap-1.5 ${
-                isRegular() ? "group-hover:hidden group-focus-within:hidden" : ""
+                canHover()
+                  ? menuOpen()
+                    ? "opacity-0"
+                    : `group-hover:opacity-0 group-focus-within:opacity-0 ${motionClasses.opacity}`
+                  : ""
               }`}
             >
               <If when={diffLabels() !== undefined}>
@@ -235,9 +241,15 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
           </BaseButton>
           <View
             class={
-              isRegular()
-                ? `shrink-0 flex-row items-center gap-0.5 w-0 overflow-hidden opacity-0 pointer-events-none group-hover:w-auto group-hover:overflow-visible group-hover:opacity-100 group-hover:pointer-events-auto group-hover:pr-1 group-focus-within:w-auto group-focus-within:overflow-visible group-focus-within:opacity-100 group-focus-within:pointer-events-auto group-focus-within:pr-1 ${motionClasses.opacity}`
-                : "shrink-0 pr-1 flex-row items-center"
+              canHover()
+                ? `absolute inset-y-0 right-0 flex-row items-center gap-0.5 rounded-r-(--radius) pl-2 pr-1 ${
+                    selected() ? "bg-sidebar-accent" : "bg-sidebar group-hover:bg-surface-hover"
+                  } ${
+                    menuOpen()
+                      ? "opacity-100 pointer-events-auto"
+                      : `pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`
+                  } ${motionClasses.color}`
+                : "shrink-0 pr-1 flex-row items-center gap-0.5 opacity-100 pointer-events-auto"
             }
           >
             <If when={isRegular() && attention().state === "done"}>
@@ -254,6 +266,7 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
             </If>
             <CascadeMenu
               items={sessionMenuItems(props.session)}
+              onOpenChange={(open) => menuOpen.set(open)}
               accessibilityLabel={`${titleText()} 的操作菜单`}
               triggerClass={
                 isRegular()
@@ -928,7 +941,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
                       {workspaceDisplayName(pane().cwd)}
                     </Text>
                   </BaseButton>
-                  <View class={isRegular() ? `shrink-0 pr-1 ${intentRevealClass}` : "shrink-0 pr-1"}>
+                  <View class={canHover() ? `shrink-0 pr-1 ${intentRevealClass}` : "shrink-0 pr-1 opacity-100 pointer-events-auto"}>
                     <Button
                       variant="ghost"
                       size="icon"

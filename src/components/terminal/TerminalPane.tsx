@@ -30,7 +30,7 @@ import {
   zoomedPaneId,
 } from "../../pty-store";
 import { formatTerminalHandoffPrompt } from "../../review-citation";
-import { activeSessionId, insertTextIntoComposer, isPtyThread } from "../../store";
+import { activeSessionId, canHover, insertTextIntoComposer, isPtyThread } from "../../store";
 import { focusRingClass, intentRevealClass, motionClasses } from "../../theme";
 import { showToast } from "../../toast";
 import { Badge } from "../../ui/badge";
@@ -452,94 +452,12 @@ export function TerminalPane(props: {
           </View>
 
           <View class="shrink-0 flex-row items-center justify-end gap-1">
-            <If when={isRegular()}>
-              <If
-                when={compactActions()}
-                else={(
-                  <View
-                    class={`pointer-events-none flex-row items-center gap-0.5 rounded-(--radius) bg-terminal-bg group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`}
-                  >
-                    <BaseButton
-                      onPress={() => void copyScreenTail()}
-                      tooltip="复制最近终端输出"
-                      accessibilityLabel={copiedTail() ? "已复制" : "复制"}
-                      class={paneBtnClass(isRegular())}
-                    >
-                      <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
-                        {copiedTail() ? "已复制" : "复制"}
-                      </Text>
-                    </BaseButton>
-                    <BaseButton
-                      onPress={() => termRef?.reset()}
-                      tooltip="清空终端显示缓冲"
-                      accessibilityLabel="清屏"
-                      class={paneBtnClass(isRegular())}
-                    >
-                      <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
-                        清屏
-                      </Text>
-                    </BaseButton>
-                    <BaseButton
-                      onPress={() => adjustTerminalFontSize(-1)}
-                      accessibilityLabel="缩小终端字号"
-                      tooltip={`当前字号 ${terminalFontSize()}px`}
-                      class={paneBtnClass(isRegular())}
-                    >
-                      <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
-                        A-
-                      </Text>
-                    </BaseButton>
-                    <Text class="px-1 font-mono text-[12px] leading-4 text-terminal-muted tabular-nums">
-                      {terminalFontSize()}
-                    </Text>
-                    <BaseButton
-                      onPress={() => adjustTerminalFontSize(1)}
-                      accessibilityLabel="放大终端字号"
-                      tooltip={`当前字号 ${terminalFontSize()}px`}
-                      class={paneBtnClass(isRegular())}
-                    >
-                      <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
-                        A+
-                      </Text>
-                    </BaseButton>
-                    <BaseButton
-                      selected={showInputBar()}
-                      onPress={() => showInputBar.update((v) => !v)}
-                      tooltip="展开或收起中文输入法辅助框"
-                      accessibilityLabel="输入框"
-                      class={paneBtnClass(isRegular(), showInputBar())}
-                    >
-                      <Text class={`text-[12px] font-medium leading-4 ${showInputBar() ? "text-terminal-fg" : "text-terminal-muted group-hover:text-terminal-fg"}`}>
-                        输入框
-                      </Text>
-                    </BaseButton>
-                    <BaseButton
-                      disabled={spawningPane()}
-                      onPress={() => splitHere("horizontal")}
-                      accessibilityLabel="向右分屏"
-                      tooltip="向右分屏 (⌘D)"
-                      class={paneBtnClass(isRegular())}
-                    >
-                      <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
-                        分屏
-                      </Text>
-                    </BaseButton>
-                    <BaseButton
-                      onPress={() => togglePaneZoom(props.paneId)}
-                      accessibilityLabel="放大或还原窗格"
-                      tooltip="放大窗格 (⌘⇧Z)"
-                      class={paneBtnClass(isRegular())}
-                    >
-                      <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
-                        {isZoomed() ? "还原" : "放大"}
-                      </Text>
-                    </BaseButton>
-                  </View>
-                )}
-              >
+            <If
+              when={canHover() && isRegular() && !compactActions()}
+              else={(
                 <View
                   class={`flex-row items-center gap-0.5 rounded-(--radius) bg-terminal-bg ${
-                    actionsMenuOpen()
+                    !canHover() || actionsMenuOpen()
                       ? "pointer-events-auto opacity-100"
                       : `pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`
                   }`}
@@ -550,7 +468,7 @@ export function TerminalPane(props: {
                     tooltip="复制最近终端输出"
                     class={paneIconBtnClass(isRegular())}
                   >
-                    <Icon name={copiedTail() ? "check" : "copy"} size="xs" tone="inverse" class={copiedTail() ? "opacity-100" : "opacity-70 group-hover:opacity-100"} />
+                    <Icon name={copiedTail() ? "check" : "copy"} size="xs" tone="inverse" class={copiedTail() || !canHover() ? "opacity-100" : "opacity-70 group-hover:opacity-100"} />
                   </BaseButton>
                   <CascadeMenu
                     items={overflowMenuItems()}
@@ -559,10 +477,90 @@ export function TerminalPane(props: {
                     onOpenChange={(open) => actionsMenuOpen.set(open)}
                     accessibilityLabel="更多终端操作"
                     triggerClass={paneIconBtnClass(isRegular())}
-                    trigger={<Icon name="more" size="xs" tone="inverse" class="opacity-70 group-hover:opacity-100" />}
+                    trigger={<Icon name="more" size="xs" tone="inverse" class={!canHover() || actionsMenuOpen() ? "opacity-100" : "opacity-70 group-hover:opacity-100"} />}
                   />
                 </View>
-              </If>
+              )}
+            >
+              <View
+                class={`pointer-events-none flex-row items-center gap-0.5 rounded-(--radius) bg-terminal-bg group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`}
+              >
+                <BaseButton
+                  onPress={() => void copyScreenTail()}
+                  tooltip="复制最近终端输出"
+                  accessibilityLabel={copiedTail() ? "已复制" : "复制"}
+                  class={paneBtnClass(isRegular())}
+                >
+                  <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                    {copiedTail() ? "已复制" : "复制"}
+                  </Text>
+                </BaseButton>
+                <BaseButton
+                  onPress={() => termRef?.reset()}
+                  tooltip="清空终端显示缓冲"
+                  accessibilityLabel="清屏"
+                  class={paneBtnClass(isRegular())}
+                >
+                  <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                    清屏
+                  </Text>
+                </BaseButton>
+                <BaseButton
+                  onPress={() => adjustTerminalFontSize(-1)}
+                  accessibilityLabel="缩小终端字号"
+                  tooltip={`当前字号 ${terminalFontSize()}px`}
+                  class={paneBtnClass(isRegular())}
+                >
+                  <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                    A-
+                  </Text>
+                </BaseButton>
+                <Text class="px-1 font-mono text-[12px] leading-4 text-terminal-muted tabular-nums">
+                  {terminalFontSize()}
+                </Text>
+                <BaseButton
+                  onPress={() => adjustTerminalFontSize(1)}
+                  accessibilityLabel="放大终端字号"
+                  tooltip={`当前字号 ${terminalFontSize()}px`}
+                  class={paneBtnClass(isRegular())}
+                >
+                  <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                    A+
+                  </Text>
+                </BaseButton>
+                <BaseButton
+                  selected={showInputBar()}
+                  onPress={() => showInputBar.update((v) => !v)}
+                  tooltip="展开或收起中文输入法辅助框"
+                  accessibilityLabel="输入框"
+                  class={paneBtnClass(isRegular(), showInputBar())}
+                >
+                  <Text class={`text-[12px] font-medium leading-4 ${showInputBar() ? "text-terminal-fg" : "text-terminal-muted group-hover:text-terminal-fg"}`}>
+                    输入框
+                  </Text>
+                </BaseButton>
+                <BaseButton
+                  disabled={spawningPane()}
+                  onPress={() => splitHere("horizontal")}
+                  accessibilityLabel="向右分屏"
+                  tooltip="向右分屏 (⌘D)"
+                  class={paneBtnClass(isRegular())}
+                >
+                  <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                    分屏
+                  </Text>
+                </BaseButton>
+                <BaseButton
+                  onPress={() => togglePaneZoom(props.paneId)}
+                  accessibilityLabel="放大或还原窗格"
+                  tooltip="放大窗格 (⌘⇧Z)"
+                  class={paneBtnClass(isRegular())}
+                >
+                  <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                    {isZoomed() ? "还原" : "放大"}
+                  </Text>
+                </BaseButton>
+              </View>
             </If>
 
             <If
