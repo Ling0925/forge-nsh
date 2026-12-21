@@ -143,6 +143,7 @@ export const Storage = {
 };
 
 const currentScheme = signal("dark");
+export const horizontalSizeClass = signal("regular");
 export function colorScheme() {
   return currentScheme();
 }
@@ -5543,6 +5544,94 @@ describe("Compact terminal input, stage mode, and dialog scroll", () => {
     }
   });
 });
+
+describe("Overlay drawer mutual exclusion and compact blocked-banner toast offsets", () => {
+  it("prevents compact drawer stacking via store helpers and preserves wide docked behavior", async () => {
+    const nsh = await import("nsh");
+    const store = await import("../src/store.ts");
+    const prevWidth = store.viewportWidth();
+    const prevSizeClass = nsh.horizontalSizeClass();
+    try {
+      nsh.horizontalSizeClass.set("regular");
+      store.viewportWidth.set(800);
+      store.sidebarOpen.set(true);
+      store.inspectorOpen.set(false);
+
+      store.openReview("changes");
+      assert.equal(store.inspectorOpen(), true);
+      assert.equal(store.sidebarOpen(), false);
+
+      store.openSidebarDrawer();
+      assert.equal(store.sidebarOpen(), true);
+      assert.equal(store.inspectorOpen(), false);
+
+      store.toggleInspectorDrawer();
+      assert.equal(store.inspectorOpen(), true);
+      assert.equal(store.sidebarOpen(), false);
+
+      store.toggleSidebarDrawer();
+      assert.equal(store.sidebarOpen(), true);
+      assert.equal(store.inspectorOpen(), false);
+
+      store.closeAllModals();
+      assert.equal(store.sidebarOpen(), false);
+      assert.equal(store.inspectorOpen(), false);
+
+      // Wide viewport keeps docked inspector open across closeAllModals.
+      store.viewportWidth.set(1440);
+      store.inspectorOpen.set(true);
+      store.closeAllModals("commandPalette");
+      assert.equal(store.inspectorOpen(), true);
+    } finally {
+      store.sidebarOpen.set(false);
+      store.sidebarCollapsed.set(false);
+      store.inspectorOpen.set(false);
+      store.viewportWidth.set(prevWidth);
+      nsh.horizontalSizeClass.set(prevSizeClass);
+    }
+  });
+
+  it("offsets ToastHost below compact blocked banner with and without ConnectionBanner", async () => {
+    const shellLayout = await import("../src/shell-layout.ts");
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({
+        isRegular: true,
+        bannerVisible: false,
+        settingsOpen: false,
+        blockedBannerVisible: true,
+      }),
+      "top-24",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({
+        isRegular: true,
+        bannerVisible: true,
+        settingsOpen: false,
+        blockedBannerVisible: true,
+      }),
+      "top-36",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({
+        isRegular: false,
+        bannerVisible: false,
+        settingsOpen: false,
+        blockedBannerVisible: true,
+      }),
+      "top-24",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({
+        isRegular: false,
+        bannerVisible: true,
+        settingsOpen: false,
+        blockedBannerVisible: true,
+      }),
+      "top-36",
+    );
+  });
+});
+
 
 
 
