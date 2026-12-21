@@ -1,4 +1,4 @@
-import { colorScheme, effect, horizontalSizeClass, type InputRef, Scroll, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, type InputRef, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ariaToggleModel } from "../copy";
 import { workspaceDisplayName } from "../fleet";
@@ -23,7 +23,7 @@ import {
   viewportHeight,
   workspace,
 } from "../store";
-import { elevatedShadow, focusRingClass, motionClasses, subtleShadow, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
 import { Badge, Button, Heading, Icon, ModalDialog, SegmentedControl } from "../ui";
 
 const ISOLATION_OPTIONS: readonly { value: ThreadIsolation; label: string }[] = [
@@ -176,7 +176,6 @@ export function NewThreadDialog() {
   };
 
   const isRegular = () => horizontalSizeClass() === "regular";
-  const isDark = () => colorScheme() === "dark";
   const pillHeightClass = () => (isRegular() ? "min-h-8" : "min-h-9");
   const tight = () => !isRegular() || viewportHeight() < 760;
 
@@ -407,32 +406,18 @@ export function NewThreadDialog() {
         >
           <View class="gap-2">
             <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">隔离方式</Text>
-            <View class="flex-row items-center gap-1 rounded-(--radius) border border-border-subtle/70 bg-surface-inset p-1">
-              {ISOLATION_OPTIONS.map((opt) => {
-                const disabled = () => opt.value === "worktree" && !repoLoading() && !canUseWorktree();
-                const active = () => isolation() === opt.value;
-                return (
-                  <BaseButton
-                    selected={active()}
-                    disabled={disabled()}
-                    onPress={() => isolation.set(opt.value)}
-                    accessibilityLabel={`隔离方式：${opt.label}`}
-                    class={`flex-1 items-center justify-center rounded-(--radius-sm) border ${isRegular() ? "px-3" : "px-2"} py-1.5 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
-                      active()
-                        ? isDark()
-                          ? "border-border-subtle bg-surface-raised"
-                          : "border-border-subtle bg-background"
-                        : "border-transparent bg-transparent enabled:hover:bg-surface-hover"
-                    } disabled:opacity-40`}
-                    style={active() ? { boxShadow: subtleShadow() } : undefined}
-                  >
-                    <Text class={`text-[13px] leading-4 ${active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"}`}>
-                      {opt.label}
-                    </Text>
-                  </BaseButton>
-                );
-              })}
-            </View>
+            <SegmentedControl
+              accessibilityLabel="隔离方式"
+              fullWidth
+              value={isolation()}
+              options={ISOLATION_OPTIONS.map((opt) => ({
+                value: opt.value,
+                label: opt.label,
+                disabled: opt.value === "worktree" && !repoLoading() && !canUseWorktree(),
+                accessibilityLabel: `隔离方式：${opt.label}`,
+              }))}
+              onChange={(next) => isolation.set(next)}
+            />
           </View>
         </If>
 
