@@ -8,27 +8,27 @@ Forge NSH 是一个融合 **Herdr 多 Agent 常驻编排底座** 与 **T3 Code �
 
 ### 命令中心与响应式工作台
 
-- **4 态收件箱与分组分诊**：统一汇总 `blocked > working > done > idle` 四态注意力与工作区状态冒泡（Roll-up），侧边栏按 `进行中`、`过去 7 天`、`以往的对话` 三组归类，支持实时搜索与草稿筛选胶囊、`标记已处理` / `忽略` / `稍后提醒` 分诊动作、线程置顶及实时 `+N -M` 代码变更徽标。
+- **4 态收件箱与分组分诊**：统一汇总 `blocked > working > done > idle` 四态注意力与工作区状态冒泡（Roll-up），侧边栏按 `进行中`、`过去 7 天`、`以往的对话` 三组归类，支持实时搜索与草稿筛选胶囊、批量`标记已处理` / `忽略` / `稍后提醒` 分诊动作、线程置顶及实时 `+N -M` 代码变更徽标。
 - **持久化草稿与 3 档响应式布局**：每条线程自动保留独立持久化草稿；工作台按视口宽度自适应 `compact` / `medium` / `wide` 三档响应式抽屉，配合全局 Toast 反馈条、快捷键速查（`⌘/`）、线程切换（`⌘[` / `⌘]`）、全仓库模糊文件跳转（`⌘P`）与 `⌘K` 全局命令面板。
 - **多工作区与 Git Worktree 隔离**：支持共享工作区、自动建分支的独立 **Git Worktree**（含分支冲突锁与 Worktree 总览/清理）及无 Git 包袱的临时 **Scratch** 线程，并可多模型并行发起任务。
 
 ### 对话流、代码审阅与行级引用
 
-- **对话内搜索与富交互消息**：支持对话内搜索（`⌘⇧F`）与键盘逐条导航、可点击实时链接，代码块支持一键复制、引用及在终端运行；输入框提供斜杠命令（`/plan` `/build` `/model` `/effort` `/perm` `/find` `/review` 等）、`.gitignore` 感知 `@` 文件模糊引用、文件/图片拖拽上传、运行中 `Steer`/`Queue` 干预与 `⌘↵` 后台提交。
-- **4-Tab 审阅抽屉与全栈交付**：右侧抽屉提供 `变更` / `文件` / `代理` / `信息` 四个标签页（含估算费用与 Worktree 管理），内置实时 Git Diff（NSH 原生 `DiffView` + Hunk 跳转）、提交历史 Diff、按文件勾选提交、Conventional Commit 消息生成、新建分支 / Pull / Stash / Push / PR 与 CI 检查、Checkpoints 回滚，以及 `文件` 抽屉内嵌代码编辑与保存。
+- **对话内搜索与富交互消息**：支持对话内搜索（`⌘⇧F`）与键盘逐条导航、可点击实时链接，代码块支持一键复制、引用及在分屏终端运行；输入框提供斜杠命令（`/plan` `/build` `/model` `/effort` `/perm` `/find` `/review` 等）、`.gitignore` 感知 `@` 文件模糊引用、文件/图片拖拽上传（DropZone）、内联模型选择与 **Reasoning Effort** 切换、实时上下文用量（`Ctx`）、失败轮次一键重试、点击工具改动直达 Diff、运行中 `Steer`/`Queue` 干预与 `⌘↵` 后台提交并开新草稿。
+- **4-Tab 审阅抽屉与全栈交付**：右侧抽屉提供 `变更` / `文件` / `代理` / `信息` 四个标签页（含估算费用与 Worktree 管理），内置实时 Git Diff（NSH 原生 `DiffView` + Hunk 跳转）、提交历史 Diff、按文件勾选提交、Conventional Commit 消息生成、新建分支 / Pull / Stash & Pop / Push / PR 实时状态与 CI 检查、Checkpoints 回滚，以及 `文件` 抽屉内嵌代码编辑与保存。
 - **行级代码引用与行内安全确认**：支持在 Diff 与代码编辑器中框选代码生成行级引用（`@path:Lstart-Lend` / `@ 引用`）直接插入对话；单文件丢弃等危险操作统一采用 `InlineConfirm` 行内两步确认，降低误操作风险。
 
 ### 持久化终端与移动端体验
 
 - **常驻 POSIX PTY 与项目脚本**：后台常驻 POSIX PTY 守护进程，提供 256 KiB RingBuffer 断线回放、增强 4 态探测、多客户端防压扁保护，以及终端命令结束后自动刷新 Git Diff；支持自动探测 `package.json` / `Makefile` 脚本并在终端 Dock 或 `⌘K` 一键拉起持久任务窗格。
-- **混合舞台与外部 CLI Agent 托管**：支持 `对话视图` / `分屏终端` / `终端视图` 三种舞台模式（`⌘1` / `⌘2` / `⌘3`）及分屏、缩放、退出一键重启与字号调节；无 Forge API Key 时亦可独立运行 `Claude Code`、`Codex`、`OpenCode`、`Forge CLI`、`Shell` 与 `herdr-core (hc)` 远端 SSH 节点。
+- **混合舞台与外部 CLI Agent 托管**：支持 `对话视图` / `分屏终端` / `终端视图` 三种舞台模式（`⌘1` / `⌘2` / `⌘3`）及分屏、缩放、退出一键重启、字号调节与输出复制；无 Forge API Key 时亦可独立运行 `Claude Code`、`Codex`、`OpenCode`、`Forge CLI`、`Shell` 与 `herdr-core (hc)` 远端 SSH 节点。
 - **终端转对话与移动端 36px 快捷按键**：支持一键将终端输出交给对话或代理排障（`发到对话` / `让代理排查`），并为触控端提供 36px 快捷按键栏（`Esc`、`Tab`、`Ctrl+C`、`Ctrl+D`、`Ctrl+L`、方向键、`y`、`n`、`↵`）与移动输入栏。
 
 ### 主题外观、无障碍与生态设置
 
-- **独立双主题配色**：内置 `默认` 与 `Claude` 两套独立亮/暗主题配色并持久化保存，可在设置页、顶栏菜单与 `⌘K` 命令面板中随时切换。
+- **独立双主题配色**：内置 `默认` 与 `Claude` 两套独立亮/暗主题配色并持久化保存，可在设置页（`通用设置`）、顶栏菜单与 `⌘K` 命令面板中随时切换。
 - **WCAG 2.2 AA 无障碍与防误丢保护**：内置统一浮层栈管理、浮层关闭后焦点自动还原、`zh-CN` 语言声明与跳转主内容地标；离开存在未保存修改的设置页时弹出 `放弃未保存的设置？` 确认框。
-- **Agent-to-Agent 编排与中文化设置**：提供私有 Unix Socket（`.forge-nsh/control.sock`）、`npm run ctl` CLI 与内置 stdio MCP Server（`node scripts/ctl.mjs mcp`）；设置页涵盖 `模型与来源`、`通用设置`、`超级代理`、`集成与 MCP`、`安全与配对` 五个标签页，支持 Agent Profiles、MCP/Plugins/Herdr 集成、设备逐个吊销与配对码轮换。
+- **Agent-to-Agent 编排与中文化设置**：提供私有 Unix Socket（`.forge-nsh/control.sock`）、`npm run ctl` CLI 与内置 stdio MCP Server（`node scripts/ctl.mjs mcp`）；设置页涵盖 `模型与来源`、`通用设置`、`超级代理`、`集成与 MCP`、`安全与配对` 五个标签页，支持 Agent Profiles 增删改与一键初始化、MCP/Plugins/Herdr 集成、设备逐个吊销、一键配对链接复制、配对码轮换、HTTPS 反代 Cookie 适配与桌面通知。
 
 ## 快捷键
 
