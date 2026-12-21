@@ -142,6 +142,10 @@ export const Storage = {
   async removeItem(k) { memStorage.delete(k); },
 };
 
+export const Clipboard = {
+  async writeText() { return "copied"; },
+};
+
 const currentScheme = signal("dark");
 export const horizontalSizeClass = signal("regular");
 export function colorScheme() {
@@ -5636,6 +5640,166 @@ describe("Compact terminal input, stage mode, and dialog scroll", () => {
   });
 });
 
+describe("Dialog browser visibility, focus restoration, async race guards, and IME Escape", () => {
+  it("scrolls ProjectDialog inline browser into view, restores focus on apply, guards async directory loads, disables rows while loading, and marks browseError as alert", async () => {
+    const projectSrc = await readFile(join(REPO_ROOT, "src/components/ProjectDialog.tsx"), "utf8");
+
+    // 1. ScrollRef import, declaration, Scroll attachment, and scroll-to-top inside openBrowser.
+    assert.match(projectSrc, /import\s*\{[^}]*\btype ScrollRef\b[^}]*\}\s*from\s*"nsh"/);
+    assert.match(projectSrc, /let scrollRef: ScrollRef \| undefined;/);
+    assert.match(projectSrc, /<Scroll\s+ref=\{\(ref\) => \{ scrollRef = ref; \}\}/);
+    assert.match(
+      projectSrc,
+      /const openBrowser = async[\s\S]{0,260}scrollRef\?\.scrollTo\(\{ y: 0, animated: false \}\);/,
+      "openBrowser must reset outer Scroll to y: 0 so inline browser is visible from any scroll position",
+    );
+
+    // 2. applyBrowsedPath delegates to closeBrowser() so focus returns to the triggering button.
+    assert.match(
+      projectSrc,
+      /const applyBrowsedPath = \(\) => \{[\s\S]*?closeBrowser\(\);\s*\};/,
+      "applyBrowsedPath must call closeBrowser() to restore focus",
+    );
+    const applyBlock = projectSrc.match(/const applyBrowsedPath = \(\) => \{[\s\S]*?\n  \};/)?.[0] ?? "";
+    assert.doesNotMatch(applyBlock, /browseTarget\.set\(undefined\)/, "applyBrowsedPath should delegate closing to closeBrowser()");
+
+    // 3. Monotonic request sequence guard in reset effect, close, closeBrowser, openBrowser, and loadBrowsePath.
+    assert.match(projectSrc, /let browseRequestSeq = 0;/);
+    assert.match(
+      projectSrc,
+      /effect\(\(\) => \{\s*if \(!projectDialogOpen\(\)\) \{\s*browseRequestSeq \+= 1;\s*browseLoading\.set\(false\);\s*return;\s*\}\s*browseRequestSeq \+= 1;/,
+      "dialog reset effect must invalidate pending browse requests on both close and open",
+    );
+    assert.match(
+      projectSrc,
+      /const close = \(\) => \{\s*browseRequestSeq \+= 1;\s*browseTarget\.set\(undefined\);\s*browseLoading\.set\(false\);/,
+      "close() must invalidate pending browse requests and clear browseLoading",
+    );
+    assert.match(
+      projectSrc,
+      /const closeBrowser = \(\) => \{\s*browseRequestSeq \+= 1;/,
+      "closeBrowser() must invalidate pending browse requests",
+    );
+    const seqIncrements = projectSrc.match(/const requestSeq = \+\+browseRequestSeq;/g) ?? [];
+    assert.equal(seqIncrements.length, 2, "both openBrowser and loadBrowsePath must increment browseRequestSeq");
+    const staleGuards = projectSrc.match(/if \(requestSeq !== browseRequestSeq \|\| !projectDialogOpen\(\) \|\| browseTarget\(\) === undefined\) return;/g) ?? [];
+    assert.equal(staleGuards.length, 4, "both openBrowser and loadBrowsePath must guard success and catch paths against stale responses");
+    const finallyGuards = projectSrc.match(/if \(requestSeq === browseRequestSeq && projectDialogOpen\(\) && browseTarget\(\) !== undefined\) \{\s*browseLoading\.set\(false\);\s*\}/g) ?? [];
+    assert.equal(finallyGuards.length, 2, "both openBrowser and loadBrowsePath must guard browseLoading.set(false) in finally");
+
+    // 4. Disabled directory row buttons while loading and role="alert" on browseError().
+    assert.match(
+      projectSrc,
+      /<BaseButton\s+disabled=\{browseLoading\(\)\}\s+onPress=\{\(\) => void loadBrowsePath\(dir\(\)\.path\)\}/,
+      "ProjectDialog directory row buttons must disable while browseLoading() is true",
+    );
+    assert.match(
+      projectSrc,
+      /<Text[^>]*role="alert"[^>]*>\{browseError\(\)\}<\/Text>/,
+      "ProjectDialog browseError() must render with role='alert'",
+    );
+  });
+
+  it("guards WorkspaceBrowserDialog.loadPath against out-of-order and post-close responses", async () => {
+    const dialogsSrc = await readFile(join(REPO_ROOT, "src/components/Dialogs.tsx"), "utf8");
+
+    assert.match(dialogsSrc, /let loadRequestSeq = 0;/);
+    assert.match(dialogsSrc, /const loadPath = async \(targetPath\?: string\) => \{\s*const requestSeq = \+\+loadRequestSeq;/);
+    const staleGuards = dialogsSrc.match(/if \(requestSeq !== loadRequestSeq \|\| !workspaceBrowserOpen\(\)\) return;/g) ?? [];
+    assert.equal(staleGuards.length, 2, "WorkspaceBrowserDialog.loadPath must guard both try and catch paths");
+    assert.match(
+      dialogsSrc,
+      /if \(requestSeq === loadRequestSeq && workspaceBrowserOpen\(\)\) \{\s*loading\.set\(false\);\s*\}/,
+      "WorkspaceBrowserDialog.loadPath must only clear loading when sequence matches and dialog is open",
+    );
+    assert.match(
+      dialogsSrc,
+      /effect\(\(\) => \{\s*if \(!workspaceBrowserOpen\(\)\) \{\s*loadRequestSeq \+= 1;\s*loading\.set\(false\);\s*return;\s*\}/,
+      "WorkspaceBrowserDialog effect must invalidate pending requests and clear loading on close",
+    );
+    assert.match(
+      dialogsSrc,
+      /const close = \(\) => \{\s*loadRequestSeq \+= 1;\s*loading\.set\(false\);\s*workspaceBrowserOpen\.set\(false\);\s*\};/,
+      "WorkspaceBrowserDialog close must invalidate pending requests and clear loading",
+    );
+  });
+
+  it("guards CommandPalette container Escape handling during IME composition", async () => {
+    const paletteSrc = await readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8");
+
+    assert.match(
+      paletteSrc,
+      /const handleKeyDown = \(event: KeyEvent\) => \{\s*if \(event\.key === "Escape" \|\| event\.key === "escape"\) \{\s*if \(!isImeComposingEvent\(event\)\) close\(\);\s*return;\s*\}/,
+      "CommandPalette.handleKeyDown must return early on Escape without calling close() while IME is composing",
+    );
+  });
+});
+
+describe("Settings responsive overflow and compact layouts", () => {
+  it("resolves SegmentedControl overflow modes while preserving w-fit default", async () => {
+    const { resolveSegmentedControlLayout } = await import("../src/ui/segmented-control-layout.ts");
+
+    const def = resolveSegmentedControlLayout();
+    assert.equal(def.wrapInScroll, false);
+    assert.equal(def.stretchItems, false);
+    assert.match(def.groupClass, /\bw-fit\b/);
+    assert.doesNotMatch(def.groupClass, /\bflex-wrap\b/);
+
+    const wrapped = resolveSegmentedControlLayout({ overflow: "wrap" });
+    assert.equal(wrapped.wrapInScroll, false);
+    assert.match(wrapped.groupClass, /\bw-fit max-w-full\b/);
+    assert.match(wrapped.groupClass, /\bflex-wrap\b/);
+
+    const scrolled = resolveSegmentedControlLayout({ overflow: "scroll", fullWidth: true });
+    assert.equal(scrolled.wrapInScroll, true);
+    assert.equal(scrolled.stretchItems, false);
+    assert.match(scrolled.groupClass, /\bw-fit\b/);
+  });
+
+  it("resolves SourceCard, ProviderEditor, and Herdr command row layouts for compact and regular states", async () => {
+    const {
+      resolveHerdrCommandRowLayout,
+      resolveProviderEditorLayout,
+      resolveSourceCardLayout,
+    } = await import("../src/settings/layout.ts");
+
+    const regularHoverCard = resolveSourceCardLayout({ isRegular: true, hoverCapable: true });
+    assert.equal(regularHoverCard.inlineActions, true);
+    assert.equal(regularHoverCard.revealOnHover, true);
+    assert.match(regularHoverCard.rowClass, /\bflex-row\b/);
+
+    const compactCard = resolveSourceCardLayout({ isRegular: false, hoverCapable: true });
+    assert.equal(compactCard.inlineActions, false);
+    assert.equal(compactCard.revealOnHover, false);
+    assert.match(compactCard.rowClass, /\bflex-col\b/);
+    assert.match(compactCard.summaryButtonClass, /\bw-full\b/);
+
+    const touchCard = resolveSourceCardLayout({ isRegular: true, hoverCapable: false });
+    assert.equal(touchCard.inlineActions, false);
+    assert.equal(touchCard.revealOnHover, false);
+    assert.match(touchCard.rowClass, /\bflex-col\b/);
+
+    const regularEditor = resolveProviderEditorLayout(true);
+    assert.equal(regularEditor.cardPaddingClass, "p-6");
+    assert.deepEqual(regularEditor.regionFieldStyle, { width: 220, maxWidth: "100%" });
+    assert.deepEqual(regularEditor.protocolFieldStyle, { width: 240, maxWidth: "100%" });
+
+    const compactEditor = resolveProviderEditorLayout(false);
+    assert.equal(compactEditor.cardPaddingClass, "p-4");
+    assert.equal(compactEditor.regionFieldClass, "w-full");
+    assert.equal(compactEditor.protocolFieldClass, "w-full");
+
+    const regularHerdr = resolveHerdrCommandRowLayout(true);
+    assert.match(regularHerdr.rowClass, /\bflex-row\b/);
+    assert.match(regularHerdr.buttonClass, /\bshrink-0\b/);
+
+    const compactHerdr = resolveHerdrCommandRowLayout(false);
+    assert.match(compactHerdr.rowClass, /\bflex-col\b/);
+    assert.match(compactHerdr.inputClass, /\bw-full\b/);
+    assert.match(compactHerdr.buttonClass, /\bshrink-0\b/);
+  });
+});
+
 describe("Overlay drawer mutual exclusion and compact blocked-banner toast offsets", () => {
   it("prevents compact drawer stacking via store helpers and preserves wide docked behavior", async () => {
     const nsh = await import("nsh");
@@ -5723,6 +5887,223 @@ describe("Overlay drawer mutual exclusion and compact blocked-banner toast offse
   });
 });
 
+describe("Composer slash command statuses and queue busy locks", () => {
+  it("returns offline, busy, error, and ok statuses from forkSession and compactSession and clears sessionOp busy", async () => {
+    const store = await import("../src/store.ts");
+    const prevRpc = store.client.rpc;
+    const prevConn = store.connectionState();
+    const prevSessions = store.sessions();
+    const prevSnapshots = store.snapshots();
+    const prevActive = store.activeSessionId();
+    const prevLastError = store.lastError();
 
+    const makeSnapshot = (id, title = "Session") => ({
+      id,
+      title,
+      status: "idle",
+      createdAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+      workspace: "/tmp/ws",
+      messages: [],
+      events: [],
+      transcript: {
+        totalMessages: 0,
+        loadedMessages: 0,
+        hasMoreMessages: false,
+        totalEvents: 0,
+        loadedEvents: 0,
+        hasMoreEvents: false,
+      },
+    });
+
+    try {
+      // 1. Offline returns "offline" without issuing any RPC.
+      let rpcCalls = 0;
+      store.client.rpc = async () => {
+        rpcCalls += 1;
+        return null;
+      };
+      store.connectionState.set("offline");
+      assert.equal(await store.forkSession("s-1"), "offline");
+      assert.equal(await store.compactSession("s-1"), "offline");
+      assert.equal(rpcCalls, 0);
+      assert.equal(store.isBusy("sessionOp"), false);
+
+      // 2. Online concurrent calls return "busy" while in flight and resolve to "ok".
+      store.connectionState.set("online");
+      let resolveCompact;
+      let compactCalls = 0;
+      store.client.rpc = async (method, params) => {
+        if (method === "compactSession") {
+          compactCalls += 1;
+          return await new Promise((resolve) => {
+            resolveCompact = () => resolve(makeSnapshot(params.sessionId));
+          });
+        }
+        if (method === "getSessionPage") {
+          return makeSnapshot(params.sessionId, "Compacted");
+        }
+        return null;
+      };
+
+      const firstCompact = store.compactSession("s-1");
+      assert.equal(store.isBusy("sessionOp"), true);
+      assert.equal(await store.compactSession("s-1"), "busy");
+      assert.equal(await store.forkSession("s-1"), "busy");
+      assert.equal(compactCalls, 1);
+
+      resolveCompact();
+      assert.equal(await firstCompact, "ok");
+      assert.equal(store.isBusy("sessionOp"), false);
+
+      // 3. forkSession success and busy deduplication.
+      let resolveFork;
+      let forkCalls = 0;
+      store.client.rpc = async (method, params) => {
+        if (method === "forkSession") {
+          forkCalls += 1;
+          return await new Promise((resolve) => {
+            resolveFork = () => resolve(makeSnapshot("s-forked", "Forked"));
+          });
+        }
+        if (method === "getSessionPage") {
+          return makeSnapshot(params.sessionId, "Forked");
+        }
+        if (method === "listInputs") {
+          return { sessionId: params.sessionId, paused: false, items: [] };
+        }
+        return null;
+      };
+
+      const firstFork = store.forkSession("s-1");
+      assert.equal(store.isBusy("sessionOp"), true);
+      assert.equal(await store.forkSession("s-1"), "busy");
+      assert.equal(forkCalls, 1);
+
+      resolveFork();
+      assert.equal(await firstFork, "ok");
+      assert.equal(store.isBusy("sessionOp"), false);
+
+      // 4. RPC rejection returns "error", populates lastError, and releases busy lock.
+      store.client.rpc = async () => {
+        throw new Error("rpc boom");
+      };
+      assert.equal(await store.compactSession("s-1"), "error");
+      assert.match(store.lastError() ?? "", /rpc boom/);
+      assert.equal(store.isBusy("sessionOp"), false);
+
+      assert.equal(await store.forkSession("s-1"), "error");
+      assert.match(store.lastError() ?? "", /rpc boom/);
+      assert.equal(store.isBusy("sessionOp"), false);
+    } finally {
+      store.client.rpc = prevRpc;
+      store.connectionState.set(prevConn);
+      store.sessions.set(prevSessions);
+      store.snapshots.set(prevSnapshots);
+      store.activeSessionId.set(prevActive);
+      store.lastError.set(prevLastError);
+    }
+  });
+
+  it("guards cancelQueuedInput and toggleInputQueuePause against offline calls, duplicate clicks, and stuck busy state on RPC rejection", async () => {
+    const store = await import("../src/store.ts");
+    const toast = await import("../src/toast.ts");
+    const prevRpc = store.client.rpc;
+    const prevConn = store.connectionState();
+    const prevQueues = store.inputQueues();
+    const prevLastError = store.lastError();
+
+    try {
+      toast.clearAllToasts();
+      store.inputQueues.set({
+        "s-q": {
+          sessionId: "s-q",
+          paused: false,
+          items: [{ inputId: "in-1", input: { prompt: "queued prompt" } }],
+        },
+      });
+
+      // 1. Offline drops calls silently without RPC or busy flags.
+      let rpcCalls = 0;
+      store.client.rpc = async () => {
+        rpcCalls += 1;
+        return null;
+      };
+      store.connectionState.set("offline");
+      await store.toggleInputQueuePause("s-q");
+      await store.cancelQueuedInput("s-q", "in-1");
+      assert.equal(rpcCalls, 0);
+      assert.equal(store.isBusy("queue_pause"), false);
+      assert.equal(store.isBusy("queue_cancel"), false);
+
+      // 2. Online toggleInputQueuePause deduplicates concurrent calls while in flight.
+      store.connectionState.set("online");
+      let pauseCalls = 0;
+      let resolvePause;
+      store.client.rpc = async (method, params) => {
+        if (method === "pauseInputs") {
+          pauseCalls += 1;
+          return await new Promise((resolve) => {
+            resolvePause = () => resolve({ sessionId: params.sessionId, paused: true, items: [] });
+          });
+        }
+        return null;
+      };
+
+      const p1 = store.toggleInputQueuePause("s-q");
+      assert.equal(store.isBusy("queue_pause"), true);
+      const p2 = store.toggleInputQueuePause("s-q");
+      await p2;
+      assert.equal(pauseCalls, 1, "duplicate toggleInputQueuePause while in flight must be ignored");
+      resolvePause();
+      await p1;
+      assert.equal(store.isBusy("queue_pause"), false);
+      assert.equal(store.inputQueues()["s-q"]?.paused, true);
+
+      // 3. Online cancelQueuedInput deduplicates concurrent calls while in flight.
+      let cancelCalls = 0;
+      let resolveCancel;
+      store.client.rpc = async (method, params) => {
+        if (method === "cancelInput") {
+          cancelCalls += 1;
+          return await new Promise((resolve) => {
+            resolveCancel = () => resolve(true);
+          });
+        }
+        if (method === "listInputs") {
+          return { sessionId: params.sessionId, paused: true, items: [] };
+        }
+        return null;
+      };
+
+      const c1 = store.cancelQueuedInput("s-q", "in-1");
+      assert.equal(store.isBusy("queue_cancel"), true);
+      const c2 = store.cancelQueuedInput("s-q", "in-1");
+      await c2;
+      assert.equal(cancelCalls, 1, "duplicate cancelQueuedInput while in flight must be ignored");
+      resolveCancel();
+      await c1;
+      assert.equal(store.isBusy("queue_cancel"), false);
+
+      // 4. Rejecting RPC clears busy flags in finally so controls recover immediately.
+      store.client.rpc = async () => {
+        throw new Error("queue rpc failed");
+      };
+      await store.toggleInputQueuePause("s-q");
+      assert.equal(store.isBusy("queue_pause"), false);
+      assert.match(store.lastError() ?? "", /queue rpc failed/);
+
+      await store.cancelQueuedInput("s-q", "in-1");
+      assert.equal(store.isBusy("queue_cancel"), false);
+      assert.match(store.lastError() ?? "", /queue rpc failed/);
+    } finally {
+      toast.clearAllToasts();
+      store.client.rpc = prevRpc;
+      store.connectionState.set(prevConn);
+      store.inputQueues.set(prevQueues);
+      store.lastError.set(prevLastError);
+    }
+  });
+});
 
 

@@ -33,7 +33,8 @@ import {
   toggleMcpServer,
   togglePlugin,
 } from "../../integrations";
-import { closeSettings } from "../../store";
+import { requestCloseSettings } from "../../settings";
+import { resolveHerdrCommandRowLayout } from "../../settings/layout";
 import { textClasses } from "../../theme";
 import { Badge, Button, FormField, Heading, InlineConfirm, StatusMessage } from "../../ui";
 import { SettingsGroup, SettingsInput } from "./SettingsControls";
@@ -57,6 +58,7 @@ export function IntegrationsSettings() {
   });
 
   const isRegular = () => horizontalSizeClass() === "regular";
+  const herdrRowLayout = () => resolveHerdrCommandRowLayout(isRegular());
   const hasOrchestrator = () => mcpServers().some((s) => s.id === "forge-orchestrator");
   const orchestratorReady = () => Boolean(runtimeInfo()?.nodePath && runtimeInfo()?.ctlScriptPath);
   const herdrBusy = () => herdrLoading() || integrationsLoading();
@@ -452,18 +454,19 @@ export function IntegrationsSettings() {
               </If>
 
               <FormField label="Herdr 运行命令">
-                <View class="flex-row items-center gap-2">
+                <View class={herdrRowLayout().rowClass}>
                   <SettingsInput
                     value={herdrCmd()}
                     onChange={(e) => herdrCmd.set(e.value)}
                     placeholder={`在 ${herdrMachine() === "local" ? "本机" : herdrMachine()} 运行命令（如 claude 或 npm test）`}
                     accessibilityLabel="Herdr 运行命令"
-                    class="min-w-0 flex-1 font-mono"
+                    class={herdrRowLayout().inputClass}
                   />
                   <Button
                     variant="primary"
                     size="xs"
                     label={launchingHerdr() ? "启动中…" : "通过 hc 启动"}
+                    class={herdrRowLayout().buttonClass}
                     disabled={!herdrCmd().trim() || integrationsBusy() || launchingHerdr()}
                     onPress={() => void submitHerdrCommand()}
                   />
@@ -494,8 +497,10 @@ export function IntegrationsSettings() {
                             label="接入"
                             disabled={integrationsBusy()}
                             onPress={() => {
-                              closeSettings();
-                              void attachHerdrTerminal(term().id);
+                              void (async () => {
+                                if (!(await requestCloseSettings())) return;
+                                await attachHerdrTerminal(term().id);
+                              })();
                             }}
                           />
                         </View>

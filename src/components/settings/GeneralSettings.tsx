@@ -211,6 +211,7 @@ export function GeneralSettings() {
             <View class="gap-2.5">
               <SegmentedControl
                 accessibilityLabel="空闲请求超时 预设"
+                overflow="wrap"
                 value={generalDraft().requestTimeoutMs}
                 options={timeoutPresets}
                 disabled={disabled()}

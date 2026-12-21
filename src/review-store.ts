@@ -13,6 +13,7 @@ import {
 import { errorText } from "./format";
 import {
   canCoalesceGitRefresh,
+  type GitActionKind,
   isGitRefreshFresh,
   resolveGitCommitScope,
   resolveGitRefreshSettlement,
@@ -102,7 +103,8 @@ export const projectScriptsData = signal<readonly ProjectScript[]>([]);
 export const gitThreadSummaries = signal<Record<string, GitThreadSummary>>({});
 export const gitLoading = signal(false);
 export const commitDiffLoading = signal(false);
-export const gitActionBusy = signal(false);
+export const activeGitAction = signal<GitActionKind | null>(null);
+export const gitActionBusy = computed(() => activeGitAction() !== null);
 export const gitActionMessage = signal<string | undefined>();
 export const gitActionError = signal<string | undefined>();
 export const lastCreatedPrUrl = signal<string | undefined>();
@@ -226,6 +228,47 @@ const prStatusCache = new Map<string, { value: PullRequestStatus; fetchedAt: num
 const scriptsCache = new Map<string, { value: readonly ProjectScript[]; fetchedAt: number }>();
 const PR_CACHE_TTL_MS = 45_000;
 const SCRIPTS_CACHE_TTL_MS = 60_000;
+
+const USAGE_STATS_TTL_MS = 60_000;
+const MAX_USAGE_STATS_CACHE_ENTRIES = 8;
+const usageStatsCache = new Map<string, { value: UsageStatsDto; fetchedAt: number }>();
+let usageStatsSeq = 0;
+let usageStatsInFlight: { readonly key: string; readonly seq: number; readonly promise: Promise<void> } | undefined;
+
+const CONTEXT_DIAGNOSTICS_TTL_MS = 30_000;
+const MAX_CONTEXT_DIAGNOSTICS_CACHE_ENTRIES = 8;
+const contextDiagnosticsCache = new Map<
+  string,
+  { context: ProjectContextDto | undefined; diagnostics: SessionDiagnosticsDto | undefined; fetchedAt: number }
+>();
+let contextDiagnosticsSeq = 0;
+let contextDiagnosticsInFlight:
+  | { readonly sessionId: string; readonly seq: number; readonly promise: Promise<void> }
+  | undefined;
+
+function writeUsageStatsCache(key: string, value: UsageStatsDto): void {
+  usageStatsCache.delete(key);
+  usageStatsCache.set(key, { value, fetchedAt: Date.now() });
+  while (usageStatsCache.size > MAX_USAGE_STATS_CACHE_ENTRIES) {
+    const oldest = usageStatsCache.keys().next().value;
+    if (oldest === undefined) break;
+    usageStatsCache.delete(oldest);
+  }
+}
+
+function writeContextDiagnosticsCache(
+  sessionId: string,
+  context: ProjectContextDto | undefined,
+  diagnostics: SessionDiagnosticsDto | undefined,
+): void {
+  contextDiagnosticsCache.delete(sessionId);
+  contextDiagnosticsCache.set(sessionId, { context, diagnostics, fetchedAt: Date.now() });
+  while (contextDiagnosticsCache.size > MAX_CONTEXT_DIAGNOSTICS_CACHE_ENTRIES) {
+    const oldest = contextDiagnosticsCache.keys().next().value;
+    if (oldest === undefined) break;
+    contextDiagnosticsCache.delete(oldest);
+  }
+}
 
 function handleGitActionError(
   error: unknown,
@@ -518,7 +561,7 @@ export async function refreshGitForActive(options?: {
 export async function checkoutGitBranch(branch: string, force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set("checkout");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -540,7 +583,7 @@ export async function checkoutGitBranch(branch: string, force = false): Promise<
     lastError.set(message);
     return false;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
@@ -578,7 +621,7 @@ export async function selectCommitForDiff(hash: string | undefined): Promise<voi
 export async function removeRepoWorktree(worktreePath: string): Promise<boolean> {
   const repoRoot = gitRepoData()?.repoRoot;
   if (!worktreePath || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set("remove-worktree");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -592,14 +635,14 @@ export async function removeRepoWorktree(worktreePath: string): Promise<boolean>
     handleGitActionError(error);
     return false;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
 export async function createActiveGitBranch(branch: string, force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || !branch.trim() || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set("create-branch");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -620,14 +663,14 @@ export async function createActiveGitBranch(branch: string, force = false): Prom
     handleGitActionError(error, force ? undefined : () => void createActiveGitBranch(branch, true));
     return false;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
 export async function pullActiveGit(force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set("pull");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -642,14 +685,14 @@ export async function pullActiveGit(force = false): Promise<boolean> {
     handleGitActionError(error, force ? undefined : () => void pullActiveGit(true));
     return false;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
 export async function stashActiveGit(action: "push" | "pop", message?: string, force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set(action === "push" ? "stash-push" : "stash-pop");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -664,14 +707,71 @@ export async function stashActiveGit(action: "push" | "pop", message?: string, f
     handleGitActionError(error, force ? undefined : () => void stashActiveGit(action, message, true));
     return false;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
+  }
+}
+
+async function performCommitActiveGit(
+  path: string,
+  message: string,
+  scope: { stageAll: boolean; paths?: readonly string[] },
+): Promise<boolean> {
+  try {
+    const result = await gitCommit({
+      path,
+      message: message.trim(),
+      stageAll: scope.stageAll,
+      ...(scope.paths ? { paths: scope.paths } : {}),
+    });
+    selectedStagePaths.set([]);
+    invalidateWorkspaceFileIndex(path);
+    gitActionMessage.set(`已提交 ${result.commitHash}`);
+    showToast(`已提交 ${result.commitHash}`, { tone: "primary" });
+    await refreshGitForActive({ includeDeferred: true, fresh: true });
+    return true;
+  } catch (error) {
+    const msg = errorText(error);
+    gitActionError.set(msg);
+    showToast(msg, { tone: "danger" });
+    return false;
+  }
+}
+
+async function performPushActiveGit(path: string): Promise<boolean> {
+  try {
+    const result = await gitPush({ path });
+    gitActionMessage.set(`已推送 ${result.branch} → ${result.remote}`);
+    await refreshGitForActive({ forceNetwork: true });
+    return true;
+  } catch (error) {
+    gitActionError.set(errorText(error));
+    return false;
   }
 }
 
 export async function commitAndPushActiveGit(message: string): Promise<boolean> {
-  const committed = await commitActiveGit(message);
-  if (!committed) return false;
-  return await pushActiveGit();
+  const path = activeCheckoutPath();
+  if (!path || !message.trim() || gitActionBusy()) return false;
+  const scope = resolveGitCommitScope({
+    selectedStagePaths: selectedStagePaths(),
+    gitDiffAvailable: gitDiffData() !== undefined,
+    gitDiffError: gitDiffError(),
+  });
+  if (!scope.ok) {
+    gitActionError.set(scope.reason);
+    showToast(scope.reason, { tone: "danger" });
+    return false;
+  }
+  activeGitAction.set("commit-and-push");
+  gitActionError.set(undefined);
+  gitActionMessage.set(undefined);
+  try {
+    const committed = await performCommitActiveGit(path, message, scope);
+    if (!committed) return false;
+    return await performPushActiveGit(path);
+  } finally {
+    activeGitAction.set(null);
+  }
 }
 
 export async function refreshGitSummaryBatch(paths: readonly string[]): Promise<void> {
@@ -742,55 +842,33 @@ export async function commitActiveGit(message: string): Promise<boolean> {
     showToast(scope.reason, { tone: "danger" });
     return false;
   }
-  gitActionBusy.set(true);
+  activeGitAction.set("commit");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
-    const result = await gitCommit({
-      path,
-      message: message.trim(),
-      stageAll: scope.stageAll,
-      ...(scope.paths ? { paths: scope.paths } : {}),
-    });
-    selectedStagePaths.set([]);
-    invalidateWorkspaceFileIndex(path);
-    gitActionMessage.set(`已提交 ${result.commitHash}`);
-    showToast(`已提交 ${result.commitHash}`, { tone: "primary" });
-    await refreshGitForActive({ includeDeferred: true, fresh: true });
-    return true;
-  } catch (error) {
-    const msg = errorText(error);
-    gitActionError.set(msg);
-    showToast(msg, { tone: "danger" });
-    return false;
+    return await performCommitActiveGit(path, message, scope);
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
 export async function pushActiveGit(): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set("push");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
-    const result = await gitPush({ path });
-    gitActionMessage.set(`已推送 ${result.branch} → ${result.remote}`);
-    await refreshGitForActive({ forceNetwork: true });
-    return true;
-  } catch (error) {
-    gitActionError.set(errorText(error));
-    return false;
+    return await performPushActiveGit(path);
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
 export async function createActiveGitPr(input: { title: string; body?: string; base?: string; draft?: boolean }): Promise<string | undefined> {
   const path = activeCheckoutPath();
   if (!path || !input.title.trim() || gitActionBusy()) return undefined;
-  gitActionBusy.set(true);
+  activeGitAction.set("create-pr");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -809,14 +887,14 @@ export async function createActiveGitPr(input: { title: string; body?: string; b
     gitActionError.set(errorText(error));
     return undefined;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
 export async function discardActiveGitFile(filePath: string, force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || !filePath.trim() || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set("discard");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -830,7 +908,7 @@ export async function discardActiveGitFile(filePath: string, force = false): Pro
     handleGitActionError(error, force ? undefined : () => void discardActiveGitFile(filePath, true));
     return false;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
@@ -1287,22 +1365,69 @@ export function resetFilesForSession(): void {
   });
 }
 
-export async function refreshContextAndDiagnostics(sessionId?: string): Promise<void> {
-  const id = sessionId ?? activeSessionId();
-  if (!id || isPtyThread(id) || connectionState() !== "online") return;
-  try {
-    const [ctx, diag] = await Promise.all([
-      client.rpc<ProjectContextDto>("getProjectContext", { sessionId: id }).catch(() => undefined),
-      client.rpc<SessionDiagnosticsDto>("getDiagnostics", { sessionId: id }).catch(() => undefined),
-    ]);
-    if (activeSessionId() !== id) return;
-    batch(() => {
-      projectContextData.set(ctx);
-      diagnosticsData.set(diag);
-    });
-  } catch {
-    // Best-effort diagnostics.
+export async function refreshContextAndDiagnostics(
+  sessionId?: string,
+  options?: { readonly force?: boolean },
+): Promise<void> {
+  const { id, pty, online } = untracked(() => {
+    const resolvedId = sessionId ?? activeSessionId();
+    return {
+      id: resolvedId,
+      pty: Boolean(resolvedId && isPtyThread(resolvedId)),
+      online: connectionState() === "online",
+    };
+  });
+  if (!id || pty || !online) return;
+
+  const force = Boolean(options?.force);
+  if (!force && contextDiagnosticsInFlight?.sessionId === id) {
+    return contextDiagnosticsInFlight.promise;
   }
+
+  if (!force) {
+    const cached = contextDiagnosticsCache.get(id);
+    if (cached && Date.now() - cached.fetchedAt < CONTEXT_DIAGNOSTICS_TTL_MS) {
+      contextDiagnosticsSeq += 1;
+      if (contextDiagnosticsInFlight?.sessionId !== id) {
+        contextDiagnosticsInFlight = undefined;
+      }
+      if (untracked(() => activeSessionId() === id)) {
+        untracked(() => {
+          batch(() => {
+            projectContextData.set(cached.context);
+            diagnosticsData.set(cached.diagnostics);
+          });
+        });
+      }
+      return;
+    }
+  }
+
+  const seq = ++contextDiagnosticsSeq;
+  const promise = (async () => {
+    try {
+      const [ctx, diag] = await Promise.all([
+        client.rpc<ProjectContextDto>("getProjectContext", { sessionId: id }).catch(() => undefined),
+        client.rpc<SessionDiagnosticsDto>("getDiagnostics", { sessionId: id }).catch(() => undefined),
+      ]);
+      if (ctx !== undefined || diag !== undefined) {
+        writeContextDiagnosticsCache(id, ctx, diag);
+      }
+      if (seq !== contextDiagnosticsSeq || untracked(() => activeSessionId() !== id)) return;
+      batch(() => {
+        projectContextData.set(ctx);
+        diagnosticsData.set(diag);
+      });
+    } catch {
+      // Best-effort diagnostics.
+    } finally {
+      if (contextDiagnosticsInFlight?.seq === seq) {
+        contextDiagnosticsInFlight = undefined;
+      }
+    }
+  })();
+  contextDiagnosticsInFlight = { sessionId: id, seq, promise };
+  return promise;
 }
 
 export function insertFilePathIntoComposer(path: string): void {
@@ -1414,20 +1539,61 @@ export async function searchWorkspaceFilesFast(
   return { files: serverRes.files, total: serverRes.total, fromCache: false };
 }
 
-export async function refreshUsageStats(workspacePath?: string): Promise<void> {
-  if (connectionState() !== "online") return;
-  usageLoading.set(true);
-  try {
-    const stats = await client.rpc<UsageStatsDto>("getUsageStats", {
-      filter: {
-        days: 30,
-        ...(workspacePath ? { workspace: workspacePath } : {}),
-      },
-    });
-    usageStats.set(stats);
-  } catch {
-    // Usage stats are optional diagnostics.
-  } finally {
-    usageLoading.set(false);
+export async function refreshUsageStats(
+  workspacePath?: string,
+  options?: { readonly force?: boolean },
+): Promise<void> {
+  const online = untracked(() => connectionState() === "online");
+  if (!online) return;
+
+  const key = normalizeRootPath(workspacePath);
+  const force = Boolean(options?.force);
+
+  if (!force && usageStatsInFlight?.key === key) {
+    return usageStatsInFlight.promise;
   }
+
+  if (!force) {
+    const cached = usageStatsCache.get(key);
+    if (cached && Date.now() - cached.fetchedAt < USAGE_STATS_TTL_MS) {
+      usageStatsSeq += 1;
+      if (usageStatsInFlight?.key !== key) {
+        usageStatsInFlight = undefined;
+      }
+      untracked(() => {
+        batch(() => {
+          usageStats.set(cached.value);
+          usageLoading.set(false);
+        });
+      });
+      return;
+    }
+  }
+
+  const seq = ++usageStatsSeq;
+  usageLoading.set(true);
+  const promise = (async () => {
+    try {
+      const stats = await client.rpc<UsageStatsDto>("getUsageStats", {
+        filter: {
+          days: 30,
+          ...(key ? { workspace: key } : {}),
+        },
+      });
+      if (seq !== usageStatsSeq) return;
+      writeUsageStatsCache(key, stats);
+      usageStats.set(stats);
+    } catch {
+      // Usage stats are optional diagnostics.
+    } finally {
+      if (usageStatsInFlight?.seq === seq) {
+        usageStatsInFlight = undefined;
+      }
+      if (seq === usageStatsSeq) {
+        usageLoading.set(false);
+      }
+    }
+  })();
+  usageStatsInFlight = { key, seq, promise };
+  return promise;
 }

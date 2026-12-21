@@ -370,8 +370,12 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
     assert.match(src, /resolveWorkspaceCardDiffStat/);
     assert.match(src, /draftSessionIds\(\)\.has/);
     assert.match(src, /草稿/);
+    assert.match(src, /正在重连…/);
     assert.match(src, /离线 · 点击重连/);
-    assert.match(src, /reconnectNow\(\)/);
+    assert.match(src, /manualReconnecting\(\)/);
+    assert.match(src, /triggerManualReconnect\(\)/);
+    assert.doesNotMatch(src, /reconnectNow\(\)/);
+    assert.match(src, /disabled=\{connectionState\(\) !== "online" && manualReconnecting\(\)\}/);
     assert.match(src, /ariaQuickSettleThread/);
     assert.match(src, /<If when=\{cards\(\)\.length > 1\}>/);
     assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false);
@@ -434,6 +438,7 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
   it("applies GeneralSettings theme changes immediately with clean persistence and preserves Settings accessibility contracts", async () => {
     const generalSrc = await readFile(join(REPO_ROOT, "src/components/settings/GeneralSettings.tsx"), "utf8");
     const settingsSrc = await readFile(join(REPO_ROOT, "src/components/Settings.tsx"), "utf8");
+    const settingsIndexSrc = await readFile(join(REPO_ROOT, "src/settings/index.ts"), "utf8");
     const tabsSrc = await readFile(join(REPO_ROOT, "src/ui/tabs.tsx"), "utf8");
     assert.match(generalSrc, /setColorScheme\(nextTheme\)/);
     assert.match(generalSrc, /applyThemePreference\(nextTheme\)/);
@@ -445,7 +450,7 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
     assert.match(settingsSrc, /<TabPanel\b/);
     assert.match(tabsSrc, /role="tabpanel"/);
     assert.match(settingsSrc, /if \(settingsSection\(\) !== "provider"\) return undefined;/);
-    assert.match(settingsSrc, /setColorScheme\(coreSettings\(\)\?\.theme \?\? "system"\)/);
+    assert.match(settingsIndexSrc, /setColorScheme\(coreSettings\(\)\?\.theme \?\? "system"\)/);
     assert.equal(/\btext-primary(?!-foreground)\b/.test(generalSrc), false);
     assert.equal(/\btext-primary(?!-foreground)\b/.test(settingsSrc), false);
   });
@@ -475,8 +480,12 @@ describe("Modal error propagation & busy states", () => {
     const projectSrc = await readFile(join(REPO_ROOT, "src/components/ProjectDialog.tsx"), "utf8");
     const projectAlertIndex = projectSrc.indexOf('role="alert"');
     const projectScrollIndex = projectSrc.indexOf("<Scroll");
-    assert.ok(projectAlertIndex >= 0 && projectScrollIndex > projectAlertIndex, "ProjectDialog must render role=alert outside and above Scroll");
-    assert.equal(projectSrc.lastIndexOf('role="alert"') < projectScrollIndex, true, "ProjectDialog must not render role=alert inside Scroll");
+    assert.ok(projectAlertIndex >= 0 && projectScrollIndex > projectAlertIndex, "ProjectDialog must render localError role=alert outside and above Scroll");
+    const projectBeforeScroll = projectSrc.slice(0, projectScrollIndex);
+    const projectAfterScroll = projectSrc.slice(projectScrollIndex);
+    assert.match(projectBeforeScroll, /role="alert"[\s\S]{0,120}\{localError\(\)\}/, "ProjectDialog must render localError with role=alert above Scroll");
+    assert.doesNotMatch(projectAfterScroll, /\{localError\(\)\}/, "ProjectDialog must not render localError inside Scroll");
+    assert.match(projectAfterScroll, /role="alert"[^>]*>\{browseError\(\)\}/, "ProjectDialog inline browser error must render with role=alert");
     assert.match(projectSrc, /onPress=\{\(\) => localError\.set\(undefined\)\}/);
     assert.match(projectSrc, /chromeHeight:[^\n]*localError\(\) !== undefined/);
 

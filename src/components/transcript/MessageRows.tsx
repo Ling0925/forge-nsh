@@ -300,7 +300,10 @@ export function CopyButton(props: { text: string; accessibilityLabel?: string })
   const copy = () => {
     void Clipboard.writeText(props.text)
       .then((result) => {
-        if (result === "failed") return;
+        if (result === "failed") {
+          showToast("复制失败", { tone: "danger" });
+          return;
+        }
         copied.set(true);
         if (timer !== undefined) clearTimeout(timer);
         timer = setTimeout(() => {
@@ -308,7 +311,9 @@ export function CopyButton(props: { text: string; accessibilityLabel?: string })
           copied.set(false);
         }, 1800);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        showToast("复制失败", { tone: "danger" });
+      });
   };
   return (
     <Button
@@ -378,7 +383,10 @@ function CodeBlockCard(props: { block: TextViewCodeBlock }) {
   const copyCode = () => {
     void Clipboard.writeText(props.block.code)
       .then((result) => {
-        if (result === "failed") return;
+        if (result === "failed") {
+          showToast("复制代码失败", { tone: "danger" });
+          return;
+        }
         copied.set(true);
         showToast(`已复制 ${formatCodeLanguageLabel(props.block.language)} 代码`);
         if (timer !== undefined) clearTimeout(timer);
@@ -387,7 +395,9 @@ function CodeBlockCard(props: { block: TextViewCodeBlock }) {
           copied.set(false);
         }, 1800);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        showToast("复制代码失败", { tone: "danger" });
+      });
   };
 
   const quoteCode = () => {

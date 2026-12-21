@@ -1,8 +1,14 @@
-import { colorScheme, horizontalSizeClass, Text, View } from "nsh";
+import { colorScheme, horizontalSizeClass, Scroll, Text, View } from "nsh";
 import { Toggle, ToggleGroup } from "nsh/base";
 import { focusRingClass, motionClasses, subtleShadow } from "../theme";
 import { Icon, type IconName } from "./icon";
+import {
+  resolveSegmentedControlLayout,
+  type SegmentedControlOverflow,
+} from "./segmented-control-layout";
 import { StatusIndicator, type StatusIndicatorState } from "./status-indicator";
+
+export { resolveSegmentedControlLayout, type SegmentedControlOverflow };
 
 export interface SegmentedOption<T extends string = string> {
   value: T;
@@ -25,21 +31,28 @@ export interface SegmentedControlProps<T extends string = string> {
   disabled?: boolean;
   fullWidth?: boolean;
   compact?: boolean;
+  overflow?: SegmentedControlOverflow;
   size?: "xs" | "sm";
   accessibilityLabel: string;
   class?: string;
 }
 
-/** 纯色分段切换控件（支持键盘导航与 Tooltip 透传）。 */
+/** 纯色分段切换控件（支持键盘导航、溢出适配与 Tooltip 透传）。 */
 export function SegmentedControl<T extends string = string>(props: SegmentedControlProps<T>) {
   const isXs = () => (props.size ?? "sm") === "xs";
   const isRegular = () => !props.compact && horizontalSizeClass() === "regular";
   const isDark = () => colorScheme() === "dark";
-  return (
+  const layout = () =>
+    resolveSegmentedControlLayout({
+      fullWidth: props.fullWidth,
+      overflow: props.overflow,
+      className: props.class,
+    });
+  const renderGroup = () => (
     <ToggleGroup
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel}
-      class={`${props.fullWidth ? "w-full" : "w-fit"} flex-row items-center gap-1 rounded-(--radius) border border-border bg-surface-inset p-1 ${props.class ?? ""}`}
+      class={layout().groupClass}
     >
       {props.options.map((option) => {
         const active = () => props.value === option.value;
@@ -57,8 +70,8 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
               }
             }}
             accessibilityLabel={option.accessibilityLabel ?? `${props.accessibilityLabel}: ${option.label}`}
-            class={`${props.fullWidth ? "min-w-0 flex-1" : "shrink-0"} flex-row items-center justify-center ${
-              props.fullWidth && isXs() ? "gap-1 px-1.5 py-1" : isXs() ? "gap-1.5 px-2 py-1" : "gap-1.5 px-3 py-1"
+            class={`${layout().stretchItems ? "min-w-0 flex-1" : "shrink-0"} flex-row items-center justify-center ${
+              layout().stretchItems && isXs() ? "gap-1 px-1.5 py-1" : isXs() ? "gap-1.5 px-2 py-1" : "gap-1.5 px-3 py-1"
             } rounded-(--radius-sm) border ${motionClasses.color} ${focusRingClass} ${
               active()
                 ? (useAccent()
@@ -110,5 +123,12 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
         );
       })}
     </ToggleGroup>
+  );
+  return (
+    <If when={layout().wrapInScroll} else={renderGroup()}>
+      <Scroll horizontal class="w-full min-w-0" contentClass="w-fit flex-row items-center">
+        {renderGroup()}
+      </Scroll>
+    </If>
   );
 }

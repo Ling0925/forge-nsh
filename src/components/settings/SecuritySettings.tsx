@@ -4,7 +4,7 @@ import { integrationsLoading, refreshIntegrations, runtimeInfo, runtimeLoadError
 import { pageOrigin } from "../../protocol";
 import { authLogout, authRevokeAll, authRevokeDevice, authRotateCode } from "../../pty-client";
 import { authState, checkAuthAndAutoPair, holdPairingGate } from "../../pty-store";
-import { closeSettings } from "../../store";
+import { forceCloseSettings } from "../../settings";
 import { textClasses } from "../../theme";
 import { showToast } from "../../toast";
 import { Badge, Button, Heading, InlineConfirm, Kbd, StatusMessage } from "../../ui";
@@ -89,7 +89,7 @@ export function SecuritySettings() {
     try {
       await authRevokeDevice(id);
       await checkAuthAndAutoPair();
-      if (isCurrent) closeSettings();
+      if (isCurrent) forceCloseSettings();
       else notice.set("已吊销该设备的访问会话。");
     } catch (err) {
       error.set(errorText(err));
@@ -120,7 +120,7 @@ export function SecuritySettings() {
   const dismissRevokedPairingCode = () => {
     revokedPairingCode.set(undefined);
     holdPairingGate.set(false);
-    closeSettings();
+    forceCloseSettings();
   };
 
   const handleLogout = async () => {
@@ -131,7 +131,7 @@ export function SecuritySettings() {
     try {
       await authLogout();
       await checkAuthAndAutoPair();
-      closeSettings();
+      forceCloseSettings();
     } catch (err) {
       error.set(errorText(err));
     } finally {

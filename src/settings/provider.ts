@@ -268,10 +268,10 @@ export function startNewProviderSource(): void {
 }
 
 /** Adopt source settings after a reload, without clobbering a dirty editor. */
-export function adoptProviderSettings(settings: PublicSettings, force = false): void {
+export function adoptProviderSettings(settings: PublicSettings, force = false): boolean {
   const sources = settings.providerSources ?? [];
   const current = providerDraft();
-  if (!current || (!current.isNew && !sources.some((source) => source.id === current.id))) {
+  if (!current || (force && current.isNew) || (!current.isNew && !sources.some((source) => source.id === current.id))) {
     const preferred = sources.find((source) => source.id === settings.activeSourceId) ?? sources[0];
     if (preferred) {
       adoptDraft(draftFromSource(preferred));
@@ -280,23 +280,24 @@ export function adoptProviderSettings(settings: PublicSettings, force = false): 
       }
     } else {
       batch(() => {
-        if (current && !current.isNew) providerDraft.set(undefined);
+        if (current && (!current.isNew || force)) providerDraft.set(undefined);
         selectedProviderSourceId.set(undefined);
         providerBaselineSignature.set("");
       });
     }
-    return;
+    return true;
   }
-  if (current.isNew) return;
+  if (current.isNew) return false;
   const fresh = sources.find((source) => source.id === current.id);
-  if (!fresh) return;
+  if (!fresh) return false;
   if (force || !providerDirty()) {
     adoptDraft(draftFromSource(fresh));
-    return;
+    return true;
   }
   // A dirty editor keeps both its text and the revision it was opened from.
   // If someone else saves meanwhile, Core rejects the later overwrite and the
   // user can reload instead of silently clobbering that other edit.
+  return false;
 }
 
 export function updateProviderDraft(patch: Partial<ProviderDraft>): void {

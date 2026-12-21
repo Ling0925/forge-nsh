@@ -267,8 +267,9 @@ export const ARIA_LABELS = {
   renameActiveThread: "重命名当前线程",
 } as const;
 
-export function ariaOpenSettingsSection(title: string): string {
-  return title.endsWith("设置") ? `打开${title}` : `打开${title}设置`;
+export function ariaOpenSettingsSection(title: string, dirty = false): string {
+  const base = title.endsWith("设置") ? `打开${title}` : `打开${title}设置`;
+  return dirty ? `${base}（有未保存修改）` : base;
 }
 
 export function ariaPermissionOption(title: string): string {

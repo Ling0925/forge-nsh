@@ -1,4 +1,4 @@
-import { batch, computed, effect, horizontalSizeClass, setColorScheme, signal, Storage } from "nsh";
+import { batch, Clipboard, computed, effect, horizontalSizeClass, setColorScheme, signal, Storage } from "nsh";
 import { describeToolTitleZh, ptyReasonLabelZh } from "./copy";
 import {
   type AggregatedFileChange,
@@ -185,6 +185,8 @@ export type BusyAction =
   | "send"
   | "steer"
   | "queue"
+  | "queue_pause"
+  | "queue_cancel"
   | "cancel"
   | "approval_approve"
   | "approval_reject"
@@ -369,7 +371,7 @@ export const botOpening = signal(false);
 export const liveDispatcherNotices = signal<
   Record<string, readonly { timestamp: string; notice: DispatcherNoticePayload }[]>
 >({});
-export const childApprovalBusy = signal<ReadonlySet<string>>(new Set());
+export const childApprovalBusy = signal<ReadonlyMap<string, "approve" | "reject">>(new Map());
 
 export const sessions = signal<readonly SessionSummary[]>([]);
 export const snapshots = signal<Record<string, SessionSnapshot>>({});
@@ -2543,6 +2545,26 @@ export function exportActiveSessionMarkdown(): string | undefined {
   return lines.join("\n");
 }
 
+export async function copyActiveSessionMarkdown(): Promise<boolean> {
+  const markdown = exportActiveSessionMarkdown();
+  if (!markdown) {
+    showToast("当前没有可复制的对话内容", { tone: "danger" });
+    return false;
+  }
+  try {
+    const result = await Clipboard.writeText(markdown);
+    if (result === "failed") {
+      showToast("复制对话失败", { tone: "danger" });
+      return false;
+    }
+    showToast("已复制当前对话 Markdown", { tone: "primary" });
+    return true;
+  } catch {
+    showToast("复制对话失败", { tone: "danger" });
+    return false;
+  }
+}
+
 export async function manualRefresh(): Promise<void> {
   if (isBusy("refresh") || connectionState() !== "online") return;
   setBusy("refresh", true);
@@ -3176,8 +3198,9 @@ export async function archiveSession(sessionId: string, archived: boolean): Prom
   }
 }
 
-export async function forkSession(sessionId: string): Promise<void> {
-  if (isBusy("sessionOp") || connectionState() !== "online") return;
+export async function forkSession(sessionId: string): Promise<"ok" | "offline" | "busy" | "error"> {
+  if (connectionState() !== "online") return "offline";
+  if (isBusy("sessionOp")) return "busy";
   const startSeq = selectionGuardState.seq;
   setBusy("sessionOp", true);
   lastError.set(undefined);
@@ -3199,21 +3222,24 @@ export async function forkSession(sessionId: string): Promise<void> {
     }
     if (!canApplyAsyncSelection(startSeq, selectionGuardState)) {
       scheduleCoalescedSessionsRefresh();
-      return;
+      return "ok";
     }
     await selectSession(snapshot.id, { skipRefresh: true });
     if (canApplyAsyncSelection(selectionGuardState.seq, selectionGuardState)) {
       syncCarouselCardForSession(snapshot.id);
     }
+    return "ok";
   } catch (error) {
     lastError.set(errorText(error));
+    return "error";
   } finally {
     setBusy("sessionOp", false);
   }
 }
 
-export async function compactSession(sessionId: string): Promise<void> {
-  if (isBusy("sessionOp") || connectionState() !== "online") return;
+export async function compactSession(sessionId: string): Promise<"ok" | "offline" | "busy" | "error"> {
+  if (connectionState() !== "online") return "offline";
+  if (isBusy("sessionOp")) return "busy";
   setBusy("sessionOp", true);
   lastError.set(undefined);
   try {
@@ -3243,10 +3269,13 @@ export async function compactSession(sessionId: string): Promise<void> {
       if (shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
         sessionPageSyncState = completeSessionRequest(sessionPageSyncState, sessionId, req.snapshotVersion);
         lastError.set(errorText(readError));
+        return "error";
       }
     }
+    return "ok";
   } catch (error) {
     lastError.set(errorText(error));
+    return "error";
   } finally {
     setBusy("sessionOp", false);
   }
@@ -3653,7 +3682,8 @@ export async function enqueueActive(): Promise<void> {
 }
 
 export async function cancelQueuedInput(sessionId: string, inputId: string): Promise<void> {
-  if (connectionState() !== "online") return;
+  if (connectionState() !== "online" || isBusy("queue_cancel")) return;
+  setBusy("queue_cancel", true);
   const existingItem = (inputQueues()[sessionId]?.items ?? []).find((item) => item.inputId === inputId);
   const removedPrompt = existingItem?.input?.prompt?.trim() ?? "";
   try {
@@ -3677,17 +3707,22 @@ export async function cancelQueuedInput(sessionId: string, inputId: string): Pro
     });
   } catch (error) {
     lastError.set(errorText(error));
+  } finally {
+    setBusy("queue_cancel", false);
   }
 }
 
 export async function toggleInputQueuePause(sessionId: string): Promise<void> {
-  if (connectionState() !== "online") return;
+  if (connectionState() !== "online" || isBusy("queue_pause")) return;
+  setBusy("queue_pause", true);
   const paused = inputQueues()[sessionId]?.paused === true;
   try {
     const queue = await client.rpc<InputQueueSnapshot>(paused ? "resumeInputs" : "pauseInputs", { sessionId });
     inputQueues.set({ ...inputQueues(), [sessionId]: queue });
   } catch (error) {
     lastError.set(errorText(error));
+  } finally {
+    setBusy("queue_pause", false);
   }
 }
 
@@ -3758,8 +3793,9 @@ export async function answerChildApproval(
     return;
   }
   if (childApprovalBusy().has(approvalId)) return;
-  const nextBusy = new Set(childApprovalBusy());
-  nextBusy.add(approvalId);
+  const action: "approve" | "reject" = approved ? "approve" : "reject";
+  const nextBusy = new Map(childApprovalBusy());
+  nextBusy.set(approvalId, action);
   childApprovalBusy.set(nextBusy);
   try {
     await client.rpc<null>("answerApproval", {
@@ -3797,7 +3833,7 @@ export async function answerChildApproval(
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
-    const doneBusy = new Set(childApprovalBusy());
+    const doneBusy = new Map(childApprovalBusy());
     doneBusy.delete(approvalId);
     childApprovalBusy.set(doneBusy);
   }
