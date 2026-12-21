@@ -2386,13 +2386,17 @@ function syncSessionDrafts(next: SessionDraftStore<ImageAttachment>, persistNow 
   else schedulePersistComposerDrafts();
 }
 
+const hasActiveComposerDraft = computed<boolean>(
+  () => composerText().trim().length > 0 || composerImages().length > 0,
+);
+
 export const draftSessionIds = computed<ReadonlySet<string>>(() => {
   draftStoreVersion();
   return getDraftSessionIds(
     sessionDrafts,
     activeSessionId(),
-    composerText(),
-    composerImages().length,
+    hasActiveComposerDraft() ? "1" : "",
+    0,
   );
 });
 

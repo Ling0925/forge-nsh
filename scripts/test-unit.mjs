@@ -4,6 +4,7 @@ import { EventEmitter, once } from "node:events";
 import { lstatSync, statSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
+import { registerHooks } from "node:module";
 import { createConnection, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -3628,6 +3629,676 @@ describe("Transcript grouping, history metadata index, search memoization, and b
     assert.ok(
       streamOptimizedMs < streamBaselineMs,
       `Expected faster streaming flushes: baseline=${streamBaselineMs.toFixed(2)}ms, optimized=${streamOptimizedMs.toFixed(2)}ms`,
+    );
+  });
+});
+
+describe("Sidebar diff counts, draft set stability, selector memoization, and benchmark", () => {
+  let hooksRegistered = false;
+  let fleetModPromise;
+  let sidebarModelModPromise;
+  let triageModelModPromise;
+
+  function loadSidebarModules() {
+    if (!hooksRegistered) {
+      hooksRegistered = true;
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (
+            context.parentURL?.includes("/src/") &&
+            specifier.startsWith(".") &&
+            !specifier.endsWith(".ts") &&
+            !specifier.endsWith(".tsx") &&
+            !specifier.endsWith(".js") &&
+            !specifier.endsWith(".mjs")
+          ) {
+            return nextResolve(`${specifier}.ts`, context);
+          }
+          return nextResolve(specifier, context);
+        },
+      });
+    }
+    fleetModPromise ??= import("../src/fleet.ts");
+    sidebarModelModPromise ??= import("../src/sidebar-model.ts");
+    triageModelModPromise ??= import("../src/triage-model.ts");
+    return Promise.all([fleetModPromise, sidebarModelModPromise, triageModelModPromise]);
+  }
+
+  // Faithful push-pull reactive runtime where computed only bumps its version
+  // when !Object.is(prev, next), matching NSH signal/computed invalidation.
+  function createVersionedReactiveRuntime() {
+    let activeComputed = null;
+
+    function signal(initial) {
+      let value = initial;
+      const node = {
+        version: 0,
+        refresh() {},
+      };
+      function read() {
+        if (activeComputed) {
+          activeComputed.deps.set(node, node.version);
+        }
+        return value;
+      }
+      read.set = (next) => {
+        if (Object.is(value, next)) return;
+        value = next;
+        node.version += 1;
+      };
+      read.update = (updater) => read.set(updater(value));
+      return read;
+    }
+
+    function computed(fn) {
+      let value;
+      let initialized = false;
+      const node = {
+        version: 0,
+        deps: new Map(),
+        refresh() {
+          if (initialized) {
+            let changed = false;
+            for (const [dep, seenVersion] of node.deps.entries()) {
+              dep.refresh();
+              if (dep.version !== seenVersion) {
+                changed = true;
+                break;
+              }
+            }
+            if (!changed) return;
+          }
+          node.deps.clear();
+          const prev = activeComputed;
+          activeComputed = node;
+          try {
+            const next = fn();
+            if (!initialized || !Object.is(value, next)) {
+              value = next;
+              node.version += 1;
+            }
+            initialized = true;
+          } finally {
+            activeComputed = prev;
+          }
+        },
+      };
+      return function read() {
+        node.refresh();
+        if (activeComputed) {
+          activeComputed.deps.set(node, node.version);
+        }
+        return value;
+      };
+    }
+
+    return { signal, computed };
+  }
+
+  function makeSyntheticChange(index, hunkLines = 6) {
+    const lines = [];
+    for (let l = 0; l < hunkLines; l += 1) {
+      lines.push({
+        op: l % 3 === 0 ? "insert" : l % 3 === 1 ? "delete" : "context",
+        text: `const line_${index}_${l} = "payload-${index}-${l}";\n`,
+      });
+    }
+    return {
+      path: `src/module-${index}.ts`,
+      kind: index % 5 === 0 ? "created" : "modified",
+      patch: {
+        added: (index % 7) + 2,
+        removed: (index % 4) + 1,
+        hunks: [{ oldStart: 1, oldLines: hunkLines, newStart: 1, newLines: hunkLines, lines }],
+      },
+    };
+  }
+
+  function makeSyntheticSnapshot(sessionId, changeCount, seed = 0, hunkLines = 6) {
+    const changes = [];
+    for (let i = 0; i < changeCount; i += 1) {
+      changes.push(makeSyntheticChange(i + seed, hunkLines));
+    }
+    return {
+      id: sessionId,
+      title: `Session ${sessionId}`,
+      workspace: "/repo/app",
+      model: "claude-sonnet",
+      status: "completed",
+      updatedAt: "2026-12-20T12:00:00.000Z",
+      messages: [],
+      events: [],
+      changes,
+    };
+  }
+
+  function makeSidebarGroupsFixture(sessionCount) {
+    const active = [];
+    const recent = [];
+    const older = [];
+    const attentionById = {};
+    for (let i = 0; i < sessionCount; i += 1) {
+      const id = `s-${i}`;
+      const session = {
+        id,
+        title: `Thread ${i}: optimize sidebar diff memoization`,
+        workspace: "/repo/app",
+        updatedAt: `2026-12-${String(10 + (i % 10)).padStart(2, "0")}T12:00:00.000Z`,
+        status: i < 10 ? "running" : "completed",
+      };
+      if (i < 15) {
+        active.push(session);
+        attentionById[id] = i % 2 === 0 ? "blocked" : "working";
+      } else if (i < 60) {
+        recent.push(session);
+        attentionById[id] = i % 3 === 0 ? "done" : "idle";
+      } else {
+        older.push(session);
+        attentionById[id] = "idle";
+      }
+    }
+    return { groups: { active, recent, older }, attentionById };
+  }
+
+  it("matches aggregateSessionChanges counts identically, caches in WeakMap, and never formats unified patches", async () => {
+    const [fleet] = await loadSidebarModules();
+    const { summarizeSessionDiffCounts, aggregateSessionChanges } = fleet;
+
+    // 1. Undefined and empty snapshots.
+    assert.deepEqual(summarizeSessionDiffCounts(undefined), { fileCount: 0, added: 0, removed: 0 });
+    const emptySnap = { id: "s-empty", events: [], changes: [] };
+    assert.deepEqual(summarizeSessionDiffCounts(emptySnap), { fileCount: 0, added: 0, removed: 0 });
+
+    // 2. Duplicate file paths in snapshot.changes + missing patch fields.
+    const directSnap = {
+      id: "s-direct",
+      events: [
+        {
+          type: "tool_finished",
+          result: { changes: [{ path: "ignored-because-changes-present.ts", kind: "modified", patch: { added: 99, removed: 99, hunks: [] } }] },
+        },
+      ],
+      changes: [
+        makeSyntheticChange(1),
+        {
+          path: "src/module-1.ts",
+          kind: "modified",
+          patch: { added: 10, removed: 3, hunks: [] },
+        },
+        { path: "src/no-patch.ts", kind: "created" },
+        makeSyntheticChange(2),
+      ],
+    };
+    const directAgg = aggregateSessionChanges(directSnap);
+    const directCounts = summarizeSessionDiffCounts(directSnap);
+    assert.deepEqual(directCounts, {
+      fileCount: directAgg.files.length,
+      added: directAgg.added,
+      removed: directAgg.removed,
+    });
+    assert.equal(directCounts.fileCount, 3);
+
+    // 3. Fallback to snapshot.events when snapshot.changes is empty/absent.
+    const eventsSnap = {
+      id: "s-events",
+      events: [
+        { type: "assistant_delta", text: "ignored" },
+        {
+          type: "tool_finished",
+          result: {
+            changes: [
+              makeSyntheticChange(3),
+              { path: "src/module-3.ts", kind: "modified", patch: { added: 5, removed: 2, hunks: [] } },
+            ],
+          },
+        },
+        {
+          type: "tool_finished",
+          result: { changes: [makeSyntheticChange(4)] },
+        },
+      ],
+    };
+    const eventsAgg = aggregateSessionChanges(eventsSnap);
+    const eventsCounts = summarizeSessionDiffCounts(eventsSnap);
+    assert.deepEqual(eventsCounts, {
+      fileCount: eventsAgg.files.length,
+      added: eventsAgg.added,
+      removed: eventsAgg.removed,
+    });
+
+    // 4. WeakMap caching: repeated calls on same snapshot reference return cached object in O(1)
+    //    and never access change.patch.hunks (proving formatUnifiedPatch is never invoked).
+    let changesGetterReads = 0;
+    let hunksGetterReads = 0;
+    const trackedChange = {
+      path: "src/tracked.ts",
+      kind: "modified",
+      patch: {
+        added: 12,
+        removed: 4,
+        get hunks() {
+          hunksGetterReads += 1;
+          return [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ op: "insert", text: "x" }] }];
+        },
+      },
+    };
+    const trackedSnap = {
+      id: "s-tracked",
+      events: [],
+      get changes() {
+        changesGetterReads += 1;
+        return [trackedChange];
+      },
+    };
+
+    const first = summarizeSessionDiffCounts(trackedSnap);
+    const second = summarizeSessionDiffCounts(trackedSnap);
+    const third = summarizeSessionDiffCounts(trackedSnap);
+    assert.equal(first, second, "WeakMap must return identical cached object reference");
+    assert.equal(second, third, "WeakMap must return identical cached object reference");
+    assert.deepEqual(first, { fileCount: 1, added: 12, removed: 4 });
+    assert.equal(changesGetterReads, 2, "snapshot.changes should only be read during the initial uncached pass (length check + iteration)");
+    assert.equal(hunksGetterReads, 0, "summarizeSessionDiffCounts must never access patch.hunks / formatUnifiedPatch");
+
+    // Confirm aggregateSessionChanges DOES read hunks (validating our trap works).
+    const fullAgg = aggregateSessionChanges(trackedSnap);
+    assert.ok(hunksGetterReads > 0, "aggregateSessionChanges should still format unified patches for activeDiff");
+    assert.equal(fullAgg.added, first.added);
+    assert.equal(fullAgg.removed, first.removed);
+    assert.equal(fullAgg.files.length, first.fileCount);
+  });
+
+  it("stabilizes draftSessionIds on composer typing and memoizes filteredGroups and diffLabels", async () => {
+    const [fleet, sidebarModel, triageModel] = await loadSidebarModules();
+    const { summarizeSessionDiffCounts } = fleet;
+    const { createSessionDraftStore, getDraftSessionIds } = sidebarModel;
+    const { filterSidebarThreadGroups, formatCompactDiffStat, resolveThreadRowDiffStat } = triageModel;
+    const { signal, computed } = createVersionedReactiveRuntime();
+
+    // --- Part A: draftSessionIds stability + filteredGroups memoization ---
+    const sessionDrafts = createSessionDraftStore();
+    sessionDrafts.textBySession.set("s-2", "saved background draft");
+    const draftStoreVersion = signal(0);
+    const activeSessionId = signal("s-0");
+    const composerText = signal("");
+    const composerImages = signal([]);
+    const filterQuery = signal("");
+    const filterMode = signal("all");
+
+    let draftSetAllocations = 0;
+    let filterGroupCalls = 0;
+
+    const hasActiveComposerDraft = computed(
+      () => composerText().trim().length > 0 || composerImages().length > 0,
+    );
+    const draftSessionIds = computed(() => {
+      draftStoreVersion();
+      draftSetAllocations += 1;
+      return getDraftSessionIds(
+        sessionDrafts,
+        activeSessionId(),
+        hasActiveComposerDraft() ? "1" : "",
+        0,
+      );
+    });
+
+    const { groups, attentionById } = makeSidebarGroupsFixture(100);
+    const filteredGroups = computed(() => {
+      filterGroupCalls += 1;
+      return filterSidebarThreadGroups({
+        groups,
+        query: filterQuery(),
+        filterMode: filterMode(),
+        attentionById,
+        draftSessionIds: draftSessionIds(),
+      });
+    });
+
+    // Initial render across 19 Sidebar JSX bindings.
+    const initialSet = draftSessionIds();
+    assert.equal(initialSet.has("s-0"), false);
+    assert.equal(initialSet.has("s-2"), true);
+    for (let b = 0; b < 19; b += 1) filteredGroups();
+    assert.equal(draftSetAllocations, 1);
+    assert.equal(filterGroupCalls, 1);
+    assert.equal(filteredGroups().draftCount, 1);
+
+    // Whitespace-only typing does not toggle draft presence.
+    composerText.set("   ");
+    const afterWhitespace = draftSessionIds();
+    assert.equal(afterWhitespace, initialSet, "Whitespace-only text must not allocate a new draftSessionIds Set");
+    for (let b = 0; b < 19; b += 1) filteredGroups();
+    assert.equal(draftSetAllocations, 1);
+    assert.equal(filterGroupCalls, 1);
+
+    // First non-whitespace character transitions false -> true: 1 allocation, 1 filter recomputation.
+    composerText.set("H");
+    const afterFirstChar = draftSessionIds();
+    assert.notEqual(afterFirstChar, initialSet);
+    assert.equal(afterFirstChar.has("s-0"), true);
+    for (let b = 0; b < 19; b += 1) filteredGroups();
+    assert.equal(draftSetAllocations, 2);
+    assert.equal(filterGroupCalls, 2);
+    assert.equal(filteredGroups().draftCount, 2);
+
+    // Typing 50 additional characters into non-empty composer: 0 allocations, 0 filter recomputations.
+    for (let c = 1; c <= 50; c += 1) {
+      composerText.set(`Hello ${"x".repeat(c)}`);
+      assert.equal(draftSessionIds(), afterFirstChar, "Keystrokes in non-empty draft must preserve draftSessionIds object identity");
+      for (let b = 0; b < 19; b += 1) filteredGroups();
+    }
+    assert.equal(draftSetAllocations, 2, "Additional keystrokes must trigger zero draftSessionIds Set allocations");
+    assert.equal(filterGroupCalls, 2, "Additional keystrokes must trigger zero filteredGroups recomputations");
+
+    // Clearing text back to empty transitions true -> false: 1 allocation, 1 filter recomputation.
+    composerText.set("");
+    const afterClear = draftSessionIds();
+    assert.equal(afterClear.has("s-0"), false);
+    for (let b = 0; b < 19; b += 1) filteredGroups();
+    assert.equal(draftSetAllocations, 3);
+    assert.equal(filterGroupCalls, 3);
+    assert.equal(filteredGroups().draftCount, 1);
+
+    // Attaching images toggles false -> true once, adding a 2nd image keeps Set identity.
+    composerImages.set([{ id: "img-1" }]);
+    const afterImg1 = draftSessionIds();
+    assert.equal(afterImg1.has("s-0"), true);
+    composerImages.set([{ id: "img-1" }, { id: "img-2" }]);
+    assert.equal(draftSessionIds(), afterImg1);
+    assert.equal(draftSetAllocations, 4);
+
+    // Switching activeSessionId or incrementing draftStoreVersion updates the set.
+    activeSessionId.set("s-1");
+    assert.equal(draftSessionIds().has("s-1"), true);
+    assert.equal(draftSetAllocations, 5);
+    draftStoreVersion.update((v) => v + 1);
+    draftSessionIds();
+    assert.equal(draftSetAllocations, 6);
+
+    // --- Part B: diffLabels memoization & single-session snapshot update ---
+    const initialSnapshots = {};
+    const snapshotScanCounts = new Map();
+    for (let i = 0; i < 20; i += 1) {
+      const id = `s-${i}`;
+      const rawChanges = [makeSyntheticChange(i)];
+      snapshotScanCounts.set(id, 0);
+      initialSnapshots[id] = {
+        id,
+        events: [],
+        get changes() {
+          snapshotScanCounts.set(id, snapshotScanCounts.get(id) + 1);
+          return rawChanges;
+        },
+      };
+    }
+    const snapshotsSig = signal(initialSnapshots);
+    const rowDiffEvalCounts = new Map();
+    const rowDiffSignals = [];
+    for (let i = 0; i < 20; i += 1) {
+      const id = `s-${i}`;
+      rowDiffEvalCounts.set(id, 0);
+      const diffLabels = computed(() => {
+        rowDiffEvalCounts.set(id, rowDiffEvalCounts.get(id) + 1);
+        const snap = snapshotsSig()[id];
+        const ownDiff = snap ? summarizeSessionDiffCounts(snap) : undefined;
+        const stat = resolveThreadRowDiffStat({
+          threadWorkspace: "/repo/app",
+          cardWorkspacePath: "/repo/app",
+          threadOwnChanges:
+            ownDiff && ownDiff.fileCount > 0
+              ? { added: ownDiff.added, removed: ownDiff.removed }
+              : undefined,
+        });
+        return formatCompactDiffStat(stat);
+      });
+      rowDiffSignals.push({ id, diffLabels });
+    }
+
+    // Initial render: 5 JSX bindings per row -> 1 diffLabels evaluation per row.
+    for (const row of rowDiffSignals) {
+      for (let b = 0; b < 5; b += 1) row.diffLabels();
+      assert.equal(rowDiffEvalCounts.get(row.id), 1, `Row ${row.id} should evaluate diffLabels once across 5 JSX bindings`);
+    }
+
+    // Update snapshots with 1 modified session (s-5).
+    const updatedChanges = [makeSyntheticChange(5), makeSyntheticChange(6)];
+    let updatedSnapScans = 0;
+    const nextSnap = {
+      id: "s-5",
+      events: [],
+      get changes() {
+        updatedSnapScans += 1;
+        return updatedChanges;
+      },
+    };
+    snapshotsSig.set({ ...snapshotsSig(), "s-5": nextSnap });
+
+    for (const row of rowDiffSignals) {
+      for (let b = 0; b < 5; b += 1) row.diffLabels();
+      assert.equal(rowDiffEvalCounts.get(row.id), 2, `Row ${row.id} should evaluate diffLabels at most once per snapshot signal update`);
+    }
+    // Unchanged rows hit WeakMap cache (0 additional snapshot.changes reads); only s-5 scanned.
+    for (let i = 0; i < 20; i += 1) {
+      const id = `s-${i}`;
+      assert.equal(snapshotScanCounts.get(id), 2, `Unchanged snapshot ${id} must hit WeakMap cache without re-scanning changes`);
+    }
+    assert.equal(updatedSnapScans, 2, "Only the newly replaced snapshot s-5 should be scanned once");
+
+    // --- Part C: Source-level regression guards ---
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const [fleetSrc, storeSrc, sidebarSrc] = await Promise.all([
+      readFile(join(repoRoot, "src/fleet.ts"), "utf8"),
+      readFile(join(repoRoot, "src/store.ts"), "utf8"),
+      readFile(join(repoRoot, "src/components/Sidebar.tsx"), "utf8"),
+    ]);
+
+    assert.match(fleetSrc, /new\s+WeakMap<SessionSnapshot,\s*SessionDiffCounts>/);
+    assert.match(fleetSrc, /export\s+function\s+summarizeSessionDiffCounts\(/);
+    const summarizeBodyMatch = fleetSrc.match(/export\s+function\s+summarizeSessionDiffCounts\([\s\S]*?\n\}/);
+    assert.ok(summarizeBodyMatch, "summarizeSessionDiffCounts definition must exist in src/fleet.ts");
+    assert.doesNotMatch(summarizeBodyMatch[0], /formatUnifiedPatch/, "summarizeSessionDiffCounts must not call formatUnifiedPatch");
+
+    assert.match(storeSrc, /const\s+hasActiveComposerDraft\s*=\s*computed<boolean>/);
+    assert.match(storeSrc, /export\s+const\s+draftSessionIds\s*=\s*computed<ReadonlySet<string>>/);
+    const draftIdsBlock = storeSrc.match(/export\s+const\s+draftSessionIds\s*=\s*computed<ReadonlySet<string>>\([\s\S]*?\n\}\);/);
+    assert.ok(draftIdsBlock, "draftSessionIds computed definition must exist in src/store.ts");
+    assert.match(draftIdsBlock[0], /hasActiveComposerDraft\(\)/);
+    assert.doesNotMatch(draftIdsBlock[0], /composerText\(\)/, "draftSessionIds must not subscribe directly to composerText()");
+    assert.doesNotMatch(draftIdsBlock[0], /composerImages\(\)/, "draftSessionIds must not subscribe directly to composerImages()");
+
+    assert.match(sidebarSrc, /import\s*\{[^}]*\bcomputed\b[^}]*\}\s*from\s*["']nsh["']/);
+    assert.match(sidebarSrc, /summarizeSessionDiffCounts/);
+    assert.doesNotMatch(sidebarSrc, /\baggregateSessionChanges\b/, "Sidebar.tsx must use summarizeSessionDiffCounts instead of aggregateSessionChanges");
+    assert.match(sidebarSrc, /const\s+diffLabels\s*=\s*computed\(/);
+    assert.match(sidebarSrc, /const\s+filteredGroups\s*=\s*computed\(/);
+    assert.doesNotMatch(sidebarSrc, /const\s+diffLabels\s*=\s*\(\)\s*=>/);
+    assert.doesNotMatch(sidebarSrc, /const\s+filteredGroups\s*=\s*\(\)\s*=>/);
+  });
+
+  it("benchmark: 100 composer keystrokes and 50 snapshot updates across 100 sessions (50 file changes each)", async (t) => {
+    const [fleet, sidebarModel, triageModel] = await loadSidebarModules();
+    const { summarizeSessionDiffCounts, aggregateSessionChanges } = fleet;
+    const { createSessionDraftStore, getDraftSessionIds } = sidebarModel;
+    const { filterSidebarThreadGroups, formatCompactDiffStat, resolveThreadRowDiffStat } = triageModel;
+    const { signal, computed } = createVersionedReactiveRuntime();
+
+    const SESSION_COUNT = 100;
+    const CHANGES_PER_SNAPSHOT = 50;
+    const KEYSTROKE_COUNT = 100;
+    const SNAPSHOT_UPDATE_COUNT = 50;
+
+    const { groups, attentionById } = makeSidebarGroupsFixture(SESSION_COUNT);
+    const sessionDrafts = createSessionDraftStore();
+    sessionDrafts.textBySession.set("s-3", "existing draft");
+    sessionDrafts.textBySession.set("s-17", "another draft");
+
+    // --- 1. Composer keystroke benchmark (100 keystrokes across 100 sessions, 19 sidebar bindings) ---
+    let baselineDraftSetAllocs = 0;
+    let baselineFilterCalls = 0;
+    let baselineLastFiltered;
+    const t0KeyBase = performance.now();
+    for (let k = 0; k < KEYSTROKE_COUNT; k += 1) {
+      const text = `Prompt text ${"a".repeat(k + 1)}`;
+      baselineDraftSetAllocs += 1;
+      const drafts = getDraftSessionIds(sessionDrafts, "s-0", text, 0);
+      for (let b = 0; b < 19; b += 1) {
+        baselineFilterCalls += 1;
+        baselineLastFiltered = filterSidebarThreadGroups({
+          groups,
+          query: "",
+          filterMode: "all",
+          attentionById,
+          draftSessionIds: drafts,
+        });
+      }
+    }
+    const keystrokeBaselineMs = performance.now() - t0KeyBase;
+
+    const activeIdSig = signal("s-0");
+    const composerTextSig = signal("");
+    const composerImagesSig = signal([]);
+    const draftVersionSig = signal(0);
+    let optimizedDraftSetAllocs = 0;
+    let optimizedFilterCalls = 0;
+    const hasDraftSig = computed(
+      () => composerTextSig().trim().length > 0 || composerImagesSig().length > 0,
+    );
+    const draftIdsSig = computed(() => {
+      draftVersionSig();
+      optimizedDraftSetAllocs += 1;
+      return getDraftSessionIds(sessionDrafts, activeIdSig(), hasDraftSig() ? "1" : "", 0);
+    });
+    const filteredGroupsSig = computed(() => {
+      optimizedFilterCalls += 1;
+      return filterSidebarThreadGroups({
+        groups,
+        query: "",
+        filterMode: "all",
+        attentionById,
+        draftSessionIds: draftIdsSig(),
+      });
+    });
+
+    let optimizedLastFiltered;
+    const t0KeyOpt = performance.now();
+    for (let k = 0; k < KEYSTROKE_COUNT; k += 1) {
+      composerTextSig.set(`Prompt text ${"a".repeat(k + 1)}`);
+      for (let b = 0; b < 19; b += 1) {
+        optimizedLastFiltered = filteredGroupsSig();
+      }
+    }
+    const keystrokeOptimizedMs = performance.now() - t0KeyOpt;
+
+    assert.deepEqual(optimizedLastFiltered, baselineLastFiltered, "Rendered filteredGroups must be identical");
+    assert.equal(baselineDraftSetAllocs, KEYSTROKE_COUNT);
+    assert.equal(optimizedDraftSetAllocs, 1);
+    assert.equal(baselineFilterCalls, KEYSTROKE_COUNT * 19);
+    assert.equal(optimizedFilterCalls, 1);
+
+    // --- 2. Snapshot update benchmark (50 updates across 100 sessions, 50 file changes/snapshot, 5 row bindings) ---
+    const baseSnapshots = {};
+    for (let i = 0; i < SESSION_COUNT; i += 1) {
+      baseSnapshots[`s-${i}`] = makeSyntheticSnapshot(`s-${i}`, CHANGES_PER_SNAPSHOT, i % 3, 4);
+    }
+    const replacementSnapshots = [];
+    for (let u = 0; u < SNAPSHOT_UPDATE_COUNT; u += 1) {
+      const targetId = `s-${u % SESSION_COUNT}`;
+      replacementSnapshots.push({
+        targetId,
+        snapshot: makeSyntheticSnapshot(targetId, CHANGES_PER_SNAPSHOT, u + 10, 4),
+      });
+    }
+
+    // Baseline: every snapshot update runs unmemoized diffLabels() 5x per row calling aggregateSessionChanges().
+    let baselineSnapMap = { ...baseSnapshots };
+    let baselineDiffLabelCalls = 0;
+    const baselineFinalLabels = new Map();
+    const t0SnapBase = performance.now();
+    for (const update of replacementSnapshots) {
+      baselineSnapMap = { ...baselineSnapMap, [update.targetId]: update.snapshot };
+      for (let i = 0; i < SESSION_COUNT; i += 1) {
+        const id = `s-${i}`;
+        const unmemoDiffLabels = () => {
+          baselineDiffLabelCalls += 1;
+          const snap = baselineSnapMap[id];
+          const ownDiff = snap ? aggregateSessionChanges(snap) : undefined;
+          const stat = resolveThreadRowDiffStat({
+            threadWorkspace: "/repo/app",
+            cardWorkspacePath: "/repo/app",
+            threadOwnChanges:
+              ownDiff && ownDiff.files.length > 0
+                ? { added: ownDiff.added, removed: ownDiff.removed }
+                : undefined,
+          });
+          return formatCompactDiffStat(stat);
+        };
+        let rendered;
+        for (let b = 0; b < 5; b += 1) rendered = unmemoDiffLabels();
+        baselineFinalLabels.set(id, rendered);
+      }
+    }
+    const snapshotBaselineMs = performance.now() - t0SnapBase;
+
+    // Optimized: WeakMap-cached summarizeSessionDiffCounts + computed diffLabels per row.
+    const snapshotsSig = signal({ ...baseSnapshots });
+    let optimizedDiffLabelCalls = 0;
+    const rowComputeds = [];
+    for (let i = 0; i < SESSION_COUNT; i += 1) {
+      const id = `s-${i}`;
+      const diffLabels = computed(() => {
+        optimizedDiffLabelCalls += 1;
+        const snap = snapshotsSig()[id];
+        const ownDiff = snap ? summarizeSessionDiffCounts(snap) : undefined;
+        const stat = resolveThreadRowDiffStat({
+          threadWorkspace: "/repo/app",
+          cardWorkspacePath: "/repo/app",
+          threadOwnChanges:
+            ownDiff && ownDiff.fileCount > 0
+              ? { added: ownDiff.added, removed: ownDiff.removed }
+              : undefined,
+        });
+        return formatCompactDiffStat(stat);
+      });
+      rowComputeds.push({ id, diffLabels });
+    }
+
+    const optimizedFinalLabels = new Map();
+    const t0SnapOpt = performance.now();
+    for (const update of replacementSnapshots) {
+      snapshotsSig.set({ ...snapshotsSig(), [update.targetId]: update.snapshot });
+      for (const row of rowComputeds) {
+        let rendered;
+        for (let b = 0; b < 5; b += 1) rendered = row.diffLabels();
+        optimizedFinalLabels.set(row.id, rendered);
+      }
+    }
+    const snapshotOptimizedMs = performance.now() - t0SnapOpt;
+
+    for (let i = 0; i < SESSION_COUNT; i += 1) {
+      const id = `s-${i}`;
+      assert.deepEqual(
+        optimizedFinalLabels.get(id),
+        baselineFinalLabels.get(id),
+        `Rendered diffLabels mismatch for ${id}`,
+      );
+    }
+
+    t.diagnostic(
+      `[benchmark sidebar 100 sessions] keystrokes(${KEYSTROKE_COUNT}): baseline=${keystrokeBaselineMs.toFixed(2)}ms (${baselineDraftSetAllocs} Set allocs, ${baselineFilterCalls} filter calls) vs optimized=${keystrokeOptimizedMs.toFixed(2)}ms (${optimizedDraftSetAllocs} Set alloc, ${optimizedFilterCalls} filter call)`,
+    );
+    t.diagnostic(
+      `[benchmark sidebar 100 sessions, 50 changes/snap] snapshots(${SNAPSHOT_UPDATE_COUNT} updates): baseline=${snapshotBaselineMs.toFixed(2)}ms (${baselineDiffLabelCalls} diffLabels/aggregateSessionChanges calls) vs optimized=${snapshotOptimizedMs.toFixed(2)}ms (${optimizedDiffLabelCalls} diffLabels calls, WeakMap cached)`,
+    );
+
+    assert.equal(baselineDiffLabelCalls, SNAPSHOT_UPDATE_COUNT * SESSION_COUNT * 5);
+    assert.equal(optimizedDiffLabelCalls, SNAPSHOT_UPDATE_COUNT * SESSION_COUNT);
+    assert.ok(
+      keystrokeOptimizedMs < keystrokeBaselineMs,
+      `Expected faster composer keystrokes: baseline=${keystrokeBaselineMs.toFixed(2)}ms, optimized=${keystrokeOptimizedMs.toFixed(2)}ms`,
+    );
+    assert.ok(
+      snapshotOptimizedMs < snapshotBaselineMs / 10,
+      `Expected >=10x faster snapshot updates: baseline=${snapshotBaselineMs.toFixed(2)}ms, optimized=${snapshotOptimizedMs.toFixed(2)}ms`,
     );
   });
 });
