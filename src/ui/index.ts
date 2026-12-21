@@ -131,7 +131,13 @@ export {
 export { CascadeMenu, type CascadeMenuItem } from "./menu";
 export { OtpCodeInput, type OtpCodeInputProps } from "./otp-input";
 export { ProgressBar, type ProgressBarProps, type ProgressTone } from "./progress";
-export { SegmentedControl, type SegmentedControlProps, type SegmentedOption } from "./segmented-control";
+export {
+  resolveSegmentedControlLayout,
+  SegmentedControl,
+  type SegmentedControlOverflow,
+  type SegmentedControlProps,
+  type SegmentedOption,
+} from "./segmented-control";
 export { OptionSelect, type OptionSelectProps, type SelectOption } from "./select";
 export { Separator, type SeparatorProps } from "./separator";
 export { SplitPanelGroup, type SplitPanelGroupProps } from "./split-panel-group";

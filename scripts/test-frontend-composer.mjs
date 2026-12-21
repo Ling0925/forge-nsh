@@ -758,3 +758,92 @@ describe("composer-model: compact toolbar strip and popover layout", () => {
     assert.match(src, /<View class="flex-row flex-wrap gap-2">/);
   });
 });
+
+describe("Composer slash command, /history popup, and InputQueueBar guards", () => {
+  it("only captures Escape for history popup when historyPopupOpen is true", () => {
+    const hiddenPopup = model.resolveComposerCaptureKeys({
+      hasActiveTray: false,
+      historyPopupOpen: false,
+      promptHistoryIndex: -1,
+      composerTextLength: 5,
+      recentPromptCount: 0,
+    });
+    assert.equal(hiddenPopup.includes("escape"), false);
+
+    const visiblePopup = model.resolveComposerCaptureKeys({
+      hasActiveTray: false,
+      historyPopupOpen: true,
+      promptHistoryIndex: -1,
+      composerTextLength: 5,
+      recentPromptCount: 2,
+    });
+    assert.equal(visiblePopup.includes("escape"), true);
+  });
+
+  it("guards empty /history with toast, resets historyOpen on session switch/submit/slash command, and gates captureKeys", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+
+    // Empty /history shows toast instead of leaving historyOpen stuck true.
+    assert.match(
+      src,
+      /case "history":\s*\{[\s\S]{0,160}if \(recentPrompts\(\)\.length === 0\)\s*\{[\s\S]{0,100}showToast\([\s\S]{0,60}return;[\s\S]{0,60}\}[\s\S]{0,60}historyOpen\.set\(true\)/,
+    );
+
+    // Resets historyOpen in activeSessionId() effect, executeSlashCommand, and handleSubmit.
+    assert.match(src, /effect\(\(\) => \{\s*activeSessionId\(\);\s*promptHistory\.set\(INITIAL_PROMPT_HISTORY_STATE\);\s*historyOpen\.set\(false\);\s*\}\);/);
+    assert.match(src, /const executeSlashCommand = async[\s\S]{0,180}historyOpen\.set\(false\);/);
+    assert.match(src, /if \(canSend\(\)\)\s*\{\s*promptHistory\.set\(INITIAL_PROMPT_HISTORY_STATE\);\s*historyOpen\.set\(false\);\s*void sendOrCreateThread\(\);/);
+
+    // Gates captureKeys historyPopupOpen on non-empty recentPrompts.
+    assert.match(src, /historyPopupOpen:\s*historyOpen\(\)\s*&&\s*recentPrompts\(\)\.length > 0/);
+  });
+
+  it("guards /plan, /build, /compact, and /fork against offline, busy, and error states", async () => {
+    const [composerSrc, storeSrc] = await Promise.all([
+      readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/store.ts"), "utf8"),
+    ]);
+
+    // /plan <arg> and /build <arg> check offline state, keep arg in composerText, and show danger toast.
+    assert.match(
+      composerSrc,
+      /case "plan":\s*\{\s*composerRunMode\.set\("plan"\);\s*if \(arg\)\s*\{\s*composerText\.set\(arg\);\s*if \(connectionState\(\) !== "online"\)\s*\{\s*showToast\([^)]*\{\s*tone:\s*"danger"\s*\}\);\s*return;\s*\}/,
+    );
+    assert.match(
+      composerSrc,
+      /case "build":\s*\{\s*composerRunMode\.set\("build"\);\s*if \(arg\)\s*\{\s*composerText\.set\(arg\);\s*if \(connectionState\(\) !== "online"\)\s*\{\s*showToast\([^)]*\{\s*tone:\s*"danger"\s*\}\);\s*return;\s*\}/,
+    );
+
+    // /compact and /fork inspect returned status from store.
+    assert.match(
+      composerSrc,
+      /case "compact":[\s\S]{0,240}const status = await compactSession\(id\);[\s\S]{0,260}status === "offline"[\s\S]{0,160}status === "busy"[\s\S]{0,160}status === "error"/,
+    );
+    assert.match(
+      composerSrc,
+      /case "fork":[\s\S]{0,240}const status = await forkSession\(id\);[\s\S]{0,260}status === "offline"[\s\S]{0,160}status === "busy"[\s\S]{0,160}status === "error"/,
+    );
+
+    assert.match(storeSrc, /export async function forkSession\(sessionId: string\): Promise<"ok" \| "offline" \| "busy" \| "error">/);
+    assert.match(storeSrc, /export async function compactSession\(sessionId: string\): Promise<"ok" \| "offline" \| "busy" \| "error">/);
+  });
+
+  it("wires busy and offline disabled props on InputQueueBar buttons and queue busy actions in store.ts", async () => {
+    const [composerSrc, storeSrc] = await Promise.all([
+      readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/store.ts"), "utf8"),
+    ]);
+
+    assert.match(storeSrc, /\|\s*"queue_pause"/);
+    assert.match(storeSrc, /\|\s*"queue_cancel"/);
+
+    assert.match(
+      composerSrc,
+      /function InputQueueBar\(\)[\s\S]{0,900}busy=\{isBusy\("queue_pause"\)\}[\s\S]{0,120}disabled=\{isBusy\("queue_pause"\) \|\| connectionState\(\) !== "online"\}/,
+    );
+    assert.match(
+      composerSrc,
+      /function InputQueueBar\(\)[\s\S]{0,1600}busy=\{isBusy\("queue_cancel"\)\}[\s\S]{0,120}disabled=\{isBusy\("queue_cancel"\) \|\| connectionState\(\) !== "online"\}/,
+    );
+  });
+});

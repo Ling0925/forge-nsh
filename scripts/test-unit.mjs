@@ -499,6 +499,102 @@ describe("PTY 4-state detector", () => {
     assert.equal(osc777.state, "blocked");
     assert.equal(osc777.reason, "notify;Paused");
   });
+
+  it("handles malformed CSI/OSC escapes and lone ESC before CR/LF identically to regex fallback", () => {
+    // Malformed CSI (\x1b[\r) consumes \x1b[ and lets \r overwrite the current line.
+    const malCsi = createPaneDetector({ isAgentPreset: true });
+    malCsi.onOutput("old\x1b[\rnew");
+    assert.equal(malCsi.getScreenTail(), "new");
+    assert.equal(stripAnsiForTail("old\x1b[\rnew"), "new");
+
+    // Malformed CSI with params before LF consumes \x1b[, keeps params, and preserves LF.
+    const malCsiParam = createPaneDetector({ isAgentPreset: true });
+    malCsiParam.onOutput("foo\x1b[12\nbar");
+    assert.equal(malCsiParam.getScreenTail(), "foo12\nbar");
+    assert.equal(stripAnsiForTail("foo\x1b[12\nbar"), "foo12\nbar");
+
+    // Malformed OSC with unescaped ESC not followed by '\\' consumes \x1b] and resumes scanning.
+    const malOsc = createPaneDetector({ isAgentPreset: true });
+    malOsc.onOutput("pre\x1b]bad\x1b[32mok\x1b[0m");
+    assert.equal(malOsc.getScreenTail(), "prebadok");
+    assert.equal(stripAnsiForTail("pre\x1b]bad\x1b[32mok\x1b[0m"), "prebadok");
+
+    // Lone ESC before CR or LF skips only ESC so CR/LF still executes.
+    const loneEsc = createPaneDetector({ isAgentPreset: true });
+    loneEsc.onOutput("first\x1b\rsecond\x1b\nthird");
+    assert.equal(loneEsc.getScreenTail(), "second\nthird");
+    assert.equal(stripAnsiForTail("first\x1b\rsecond\x1b\nthird"), "second\nthird");
+
+    // Two-byte non-CSI/OSC escape is consumed; oversized incomplete escape (>4096) is dropped.
+    const twoByte = createPaneDetector({ isAgentPreset: true });
+    twoByte.onOutput("a\x1bMb");
+    assert.equal(twoByte.getScreenTail(), "ab");
+    twoByte.onOutput("\x1b]9;" + "x".repeat(4100));
+    twoByte.onOutput("\x07tail");
+    assert.equal(twoByte.evaluate(Date.now() + 100).state, "idle");
+    assert.ok(twoByte.getScreenTail().endsWith("tail"));
+  });
+
+  it("preserves OSC 9/777 notices inside >16 KiB ANSI chunks and clears prior notices on \\x1b[2J", () => {
+    const ansiBlock = Array.from(
+      { length: 240 },
+      (_, i) => `\x1b[38;5;${(i % 200) + 16}m[line-${String(i).padStart(3, "0")}]\x1b[0m \x1b[1;32mINFO\x1b[0m payload-${"x".repeat(48)}\r\n`,
+    ).join("");
+    assert.ok(ansiBlock.length > 16 * 1024);
+
+    // OSC 9 near the start of a >16 KiB ANSI chunk must still trigger blocked.
+    const osc9Det = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    osc9Det.onOutput("\x1b]9;Early approval needed\x07" + ansiBlock);
+    const r9 = osc9Det.evaluate(Date.now() + 100);
+    assert.equal(r9.state, "blocked");
+    assert.equal(r9.reason, "Early approval needed");
+    assert.equal(osc9Det.getScreenTail().length, 4096);
+    assert.ok(!osc9Det.getScreenTail().includes("\x1b["));
+
+    // OSC 777 near the start of a >16 KiB ANSI chunk must still trigger blocked.
+    const osc777Det = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    osc777Det.onOutput("\x1b]777;notify;Long chunk pause\x1b\\" + ansiBlock);
+    const r777 = osc777Det.evaluate(Date.now() + 100);
+    assert.equal(r777.state, "blocked");
+    assert.equal(r777.reason, "notify;Long chunk pause");
+
+    // \x1b[2J inside a >16 KiB chunk clears prior OSC notice and buffered screenTail.
+    const clearedDet = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    clearedDet.onOutput("\x1b]9;Stale notice\x07" + ansiBlock + "\x1b[2J\x1b[32mAfter clear\x1b[0m");
+    assert.equal(clearedDet.getScreenTail(), "After clear");
+    assert.notEqual(clearedDet.evaluate(Date.now() + 100).state, "blocked");
+
+    // Empty OSC 9 / 777 payloads must not trigger blocked.
+    const emptyOsc = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    emptyOsc.onOutput("ok\x1b]9;\x07\x1b]777;\x1b\\");
+    assert.notEqual(emptyOsc.evaluate(Date.now() + 100).state, "blocked");
+  });
+
+  it("evaluates multi-line tails accurately with backward newline scans", () => {
+    // Active spinner in last 4 lines keeps working <4000ms, but yields to idle prompt at >=4000ms.
+    const spinnerDet = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    spinnerDet.onForeground({ comm: "claude", shell: false });
+    const padding = Array.from({ length: 100 }, (_, i) => `log line ${i}: ${"a".repeat(35)}`).join("\n");
+    spinnerDet.onOutput(`${padding}\n⠋ Working\nline 2\nline 3\n❯ `);
+    const now = Date.now();
+    assert.equal(spinnerDet.evaluate(now + 2200).state, "working");
+    assert.equal(spinnerDet.evaluate(now + 4500).state, "done");
+
+    // Spinner older than the last 4 lines does not block idle prompt detection at 2200ms.
+    const oldSpinnerDet = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    oldSpinnerDet.onForeground({ comm: "claude", shell: false });
+    oldSpinnerDet.onOutput(`${padding}\n⠋ Old spinner\nline 1\nline 2\nline 3\n❯ `);
+    assert.equal(oldSpinnerDet.evaluate(Date.now() + 2200).state, "done");
+
+    // Full >4 KiB buffer with TUI dividers and status footer still detects approval and idle prompt.
+    const footerDet = createPaneDetector({ isAgentPreset: true, hasInitialCommand: true });
+    footerDet.onForeground({ comm: "claude", shell: false });
+    footerDet.onOutput(
+      `${padding}\nAllow once\n────────────────────\n⏵⏵ accept edits on (shift+tab to cycle) · 55%\n\n\n`,
+    );
+    assert.equal(footerDet.evaluate(Date.now() + 900).state, "blocked");
+    assert.equal(footerDet.evaluate(Date.now() + 900).reason, "Approve");
+  });
 });
 
 describe("AuthManager pairing, rotation, HTTPS cookie & device revocation", () => {
@@ -7173,6 +7269,243 @@ describe("Git read cache per-endpoint TTLs and commitDiff LRU", () => {
     assert.equal(logAttempts, 2);
     assert.equal(recoveredLog.isGitRepo, true);
     assert.ok(recoveredLog.commits.length >= 4);
+  });
+});
+
+describe("Version-cached allowed roots and request-scoped Git validation", () => {
+  it("caches frozen roots by rootsVersion without calling getAll on cache hits, and invalidates only on root-affecting mutations", async (t) => {
+    const dir = await tempDirectory(t, "allowed-roots-cache");
+    const runDir = join(dir, "run");
+    const launchWorkspace = join(dir, "launch");
+    const extraWs = join(dir, "extra-ws");
+    const threadWs1 = join(dir, "thread-ws-1");
+    const threadWs2 = join(dir, "thread-ws-2");
+    const threadRepo = join(dir, "thread-repo");
+    const threadWt = join(dir, "thread-wt");
+    await Promise.all([
+      mkdir(runDir, { recursive: true }),
+      mkdir(launchWorkspace, { recursive: true }),
+      mkdir(extraWs, { recursive: true }),
+      mkdir(threadWs1, { recursive: true }),
+      mkdir(threadWs2, { recursive: true }),
+    ]);
+
+    const store = createFleetStore(runDir);
+    let getAllCalls = 0;
+    const wrappedStore = {
+      ...store,
+      getAll() {
+        getAllCalls += 1;
+        return store.getAll();
+      },
+    };
+
+    const getAllowedRoots = createAllowedRoots({
+      runDir,
+      launchWorkspace,
+      fleetStore: wrappedStore,
+    });
+
+    // 1. Initial read computes once and returns a frozen array.
+    const v0 = store.getRootsVersion();
+    const r0 = getAllowedRoots();
+    assert.equal(getAllCalls, 1);
+    assert.ok(Object.isFrozen(r0), "Expected cached allowed roots array to be frozen");
+
+    // Repeated calls without mutations return the exact same cached array without calling getAll.
+    assert.strictEqual(getAllowedRoots(), r0);
+    assert.strictEqual(getAllowedRoots(), r0);
+    assert.equal(getAllCalls, 1);
+
+    // 2. patchState does NOT bump rootsVersion or invalidate cache.
+    await store.patchState({
+      settled: { "sess-a": "2026-12-21T00:00:00.000Z" },
+      snoozed: { "sess-a": Date.now() + 60_000 },
+    });
+    assert.equal(store.getRootsVersion(), v0);
+    assert.strictEqual(getAllowedRoots(), r0);
+    assert.equal(getAllCalls, 1);
+
+    // 3. addAllowedWorkspace bumps rootsVersion and invalidates cache; duplicate add is a no-op.
+    const added = await store.addAllowedWorkspace(extraWs);
+    const v1 = store.getRootsVersion();
+    assert.ok(v1 > v0);
+    const r1 = getAllowedRoots();
+    assert.equal(getAllCalls, 2);
+    assert.notStrictEqual(r1, r0);
+    assert.ok(Object.isFrozen(r1));
+    assert.ok(r1.includes(added));
+
+    await store.addAllowedWorkspace(extraWs);
+    assert.equal(store.getRootsVersion(), v1);
+    assert.strictEqual(getAllowedRoots(), r1);
+    assert.equal(getAllCalls, 2);
+
+    // 4. upsertThread with path fields bumps rootsVersion; non-path update does NOT.
+    await store.upsertThread("sess-1", { workspace: threadWs1, title: "initial" });
+    const v2 = store.getRootsVersion();
+    assert.ok(v2 > v1);
+    const r2 = getAllowedRoots();
+    assert.equal(getAllCalls, 3);
+    assert.ok(r2.includes(threadWs1));
+
+    // Unchanged path fields -> no invalidation.
+    await store.upsertThread("sess-1", { title: "renamed", workspace: threadWs1 });
+    assert.equal(store.getRootsVersion(), v2);
+    assert.strictEqual(getAllowedRoots(), r2);
+    assert.equal(getAllCalls, 3);
+
+    // New thread without path fields -> no invalidation.
+    await store.upsertThread("sess-nopath", { title: "no-paths" });
+    assert.equal(store.getRootsVersion(), v2);
+    assert.strictEqual(getAllowedRoots(), r2);
+    assert.equal(getAllCalls, 3);
+
+    // Changing workspace / repoRoot / worktreePath invalidates cache.
+    await store.upsertThread("sess-1", { workspace: threadWs2 });
+    const v3 = store.getRootsVersion();
+    assert.ok(v3 > v2);
+    const r3 = getAllowedRoots();
+    assert.equal(getAllCalls, 4);
+    assert.ok(r3.includes(threadWs2));
+    assert.ok(!r3.includes(threadWs1));
+
+    await store.upsertThread("sess-1", { repoRoot: threadRepo });
+    const v4 = store.getRootsVersion();
+    assert.ok(v4 > v3);
+    const r4 = getAllowedRoots();
+    assert.equal(getAllCalls, 5);
+    assert.ok(r4.includes(threadRepo));
+
+    await store.upsertThread("sess-1", { worktreePath: threadWt });
+    const v5 = store.getRootsVersion();
+    assert.ok(v5 > v4);
+    const r5 = getAllowedRoots();
+    assert.equal(getAllCalls, 6);
+    assert.ok(r5.includes(threadWt));
+
+    // 5. deleteThread without path fields or missing sessionId does NOT invalidate; deleting a thread with path fields DOES.
+    await store.deleteThread("missing-session");
+    assert.equal(store.getRootsVersion(), v5);
+    await store.deleteThread("sess-nopath");
+    assert.equal(store.getRootsVersion(), v5);
+    assert.strictEqual(getAllowedRoots(), r5);
+    assert.equal(getAllCalls, 6);
+
+    await store.deleteThread("sess-1");
+    const v6 = store.getRootsVersion();
+    assert.ok(v6 > v5);
+    const r6 = getAllowedRoots();
+    assert.equal(getAllCalls, 7);
+    assert.ok(!r6.includes(threadWs2));
+    assert.ok(!r6.includes(threadRepo));
+    assert.ok(!r6.includes(threadWt));
+
+    // 6. load() bumps rootsVersion and invalidates cache.
+    const diskWs = join(dir, "from-disk");
+    await writeFile(join(runDir, "fleet-meta.json"), JSON.stringify({
+      version: 1,
+      threads: { "disk-1": { sessionId: "disk-1", workspace: diskWs } },
+      settled: {},
+      snoozed: {},
+      allowedWorkspaces: [added],
+    }));
+    await store.load();
+    const v7 = store.getRootsVersion();
+    assert.ok(v7 > v6);
+    const r7 = getAllowedRoots();
+    assert.equal(getAllCalls, 8);
+    assert.ok(r7.includes(diskWs));
+  });
+
+  it("falls back to full recomputation when fleetStore lacks getRootsVersion", async (t) => {
+    const dir = await tempDirectory(t, "allowed-roots-fallback");
+    const launchWorkspace = join(dir, "launch");
+    const dynamicWs = join(dir, "dynamic");
+    await mkdir(launchWorkspace, { recursive: true });
+
+    let threads = {};
+    let getAllCalls = 0;
+    const mockStore = {
+      getAll() {
+        getAllCalls += 1;
+        return threads;
+      },
+      getAllowedWorkspaces() {
+        return [];
+      },
+    };
+
+    const getAllowedRoots = createAllowedRoots({
+      runDir: join(dir, "run"),
+      launchWorkspace,
+      fleetStore: mockStore,
+    });
+
+    const first = getAllowedRoots();
+    assert.equal(getAllCalls, 1);
+    assert.ok(Object.isFrozen(first));
+    assert.ok(!first.includes(dynamicWs));
+
+    threads = { t1: { workspace: dynamicWs } };
+    const second = getAllowedRoots();
+    assert.equal(getAllCalls, 2);
+    assert.ok(Object.isFrozen(second));
+    assert.ok(second.includes(dynamicWs));
+  });
+
+  it("reads getAllowedRoots once per status, searchFiles, and 16-repo summaryBatch request", async (t) => {
+    const dir = await tempDirectory(t, "git-request-scoped-roots");
+    const runDir = join(dir, "run");
+    const root = join(dir, "repos");
+    await Promise.all([mkdir(runDir, { recursive: true }), mkdir(root, { recursive: true })]);
+
+    const repoPaths = [];
+    for (let i = 0; i < 16; i += 1) {
+      const repoDir = join(root, `repo-${i}`);
+      await mkdir(repoDir, { recursive: true });
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+      await writeFile(join(repoDir, `file-${i}.txt`), `repo ${i}\n`, "utf8");
+      execFileSync("git", ["add", "."], { cwd: repoDir });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+      repoPaths.push(repoDir);
+    }
+
+    const fleetStore = createFleetStore(runDir);
+    const baseGetAllowedRoots = createAllowedRoots({ runDir, launchWorkspace: root, fleetStore });
+    let rootCalls = 0;
+    const instrumentedGetAllowedRoots = () => {
+      rootCalls += 1;
+      return baseGetAllowedRoots();
+    };
+
+    const service = createGitService({
+      runDir,
+      launchWorkspace: root,
+      fleetStore,
+      getAllowedRoots: instrumentedGetAllowedRoots,
+      cacheTtlMs: 0,
+    });
+
+    // 1. status() -> 1 getAllowedRoots call
+    rootCalls = 0;
+    const st = await service.status(repoPaths[0]);
+    assert.equal(st.isGitRepo, true);
+    assert.equal(rootCalls, 1, `Expected 1 getAllowedRoots call for status, got ${rootCalls}`);
+
+    // 2. searchFiles() -> 1 getAllowedRoots call (cold file search index + detectRepoRoot(fileSearch: true))
+    rootCalls = 0;
+    const searchRes = await service.searchFiles({ rootPath: repoPaths[0], query: "file-0" });
+    assert.deepEqual(searchRes.files, ["file-0.txt"]);
+    assert.equal(rootCalls, 1, `Expected 1 getAllowedRoots call for searchFiles, got ${rootCalls}`);
+
+    // 3. 16-repo summaryBatch() -> 1 getAllowedRoots call
+    rootCalls = 0;
+    const batchRes = await service.summaryBatch({ paths: repoPaths });
+    assert.equal(Object.keys(batchRes.summaries).length, 16);
+    assert.equal(rootCalls, 1, `Expected 1 getAllowedRoots call for 16-repo summaryBatch, got ${rootCalls}`);
   });
 });
 

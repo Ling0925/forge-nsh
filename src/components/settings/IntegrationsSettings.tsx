@@ -23,6 +23,7 @@ import {
   toggleMcpServer,
   togglePlugin,
 } from "../../integrations";
+import { resolveHerdrCommandRowLayout } from "../../settings/layout";
 import { closeSettings } from "../../store";
 import { textClasses } from "../../theme";
 import { Badge, Button, FormField, Heading, InlineConfirm, StatusMessage } from "../../ui";
@@ -44,6 +45,7 @@ export function IntegrationsSettings() {
   });
 
   const isRegular = () => horizontalSizeClass() === "regular";
+  const herdrRowLayout = () => resolveHerdrCommandRowLayout(isRegular());
   const hasOrchestrator = () => mcpServers().some((s) => s.id === "forge-orchestrator");
 
   const submitNewMcp = async () => {
@@ -325,18 +327,19 @@ export function IntegrationsSettings() {
             </If>
 
             <FormField label="Herdr 运行命令">
-              <View class="flex-row items-center gap-2">
+              <View class={herdrRowLayout().rowClass}>
                 <SettingsInput
                   value={herdrCmd()}
                   onChange={(e) => herdrCmd.set(e.value)}
                   placeholder={`在 ${herdrMachine() === "local" ? "本机" : herdrMachine()} 运行命令（如 claude 或 npm test）`}
                   accessibilityLabel="Herdr 运行命令"
-                  class="min-w-0 flex-1 font-mono"
+                  class={herdrRowLayout().inputClass}
                 />
                 <Button
                   variant="primary"
                   size="xs"
                   label="通过 hc 启动"
+                  class={herdrRowLayout().buttonClass}
                   disabled={!herdrCmd().trim() || integrationsBusy()}
                   onPress={() => {
                     const cmd = herdrCmd().trim();
