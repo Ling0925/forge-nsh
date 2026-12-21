@@ -426,10 +426,16 @@ describe("Reicon monochrome SVG icons", () => {
     assert.doesNotMatch(inlineIcons, /style\.color\s*=/, "inline-icon.ts must not override SVG foreground via style.color");
     assert.match(iconRegistry, /INLINE_ICON_NAMES/);
     assert.match(iconRegistry, /"inherit"/);
+    assert.match(iconRegistry, /const useInlineWeb = \(\) => platform\.os === "web" && isInlineIcon\(own\.name\);/);
+    assert.match(iconRegistry, /<If\s+when=\{useInlineWeb\(\)\}/);
+    assert.match(iconRegistry, /<InlineWebIcon[\s\S]*?name=\{own\.name as InlineIconName\}/);
     const webInlineBranch = iconRegistry.slice(
-      iconRegistry.indexOf('if (platform.os === "web" && isInlineIcon(own.name))'),
-      iconRegistry.indexOf("<Image"),
+      iconRegistry.indexOf("function InlineWebIcon"),
+      iconRegistry.indexOf("export function Icon"),
     );
+    assert.match(webInlineBranch, /const name = own\.name;/);
+    assert.match(webInlineBranch, /clearTimeout\(timer\)/);
+    assert.match(webInlineBranch, /onLayout=\{\(\) => \{[\s\S]*?own\.name[\s\S]*?mountInlineIcon\(hostId, name, metrics\(\)\.glyphSize\)/);
     assert.match(webInlineBranch, /metrics\(\)\.frameClass/);
     assert.match(webInlineBranch, /metrics\(\)\.glyphSize/);
     assert.doesNotMatch(webInlineBranch, /\bsize-6\b/, "web inline icon branch must not hardcode size-6");
@@ -443,7 +449,7 @@ describe("Reicon monochrome SVG icons", () => {
     }
   });
 
-  it("aligns sibling inline icon sizes in Inspector tabs and Sidebar top bar", async () => {
+  it("aligns sibling inline icon sizes across Inspector, Sidebar, FilesTab, Transcript, CenterHeader, and Composer", async () => {
     const inspector = await readFile(join(REPO_ROOT, "src/components/Inspector.tsx"), "utf8");
     assert.match(
       inspector,
@@ -461,6 +467,16 @@ describe("Reicon monochrome SVG icons", () => {
       /<Icon name="chevron-left" size="sm" tone="inherit" \/>/,
       "Sidebar top bar must render chevron-left at sm alongside sibling icons",
     );
+    assert.match(
+      sidebar,
+      /<Icon name="kanban" size="xs" tone=\{fleetCounts\(\)\.blocked > 0 \? "danger" : "inherit"\} \/>/,
+      "Sidebar compact mode row must render kanban at xs alongside compact tab icons",
+    );
+    assert.match(
+      sidebar,
+      /<Icon name="chevron-left" size="xs" tone="inherit" \/>/,
+      "Sidebar workspace carousel must render chevron-left at xs alongside chevron-right",
+    );
     for (const label of ["上一个工作区", "下一个工作区"]) {
       assert.match(
         sidebar,
@@ -468,27 +484,77 @@ describe("Reicon monochrome SVG icons", () => {
         `${label} must preserve accessible button sizing without clipping`,
       );
     }
+    const filesTab = await readFile(join(REPO_ROOT, "src/components/review/FilesTab.tsx"), "utf8");
+    assert.match(
+      filesTab,
+      /<Icon name="arrow-up" size="xs" tone=\{findResult\(\)\.count > 0 \? "default" : "disabled"\} \/>/,
+      "FilesTab search bar must render arrow-up at xs alongside arrow-down and close",
+    );
+    const transcript = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
+    assert.match(
+      transcript,
+      /<Icon name="arrow-up" size="sm" tone="muted" \/>/,
+      "Transcript search bar must render arrow-up at sm alongside arrow-down",
+    );
+    const centerHeader = await readFile(join(REPO_ROOT, "src/components/CenterHeader.tsx"), "utf8");
+    assert.match(
+      centerHeader,
+      /<Icon name="panel-left" size="sm" tone="inherit" \/>/,
+      "CenterHeader must render panel-left at sm alongside peer toolbar icons",
+    );
+    assert.match(
+      centerHeader,
+      /<Icon name="diff" size="sm" tone=\{hasDirtyChanges\(\) \|\| \(inspectorOpen\(\) && reviewTab\(\) === "changes"\) \? "default" : "inherit"\} \/>/,
+      "CenterHeader must render diff at sm alongside peer toolbar icons",
+    );
+    const composer = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+    assert.match(
+      composer,
+      /<Icon name="sliders" size="xs" tone=\{configOpen\(\) \? "default" : "inherit"\} \/>/,
+      "Composer config trigger must render sliders at xs alongside chevron-down and settings",
+    );
+    assert.match(
+      composer,
+      /<Icon\s+name="paperclip"\s+size="sm"\s+tone="inherit"\s*\/>/,
+      "Composer attachment button must render paperclip at sm alongside circular stop control",
+    );
+    assert.match(
+      composer,
+      /<Icon name="arrow-up" size="sm" tone=\{canSend\(\) \? "background" : "muted"\} \/>/,
+      "Composer submit button must render arrow-up at sm alongside circular stop control",
+    );
+    const pendingBoard = await readFile(join(REPO_ROOT, "src/components/PendingBoardDialog.tsx"), "utf8");
+    assert.match(
+      pendingBoard,
+      /<Icon name="kanban" size="md" tone="muted" \/>/,
+      "PendingBoardDialog heading must preserve kanban at md beside its level-2 heading",
+    );
   });
 
-  it("mountInlineIcon defaults to 24px, applies custom glyphSize, and updates existing SVGs on size change", async () => {
+  it("mountInlineIcon defaults to 24px, updates existing SVGs on size change, and replaces SVGs on name change", async () => {
     const mod = await import("../src/ui/inline-icon.ts");
     const children = [{ className: "nsh-run" }];
-    const attrs = new Map();
-    const createdSvg = {
-      attrs,
-      style: { display: "", width: "", height: "", flex: "", pointerEvents: "" },
-      innerHTML: "",
-      getAttribute(k) { return attrs.get(k) ?? null; },
-      setAttribute(k, v) { attrs.set(k, v); },
-      remove() {
-        const idx = children.indexOf(this);
-        if (idx >= 0) children.splice(idx, 1);
-      },
+    const createdSvgs = [];
+    const makeSvg = () => {
+      const attrs = new Map();
+      const svg = {
+        attrs,
+        style: { display: "", width: "", height: "", flex: "", pointerEvents: "" },
+        innerHTML: "",
+        getAttribute(k) { return attrs.get(k) ?? null; },
+        setAttribute(k, v) { attrs.set(k, v); },
+        remove() {
+          const idx = children.indexOf(this);
+          if (idx >= 0) children.splice(idx, 1);
+        },
+      };
+      createdSvgs.push(svg);
+      return svg;
     };
     const host = {
       querySelector(sel) {
         if (sel === "svg[data-nsh-icon]") {
-          return children.find((c) => c === createdSvg && attrs.has("data-nsh-icon")) ?? null;
+          return children.find((c) => typeof c.getAttribute === "function" && c.getAttribute("data-nsh-icon") !== null) ?? null;
         }
         return null;
       },
@@ -502,39 +568,56 @@ describe("Reicon monochrome SVG icons", () => {
       },
       createElementNS(_ns, _tag) {
         createCalls += 1;
-        return createdSvg;
+        return makeSvg();
       },
     };
     try {
       mod.mountInlineIcon("host-diff", "diff");
       assert.equal(children.length, 2);
       assert.equal(createCalls, 1);
+      const firstSvg = createdSvgs[0];
       assert.equal(children[0].className, "nsh-run");
-      assert.equal(createdSvg.getAttribute("stroke"), "currentColor");
-      assert.equal(createdSvg.getAttribute("stroke-width"), "1.5");
-      assert.equal(createdSvg.getAttribute("width"), "24");
-      assert.equal(createdSvg.getAttribute("height"), "24");
-      assert.equal(createdSvg.style.width, "24px");
-      assert.equal(createdSvg.style.height, "24px");
-      assert.equal("color" in createdSvg.style, false);
+      assert.equal(firstSvg.getAttribute("data-nsh-icon"), "diff");
+      assert.equal(firstSvg.getAttribute("stroke"), "currentColor");
+      assert.equal(firstSvg.getAttribute("stroke-width"), "1.5");
+      assert.equal(firstSvg.getAttribute("width"), "24");
+      assert.equal(firstSvg.getAttribute("height"), "24");
+      assert.equal(firstSvg.style.width, "24px");
+      assert.equal(firstSvg.style.height, "24px");
+      assert.equal("color" in firstSvg.style, false);
 
       // Re-rendering with a new glyphSize updates the existing SVG in place without recreating it.
       mod.mountInlineIcon("host-diff", "diff", 14);
       assert.equal(children.length, 2);
       assert.equal(createCalls, 1);
-      assert.equal(createdSvg.getAttribute("width"), "14");
-      assert.equal(createdSvg.getAttribute("height"), "14");
-      assert.equal(createdSvg.style.width, "14px");
-      assert.equal(createdSvg.style.height, "14px");
+      assert.equal(firstSvg.getAttribute("width"), "14");
+      assert.equal(firstSvg.getAttribute("height"), "14");
+      assert.equal(firstSvg.style.width, "14px");
+      assert.equal(firstSvg.style.height, "14px");
 
       // Subsequent resize updates again cleanly.
       mod.mountInlineIcon("host-diff", "diff", 16);
       assert.equal(children.length, 2);
       assert.equal(createCalls, 1);
-      assert.equal(createdSvg.getAttribute("width"), "16");
-      assert.equal(createdSvg.getAttribute("height"), "16");
-      assert.equal(createdSvg.style.width, "16px");
-      assert.equal(createdSvg.style.height, "16px");
+      assert.equal(firstSvg.getAttribute("width"), "16");
+      assert.equal(firstSvg.getAttribute("height"), "16");
+      assert.equal(firstSvg.style.width, "16px");
+      assert.equal(firstSvg.style.height, "16px");
+
+      // Changing the icon name removes the previous SVG and mounts the new glyph at the active glyphSize.
+      mod.mountInlineIcon("host-diff", "arrow-up", 14);
+      assert.equal(children.length, 2);
+      assert.equal(createCalls, 2);
+      const secondSvg = createdSvgs[1];
+      assert.notEqual(secondSvg, firstSvg);
+      assert.equal(children.includes(firstSvg), false);
+      assert.equal(children[1], secondSvg);
+      assert.equal(secondSvg.getAttribute("data-nsh-icon"), "arrow-up");
+      assert.equal(secondSvg.getAttribute("width"), "14");
+      assert.equal(secondSvg.getAttribute("height"), "14");
+      assert.equal(secondSvg.style.width, "14px");
+      assert.equal(secondSvg.style.height, "14px");
+      assert.notEqual(secondSvg.innerHTML, firstSvg.innerHTML);
     } finally {
       if (prevDoc === undefined) delete globalThis.document;
       else globalThis.document = prevDoc;
@@ -4486,6 +4569,8 @@ describe("Lifted draft stores and discard confirmation guards", () => {
 
     assert.doesNotMatch(filesTabSrc, /const editing = signal\(/);
     assert.doesNotMatch(filesTabSrc, /const editDraft = signal\(/);
+    assert.doesNotMatch(filesTabSrc, /\bediting\s*\(/);
+    assert.doesNotMatch(filesTabSrc, /\beditDraft\s*\(/);
     assert.match(filesTabSrc, /requestCloseFilePreview/);
     assert.match(filesTabSrc, /requestCancelFileEdit/);
     assert.match(filesTabSrc, /fileEditorDirty/);

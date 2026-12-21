@@ -266,7 +266,7 @@ export function ProjectDialog() {
         preferredMaxWidth: 560,
         preferredTopMargin: 40,
         preferredScrollMaxHeight: tight() ? 420 : 520,
-        chromeHeight: tight() ? 172 : 200,
+        chromeHeight: (tight() ? 172 : 200) + (localError() !== undefined ? (tight() ? 64 : 72) : 0),
       })}
     >
       {(modal) => (
@@ -283,6 +283,23 @@ export function ProjectDialog() {
             <Icon name="close" size="sm" tone="muted" />
           </Button>
         </View>
+
+        <If when={localError() !== undefined}>
+          <View class="flex-row items-start justify-between gap-2 rounded-(--radius-lg) border border-danger-border bg-danger-soft/50 px-3 py-2">
+            <Text class="min-w-0 flex-1 text-[13px] leading-5 text-danger-foreground" role="alert">
+              {localError()}
+            </Text>
+            <Button
+              variant="ghost"
+              size="icon"
+              class="size-6 min-h-6 shrink-0"
+              onPress={() => localError.set(undefined)}
+              accessibilityLabel="关闭错误提示"
+            >
+              <Icon name="close" size="xs" tone="danger" />
+            </Button>
+          </View>
+        </If>
 
         <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-5 px-0.5 pb-2 pt-0.5">
           <If when={browseTarget() !== undefined}>
@@ -582,11 +599,6 @@ export function ProjectDialog() {
             </View>
           </If>
 
-          <If when={localError() !== undefined}>
-            <Text class="text-[13px] leading-5 text-danger-foreground" role="alert">
-              {localError()}
-            </Text>
-          </If>
         </Scroll>
 
         <View class={`flex-row items-center justify-end gap-2 border-t border-border-subtle ${tight() ? "pt-3" : "pt-4"}`}>

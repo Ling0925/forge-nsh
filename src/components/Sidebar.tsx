@@ -1,7 +1,7 @@
-import { colorScheme, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { colorScheme, computed, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ariaQuickSettleThread } from "../copy";
-import { aggregateSessionChanges, attentionDotClass, workspaceDisplayName } from "../fleet";
+import { attentionDotClass, summarizeSessionDiffCounts, workspaceDisplayName } from "../fleet";
 import type { SessionSummary } from "../protocol";
 import { closePane, focusPane, setStageMode, stageMode, standalonePanes } from "../pty-store";
 import { gitThreadSummaries } from "../review-store";
@@ -68,7 +68,7 @@ import {
   resolveWorkspaceCardDiffStat,
   type SidebarQuickFilterMode,
 } from "../triage-model";
-import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu, SegmentedControl } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu, SegmentedControl, StatusMessage } from "../ui";
 
 function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   const att = attentionFor(session);
@@ -138,12 +138,12 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
   const isPinned = () => isSessionPinned(props.session.id);
   const hasDraft = () => draftSessionIds().has(props.session.id);
   const showLiveCue = () => attention().state === "blocked" || attention().state === "working";
-  const diffLabels = () => {
+  const diffLabels = computed(() => {
     const meta = threadMetaFor(props.session.id);
     const worktreePath = meta?.worktreePath;
     const worktreeSummary = worktreePath ? gitThreadSummaries()[worktreePath] : undefined;
     const snap = snapshots()[props.session.id];
-    const ownDiff = snap ? aggregateSessionChanges(snap) : undefined;
+    const ownDiff = snap ? summarizeSessionDiffCounts(snap) : undefined;
     const stat = resolveThreadRowDiffStat({
       isolation: meta?.isolation,
       worktreePath,
@@ -151,12 +151,12 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
       cardWorkspacePath: props.cardWorkspacePath,
       worktreeSummary,
       threadOwnChanges:
-        ownDiff && ownDiff.files.length > 0
+        ownDiff && ownDiff.fileCount > 0
           ? { added: ownDiff.added, removed: ownDiff.removed }
           : undefined,
     });
     return formatCompactDiffStat(stat);
-  };
+  });
   const titleText = () => props.session.title || "未命名线程";
 
   return (
@@ -439,7 +439,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
   };
 
   const rawGroups = () => sidebarThreadGroups();
-  const filteredGroups = () => {
+  const filteredGroups = computed(() => {
     const base = rawGroups();
     const attentionById: Record<string, SidebarAttentionState> = {};
     for (const bucket of [base.active, base.recent, base.older]) {
@@ -454,7 +454,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
       attentionById,
       draftSessionIds: draftSessionIds(),
     });
-  };
+  });
 
   const railWidth = signal(0);
   const effectiveRailWidth = () =>
@@ -620,7 +620,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            <Icon name="kanban" size="md" tone={fleetCounts().blocked > 0 ? "danger" : "inherit"} />
+            <Icon name="kanban" size="xs" tone={fleetCounts().blocked > 0 ? "danger" : "inherit"} />
             <Text class="text-[12px] font-medium leading-4 text-muted-foreground" style={{ numberOfLines: 1 }}>
               待处理 / 看板
             </Text>
@@ -688,7 +688,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
                       accessibilityLabel="上一个工作区"
                       class={`group ${props.compact ? "size-9 min-h-9" : "size-8 min-h-8"} items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
-                      <Icon name="chevron-left" size="md" tone="inherit" />
+                      <Icon name="chevron-left" size="xs" tone="inherit" />
                     </BaseButton>
                     <Text class={`${textClasses.stat} text-dim-foreground`}>
                       {currentCard()!.indexLabel}
@@ -945,7 +945,10 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           </View>
         </If>
 
-        <If when={filteredGroups().totalCount === 0 && (filteredGroups().isFiltered || standalonePanes().length === 0)}>
+        <StatusMessage
+          politeness="polite"
+          when={filteredGroups().totalCount === 0 && (filteredGroups().isFiltered || standalonePanes().length === 0)}
+        >
           <View class="items-start gap-2 px-2 py-3">
             <Text class="text-[12px] leading-4 text-dim-foreground">
               {filteredGroups().isFiltered ? "无匹配线程" : "当前工作区暂无线程"}
@@ -977,7 +980,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
               />
             </If>
           </View>
-        </If>
+        </StatusMessage>
       </Scroll>
 
       {/* 极简底栏：连接状态（离线支持一键重连） + 设置入口 */}
@@ -1007,14 +1010,15 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
           <View class={`size-2 shrink-0 rounded-full ${connectionDotClass()}`} />
-          <Text
-            class={`text-[12px] leading-4 ${
+          <StatusMessage
+            politeness="polite"
+            class="min-w-0 flex-1"
+            message={connectionSummary()}
+            textClass={`text-[12px] leading-4 ${
               connectionState() !== "online" ? "font-medium text-foreground" : "text-muted-foreground"
             }`}
-            style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-          >
-            {connectionSummary()}
-          </Text>
+            textStyle={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+          />
         </BaseButton>
         <Button
           ref={(el) => {

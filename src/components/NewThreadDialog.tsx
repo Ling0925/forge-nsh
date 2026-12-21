@@ -49,15 +49,21 @@ export function NewThreadDialog() {
   const selectedModels = signal<readonly string[]>([]);
   const localError = signal<string | undefined>();
   let titleInputRef: InputRef | undefined;
+  let repoRequestSeq = 0;
 
   const loadRepo = async (path: string) => {
-    if (!path) {
+    const requestSeq = ++repoRequestSeq;
+    const trimmedPath = path.trim();
+    if (!trimmedPath) {
       repoInfo.set(undefined);
+      baseRef.set("");
+      repoLoading.set(false);
       return;
     }
     repoLoading.set(true);
     try {
-      const info = await gitRepoInfo(path);
+      const info = await gitRepoInfo(trimmedPath);
+      if (requestSeq !== repoRequestSeq || !newThreadDialogOpen()) return;
       repoInfo.set(info);
       if (info.isGitRepo) {
         baseRef.set(info.branch || info.branches[0] || "HEAD");
@@ -66,14 +72,22 @@ export function NewThreadDialog() {
         if (isolation() === "worktree") isolation.set("shared");
       }
     } catch {
+      if (requestSeq !== repoRequestSeq || !newThreadDialogOpen()) return;
       repoInfo.set(undefined);
+      baseRef.set("");
     } finally {
-      repoLoading.set(false);
+      if (requestSeq === repoRequestSeq && newThreadDialogOpen()) {
+        repoLoading.set(false);
+      }
     }
   };
 
   effect(() => {
-    if (!newThreadDialogOpen()) return;
+    if (!newThreadDialogOpen()) {
+      repoRequestSeq += 1;
+      repoLoading.set(false);
+      return;
+    }
     const defaultProjId = newThreadDefaultProjectId();
     const defaultProj = projectById(defaultProjId);
     const defaultWs = defaultProj?.primaryWorkspace || newThreadDefaultWorkspace() || workspace() || allWorkspaces()[0] || "";
@@ -92,7 +106,14 @@ export function NewThreadDialog() {
     initialPrompt.set("");
     localError.set(undefined);
     isolation.set(defaultProj ? "shared" : "worktree");
-    if (defaultWs) void loadRepo(defaultWs);
+    if (defaultWs) {
+      void loadRepo(defaultWs);
+    } else {
+      repoRequestSeq += 1;
+      repoInfo.set(undefined);
+      baseRef.set("");
+      repoLoading.set(false);
+    }
     void refreshHerdr();
   });
 
@@ -170,7 +191,7 @@ export function NewThreadDialog() {
         preferredMaxWidth: 540,
         preferredTopMargin: isRegular() ? 32 : 16,
         preferredScrollMaxHeight: tight() ? 480 : 600,
-        chromeHeight: tight() ? 160 : 188,
+        chromeHeight: (tight() ? 160 : 188) + (localError() !== undefined ? (tight() ? 60 : 68) : 0),
       })}
     >
       {(modal) => (
@@ -184,6 +205,23 @@ export function NewThreadDialog() {
             <Icon name="close" size="sm" tone="muted" />
           </Button>
         </View>
+
+        <If when={localError() !== undefined}>
+          <View class="flex-row items-start justify-between gap-2 rounded-(--radius-lg) border border-danger-border bg-danger-soft/50 px-3 py-2">
+            <Text class="min-w-0 flex-1 text-[13px] leading-5 text-danger-foreground" role="alert">
+              {localError()}
+            </Text>
+            <Button
+              variant="ghost"
+              size="icon"
+              class="size-6 min-h-6 shrink-0"
+              onPress={() => localError.set(undefined)}
+              accessibilityLabel="关闭错误提示"
+            >
+              <Icon name="close" size="xs" tone="danger" />
+            </Button>
+          </View>
+        </If>
 
         <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-3.5 px-0.5 pb-3 pt-0.5">
         <View class="gap-2">
@@ -502,11 +540,6 @@ export function NewThreadDialog() {
           </View>
         </If>
 
-        <If when={localError() !== undefined}>
-          <Text class="text-[13px] leading-5 text-danger-foreground" role="alert">
-            {localError()}
-          </Text>
-        </If>
         </Scroll>
 
         <View class={`flex-row items-center justify-end gap-2 border-t border-border-subtle ${tight() ? "pt-3" : "pt-4"}`}>

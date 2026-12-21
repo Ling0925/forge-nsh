@@ -126,7 +126,7 @@ async function resolveFileParent(candidate, rootDir) {
 
 function assertOutsideGitMetadata(file, root) {
   if (relative(root, file).split(sep).includes(".git")) {
-    throw forbidden("Modifying .git is forbidden");
+    throw forbidden("Accessing .git is forbidden");
   }
 }
 
@@ -1032,9 +1032,12 @@ export function createGitService({
     const targetRaw = typeof dirPath === "string" && dirPath.trim()
       ? (isAbsolute(dirPath.trim()) ? dirPath.trim() : resolve(rootDir, dirPath.trim()))
       : rootDir;
-    if (!isInside(resolve(targetRaw), rootDir)) throw forbidden("Directory outside workspace");
+    const resolvedTarget = resolve(targetRaw);
+    if (!isInside(resolvedTarget, rootDir)) throw forbidden("Directory outside workspace");
+    assertOutsideGitMetadata(resolvedTarget, rootDir);
     const realTarget = await realpath(targetRaw);
     if (!isInside(realTarget, rootDir)) throw forbidden("Directory outside workspace");
+    assertOutsideGitMetadata(realTarget, rootDir);
     const entries = await readdir(realTarget, { withFileTypes: true });
     const items = [];
     for (const entry of entries) {
@@ -1064,8 +1067,10 @@ export function createGitService({
   async function readFilePreview({ rootPath, filePath }) {
     const rootDir = await resolveSafeDirectory(rootPath);
     const candidate = resolveFileCandidate(rootDir, filePath);
+    assertOutsideGitMetadata(candidate, rootDir);
     const realTarget = await realpath(candidate);
     if (realTarget === rootDir || !isInside(realTarget, rootDir)) throw forbidden("File outside workspace");
+    assertOutsideGitMetadata(realTarget, rootDir);
     const info = await stat(realTarget);
     if (!info.isFile()) throw new Error("Not a regular file");
     const maxBytes = 256 * 1024;
