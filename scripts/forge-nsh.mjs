@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import dgram from "node:dgram";
+import { createReadStream, promises as fsPromises } from "node:fs";
 import { chmod, mkdir, open, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { Agent as HttpAgent, createServer, request as httpRequest } from "node:http";
 import { networkInterfaces } from "node:os";
@@ -279,6 +280,150 @@ function isWithinRoot(candidate, rootReal) {
   return candidate === rootReal || candidate.startsWith(rootReal.endsWith(sep) ? rootReal : rootReal + sep);
 }
 
+function formatWeakEtag(size, mtimeMs, encoding) {
+  const mtime = Math.trunc(mtimeMs);
+  return encoding ? `W/"${size}-${mtime}-${encoding}"` : `W/"${size}-${mtime}"`;
+}
+
+function ifNoneMatchMatches(headerValue, etag) {
+  if (!headerValue || !etag) return false;
+  const trimmed = headerValue.trim();
+  if (trimmed === "*") return true;
+  const targetOpaque = etag.startsWith("W/") ? etag.slice(2) : etag;
+  let i = 0;
+  while (i < trimmed.length) {
+    while (i < trimmed.length && (trimmed[i] === " " || trimmed[i] === "\t" || trimmed[i] === ",")) i += 1;
+    if (i >= trimmed.length) break;
+    const start = i;
+    if (trimmed[i] === "*") {
+      i += 1;
+      while (i < trimmed.length && trimmed[i] !== ",") i += 1;
+      if (trimmed.slice(start, i).trim() === "*") return true;
+      continue;
+    }
+    if (trimmed[i] === "W" && trimmed[i + 1] === "/") i += 2;
+    if (trimmed[i] === "\"") {
+      const quoteStart = i;
+      i += 1;
+      while (i < trimmed.length && trimmed[i] !== "\"") i += 1;
+      if (i < trimmed.length && trimmed[i] === "\"") {
+        i += 1;
+        const opaque = trimmed.slice(quoteStart, i);
+        while (i < trimmed.length && (trimmed[i] === " " || trimmed[i] === "\t")) i += 1;
+        if (i === trimmed.length || trimmed[i] === ",") {
+          if (opaque === targetOpaque) return true;
+        }
+      }
+    }
+    while (i < trimmed.length && trimmed[i] !== ",") i += 1;
+  }
+  return false;
+}
+
+function acceptsEncoding(headerValue, encoding) {
+  if (!headerValue) return false;
+  for (const part of headerValue.split(",")) {
+    const [rawName, ...params] = part.trim().toLowerCase().split(";");
+    if (rawName.trim() !== encoding) continue;
+    const qParam = params.map((param) => param.trim()).find((param) => param.startsWith("q="));
+    if (qParam) {
+      const q = Number(qParam.slice(2));
+      if (Number.isFinite(q) && q <= 0) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+const staticAssetIndexCache = new Map();
+
+export async function buildStaticAssetIndex(appRoot) {
+  const rootReal = await fsPromises.realpath(appRoot);
+  const files = new Map();
+  const visitedDirs = new Set([rootReal]);
+
+  async function walk(dirPath, urlPrefix) {
+    const entries = await readdir(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      const entryPath = join(dirPath, entry.name);
+      const urlPath = `${urlPrefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        const dirReal = await fsPromises.realpath(entryPath).catch(() => undefined);
+        if (!dirReal || !isWithinRoot(dirReal, rootReal) || visitedDirs.has(dirReal)) continue;
+        visitedDirs.add(dirReal);
+        await walk(entryPath, urlPath);
+        continue;
+      }
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      const fileReal = await fsPromises.realpath(entryPath).catch(() => undefined);
+      if (!fileReal || !isWithinRoot(fileReal, rootReal)) continue;
+      const info = await stat(fileReal).catch(() => undefined);
+      if (!info) continue;
+      if (info.isDirectory()) {
+        if (!visitedDirs.has(fileReal)) {
+          visitedDirs.add(fileReal);
+          await walk(entryPath, urlPath);
+        }
+        continue;
+      }
+      if (!info.isFile()) continue;
+
+      const extension = extname(fileReal).toLowerCase();
+      const isHtml = extension === ".html";
+      const record = {
+        extension,
+        isHtml,
+        contentType: MIME[extension] ?? "application/octet-stream",
+        cacheControl: isHtml ? "no-cache" : "public, max-age=31536000, immutable",
+        identity: {
+          path: fileReal,
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+          etag: formatWeakEtag(info.size, info.mtimeMs),
+        },
+        br: undefined,
+        gzip: undefined,
+      };
+
+      if (extension !== ".br" && extension !== ".gz") {
+        for (const [encoding, suffix] of [["br", ".br"], ["gzip", ".gz"]]) {
+          const compressedReal = await fsPromises.realpath(fileReal + suffix).catch(() => undefined);
+          if (!compressedReal || !isWithinRoot(compressedReal, rootReal)) continue;
+          const compressed = await stat(compressedReal).catch(() => undefined);
+          if (compressed?.isFile()) {
+            record[encoding] = {
+              path: compressedReal,
+              size: compressed.size,
+              mtimeMs: compressed.mtimeMs,
+              encoding,
+              etag: formatWeakEtag(compressed.size, compressed.mtimeMs, encoding),
+            };
+          }
+        }
+      }
+
+      files.set(urlPath, record);
+    }
+  }
+
+  await walk(rootReal, "");
+  return { rootReal, files };
+}
+
+function getStaticAssetIndex(appRoot) {
+  let cached = staticAssetIndexCache.get(appRoot);
+  if (!cached) {
+    cached = buildStaticAssetIndex(appRoot).catch((error) => {
+      if (staticAssetIndexCache.get(appRoot) === cached) {
+        staticAssetIndexCache.delete(appRoot);
+      }
+      throw error;
+    });
+    staticAssetIndexCache.set(appRoot, cached);
+  }
+  return cached;
+}
+
 export async function serveStatic(request, response, pathname, appRoot, csp) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return writeError(response, 405, "Method not allowed", request);
@@ -293,50 +438,71 @@ export async function serveStatic(request, response, pathname, appRoot, csp) {
     return writeError(response, 400, "Invalid path", request);
   }
   const relative = decoded === "/" ? "/index.html" : decoded;
-  const rootReal = await realpath(appRoot);
-  const filePath = resolve(rootReal, `.${relative}`);
-  if (!isWithinRoot(filePath, rootReal)) {
+  const index = await getStaticAssetIndex(appRoot);
+  const filePath = resolve(index.rootReal, `.${relative}`);
+  if (!isWithinRoot(filePath, index.rootReal)) {
     return writeError(response, 403, "Invalid path", request);
   }
-  const fileReal = await realpath(filePath).catch(() => undefined);
-  if (!fileReal || !isWithinRoot(fileReal, rootReal)) {
+  const prefixLength = index.rootReal.endsWith(sep) ? index.rootReal.length : index.rootReal.length + 1;
+  const normalizedPath = filePath === index.rootReal
+    ? "/index.html"
+    : `/${filePath.slice(prefixLength).split(sep).join("/")}`;
+  const entry = index.files.get(normalizedPath);
+  if (!entry) {
     return writeError(response, 404, "Not found", request);
   }
-  const info = await stat(fileReal).catch(() => undefined);
-  if (!info?.isFile()) return writeError(response, 404, "Not found", request);
-
-  const extension = extname(fileReal).toLowerCase();
-  const type = MIME[extension] ?? "application/octet-stream";
-  let bodyPath = fileReal;
-  let bodySize = info.size;
-  const headers = {
-    ...securityHeaders(),
-    "Content-Type": type,
-    "Cache-Control": extension === ".html" ? "no-cache" : "public, max-age=31536000, immutable",
-    Vary: "Accept-Encoding",
-  };
-  if (extension === ".html") headers["Content-Security-Policy"] = csp;
 
   const accepted = request.headers["accept-encoding"] ?? "";
-  if (accepted.includes("br") || accepted.includes("gzip")) {
-    for (const [encoding, suffix] of [["br", ".br"], ["gzip", ".gz"]]) {
-      if (!accepted.includes(encoding)) continue;
-      const compressedReal = await realpath(fileReal + suffix).catch(() => undefined);
-      if (!compressedReal || !isWithinRoot(compressedReal, rootReal)) continue;
-      const compressed = await stat(compressedReal).catch(() => undefined);
-      if (compressed?.isFile()) {
-        bodyPath = compressedReal;
-        bodySize = compressed.size;
-        headers["Content-Encoding"] = encoding;
-        break;
-      }
-    }
+  let variant = entry.identity;
+  if (entry.br && acceptsEncoding(accepted, "br")) {
+    variant = entry.br;
+  } else if (entry.gzip && acceptsEncoding(accepted, "gzip")) {
+    variant = entry.gzip;
   }
-  headers["Content-Length"] = String(bodySize);
-  response.writeHead(200, headers);
-  if (request.method === "HEAD") return response.end();
-  const { createReadStream } = await import("node:fs");
-  createReadStream(bodyPath).on("error", () => response.destroy()).pipe(response);
+
+  const commonHeaders = {
+    ...securityHeaders(),
+    "Cache-Control": entry.cacheControl,
+    ETag: variant.etag,
+    Vary: "Accept-Encoding",
+  };
+  if (entry.isHtml) commonHeaders["Content-Security-Policy"] = csp;
+
+  if (ifNoneMatchMatches(request.headers["if-none-match"], variant.etag)) {
+    response.writeHead(304, commonHeaders);
+    return response.end();
+  }
+
+  const headers = {
+    ...commonHeaders,
+    "Content-Type": entry.contentType,
+    ...(variant.encoding ? { "Content-Encoding": variant.encoding } : {}),
+    "Content-Length": String(variant.size),
+  };
+  if (request.method === "HEAD") {
+    response.writeHead(200, headers);
+    return response.end();
+  }
+
+  const stream = createReadStream(variant.path);
+  stream.once("open", () => {
+    if (response.destroyed || response.writableEnded) {
+      stream.destroy();
+      return;
+    }
+    response.writeHead(200, headers);
+    stream.pipe(response);
+  });
+  stream.on("error", () => {
+    if (!response.headersSent) {
+      writeError(response, 404, "Not found", request);
+    } else {
+      response.destroy();
+    }
+  });
+  response.once("close", () => {
+    if (!stream.destroyed) stream.destroy();
+  });
 }
 
 function proxyHttp(request, response, target, core, agent) {
@@ -582,6 +748,7 @@ async function main() {
   const allowedOrigins = new Set([origin, ...(publicOrigin ? [publicOrigin.origin] : [])]);
   const csp = cspFor(authority, publicOrigin);
   const appRoot = devMode ? undefined : await packagedAppDir();
+  if (appRoot) await getStaticAssetIndex(appRoot);
   const serveJs = join(root, "vendor", "forge-core", "dist", "web", "serve.js");
   if (!await stat(serveJs).then((info) => info.isFile(), () => false)) {
     throw new Error("Forge Core is not built; run `npm run setup` or `npm run build`");
