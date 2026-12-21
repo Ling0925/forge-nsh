@@ -185,6 +185,8 @@ export type BusyAction =
   | "send"
   | "steer"
   | "queue"
+  | "queue_pause"
+  | "queue_cancel"
   | "cancel"
   | "approval_approve"
   | "approval_reject"
@@ -3176,8 +3178,9 @@ export async function archiveSession(sessionId: string, archived: boolean): Prom
   }
 }
 
-export async function forkSession(sessionId: string): Promise<void> {
-  if (isBusy("sessionOp") || connectionState() !== "online") return;
+export async function forkSession(sessionId: string): Promise<"ok" | "offline" | "busy" | "error"> {
+  if (connectionState() !== "online") return "offline";
+  if (isBusy("sessionOp")) return "busy";
   const startSeq = selectionGuardState.seq;
   setBusy("sessionOp", true);
   lastError.set(undefined);
@@ -3199,21 +3202,24 @@ export async function forkSession(sessionId: string): Promise<void> {
     }
     if (!canApplyAsyncSelection(startSeq, selectionGuardState)) {
       scheduleCoalescedSessionsRefresh();
-      return;
+      return "ok";
     }
     await selectSession(snapshot.id, { skipRefresh: true });
     if (canApplyAsyncSelection(selectionGuardState.seq, selectionGuardState)) {
       syncCarouselCardForSession(snapshot.id);
     }
+    return "ok";
   } catch (error) {
     lastError.set(errorText(error));
+    return "error";
   } finally {
     setBusy("sessionOp", false);
   }
 }
 
-export async function compactSession(sessionId: string): Promise<void> {
-  if (isBusy("sessionOp") || connectionState() !== "online") return;
+export async function compactSession(sessionId: string): Promise<"ok" | "offline" | "busy" | "error"> {
+  if (connectionState() !== "online") return "offline";
+  if (isBusy("sessionOp")) return "busy";
   setBusy("sessionOp", true);
   lastError.set(undefined);
   try {
@@ -3243,10 +3249,13 @@ export async function compactSession(sessionId: string): Promise<void> {
       if (shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
         sessionPageSyncState = completeSessionRequest(sessionPageSyncState, sessionId, req.snapshotVersion);
         lastError.set(errorText(readError));
+        return "error";
       }
     }
+    return "ok";
   } catch (error) {
     lastError.set(errorText(error));
+    return "error";
   } finally {
     setBusy("sessionOp", false);
   }
@@ -3653,7 +3662,8 @@ export async function enqueueActive(): Promise<void> {
 }
 
 export async function cancelQueuedInput(sessionId: string, inputId: string): Promise<void> {
-  if (connectionState() !== "online") return;
+  if (connectionState() !== "online" || isBusy("queue_cancel")) return;
+  setBusy("queue_cancel", true);
   const existingItem = (inputQueues()[sessionId]?.items ?? []).find((item) => item.inputId === inputId);
   const removedPrompt = existingItem?.input?.prompt?.trim() ?? "";
   try {
@@ -3677,17 +3687,22 @@ export async function cancelQueuedInput(sessionId: string, inputId: string): Pro
     });
   } catch (error) {
     lastError.set(errorText(error));
+  } finally {
+    setBusy("queue_cancel", false);
   }
 }
 
 export async function toggleInputQueuePause(sessionId: string): Promise<void> {
-  if (connectionState() !== "online") return;
+  if (connectionState() !== "online" || isBusy("queue_pause")) return;
+  setBusy("queue_pause", true);
   const paused = inputQueues()[sessionId]?.paused === true;
   try {
     const queue = await client.rpc<InputQueueSnapshot>(paused ? "resumeInputs" : "pauseInputs", { sessionId });
     inputQueues.set({ ...inputQueues(), [sessionId]: queue });
   } catch (error) {
     lastError.set(errorText(error));
+  } finally {
+    setBusy("queue_pause", false);
   }
 }
 
