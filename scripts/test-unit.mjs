@@ -21,8 +21,10 @@ import { createControlPlaneHandler } from "../server/control-routes.mjs";
 import { createControlSocket } from "../server/control-socket.mjs";
 import { createAllowedRoots, createFleetStore } from "../server/fleet-store.mjs";
 import {
+  assertOutsideGitMetadata,
   createGitService,
   createNulPathDecoder,
+  hasGitMetadataSegment,
   parseSafeHttpUrl,
   selectTopSearchMatches,
   toSearchEntry,
@@ -1496,6 +1498,100 @@ describe("Git/file and PTY workspace boundary", () => {
     await gitService.discardFile({ path: rootPath, filePath: "external-link" });
     await assert.rejects(lstat(join(rootPath, "external-link")), { code: "ENOENT" });
     assert.equal(await readFile(external, "utf8"), "unchanged");
+  });
+
+  it("rejects .git metadata directories, nested .git subdirectories, and symlinks to .git as file API rootPath", async (t) => {
+    const { launchWorkspace: rootPath, gitService } = await workspaceFixture(t, { repo: true });
+    const dotGitDir = join(rootPath, ".git");
+    const hooksDir = join(dotGitDir, "hooks");
+    await mkdir(hooksDir, { recursive: true });
+    const gitAlias = join(rootPath, "git-root-alias");
+    await symlink(dotGitDir, gitAlias);
+    const hooksAlias = join(rootPath, "git-hooks-alias");
+    await symlink(hooksDir, hooksAlias);
+    await writeFile(join(rootPath, ".gitignore"), "dist/\n");
+    await writeFile(join(rootPath, ".gitattributes"), "* text=auto\n");
+    await writeFile(join(rootPath, ".gitmodules"), "");
+
+    // Direct helper verification: rejects .git segments even when root itself is inside .git.
+    assert.equal(hasGitMetadataSegment(dotGitDir), true);
+    assert.equal(hasGitMetadataSegment(hooksDir), true);
+    assert.equal(hasGitMetadataSegment(join(rootPath, ".gitignore")), false);
+    assert.equal(hasGitMetadataSegment(join(rootPath, ".gitattributes")), false);
+    assert.equal(hasGitMetadataSegment(join(rootPath, ".gitmodules")), false);
+    assert.throws(
+      () => assertOutsideGitMetadata(join(dotGitDir, "HEAD"), dotGitDir),
+      { statusCode: 403, message: /Accessing \.git is forbidden/ },
+    );
+    assert.throws(
+      () => assertOutsideGitMetadata(join(hooksDir, "pre-commit"), hooksDir),
+      { statusCode: 403, message: /Accessing \.git is forbidden/ },
+    );
+    assert.doesNotThrow(() => assertOutsideGitMetadata(join(rootPath, ".gitignore"), rootPath));
+
+    // Service-level verification across all four file methods.
+    for (const badRoot of [dotGitDir, hooksDir, gitAlias, hooksAlias]) {
+      await assert.rejects(
+        gitService.listFiles({ rootPath: badRoot }),
+        { statusCode: 403, message: /Accessing \.git is forbidden/ },
+      );
+      await assert.rejects(
+        gitService.searchFiles({ rootPath: badRoot, query: "HEAD" }),
+        { statusCode: 403, message: /Accessing \.git is forbidden/ },
+      );
+      await assert.rejects(
+        gitService.readFilePreview({ rootPath: badRoot, filePath: "HEAD" }),
+        { statusCode: 403, message: /Accessing \.git is forbidden/ },
+      );
+      await assert.rejects(
+        gitService.writeFileContent({
+          rootPath: badRoot,
+          filePath: "forge-security-probe.txt",
+          content: "security-test-marker",
+        }),
+        { statusCode: 403, message: /Accessing \.git is forbidden/ },
+      );
+    }
+
+    // Control-plane HTTP verification across all five /api/git/files/* routes.
+    const handler = createControlPlaneHandler({ gitService, securityHeaders: () => ({}) });
+    for (const badRoot of [dotGitDir, hooksDir, gitAlias]) {
+      const listRes = await callControl(handler, "/api/git/files/list", { rootPath: badRoot });
+      assert.equal(listRes.status, 403);
+      assert.match(listRes.body.error, /Accessing \.git is forbidden/);
+
+      const searchRes = await callControl(handler, "/api/git/files/search", { rootPath: badRoot, query: "HEAD" });
+      assert.equal(searchRes.status, 403);
+      assert.match(searchRes.body.error, /Accessing \.git is forbidden/);
+
+      const indexRes = await callControl(handler, "/api/git/files/index", { rootPath: badRoot });
+      assert.equal(indexRes.status, 403);
+      assert.match(indexRes.body.error, /Accessing \.git is forbidden/);
+
+      const readRes = await callControl(handler, "/api/git/files/read", { rootPath: badRoot, filePath: "HEAD" });
+      assert.equal(readRes.status, 403);
+      assert.match(readRes.body.error, /Accessing \.git is forbidden/);
+
+      const writeRes = await callControl(handler, "/api/git/files/write", {
+        rootPath: badRoot,
+        filePath: "forge-security-probe.txt",
+        content: "security-test-marker",
+      });
+      assert.equal(writeRes.status, 403);
+      assert.match(writeRes.body.error, /Accessing \.git is forbidden/);
+    }
+
+    // Probe file must never have been created inside .git or .git/hooks.
+    await assert.rejects(lstat(join(dotGitDir, "forge-security-probe.txt")), { code: "ENOENT" });
+    await assert.rejects(lstat(join(hooksDir, "forge-security-probe.txt")), { code: "ENOENT" });
+
+    // Legitimate dotfiles starting with .git remain accessible.
+    assert.equal((await gitService.readFilePreview({ rootPath, filePath: ".gitignore" })).content, "dist/\n");
+    assert.equal((await gitService.readFilePreview({ rootPath, filePath: ".gitattributes" })).content, "* text=auto\n");
+    assert.equal((await gitService.readFilePreview({ rootPath, filePath: ".gitmodules" })).content, "");
+    const searchDotfiles = await gitService.searchFiles({ rootPath, query: ".git" });
+    assert.equal(searchDotfiles.files.includes(".gitignore"), true);
+    assert.equal(searchDotfiles.files.some((f) => f === ".git" || f.startsWith(".git/")), false);
   });
 
   it("does not let Git discover an unauthorized parent checkout", async (t) => {
