@@ -53,6 +53,7 @@ import { focusRingClass, motionClasses, textClasses } from "../theme";
 import { Button } from "../ui/button";
 import { Heading } from "../ui/heading";
 import { Icon, type IconName } from "../ui/icon";
+import { InlineConfirm } from "../ui/inline-confirm";
 import { Tab, TabPanel, Tabs } from "../ui/tabs";
 import { AgentsTab } from "./review/AgentsTab";
 import { ChangesTab } from "./review/ChangesTab";
@@ -98,6 +99,11 @@ function Fact(props: { label: string; value: string; tone?: FactTone; mono?: boo
 
 function InfoTab() {
   const exported = signal(false);
+  const confirmAction = signal<string | undefined>();
+  effect(() => {
+    activeSessionId();
+    confirmAction.set(undefined);
+  });
   effect(() => {
     const id = activeSessionId();
     if (inspectorOpen() && reviewTab() === "info" && connectionState() === "online") {
@@ -176,13 +182,17 @@ function InfoTab() {
             />
           </If>
           <If when={activeThreadMeta()?.worktreePath !== undefined}>
-            <Button
+            <InlineConfirm
+              armed={confirmAction() === `thread:${activeSessionId()}`}
+              onArmedChange={(armed) => confirmAction.set(armed ? `thread:${activeSessionId()}` : undefined)}
               variant="danger"
               size="xs"
               icon="trash"
               label="移除工作树"
+              confirmLabel="确认移除"
+              busy={isBusy("sessionOp")}
               disabled={isBusy("sessionOp")}
-              onPress={() => {
+              onConfirm={() => {
                 const id = activeSessionId();
                 if (id) void removeWorktreeForThread(id);
               }}
@@ -339,16 +349,20 @@ function InfoTab() {
                     </Text>
                   </View>
                   <If when={!isPrimary()}>
-                    <Button
+                    <InlineConfirm
+                      armed={confirmAction() === `worktree:${wt().path}`}
+                      onArmedChange={(armed) => confirmAction.set(armed ? `worktree:${wt().path}` : undefined)}
                       variant="ghost"
                       size="icon"
+                      confirmSize="xs"
+                      confirmLabel="确认移除"
+                      busy={gitActionBusy()}
                       disabled={gitActionBusy()}
-                      onPress={() => void removeRepoWorktree(wt().path)}
                       accessibilityLabel={ariaRemoveWorktree(wt().branch || wt().path)}
                       tooltip="移除工作树"
-                    >
-                      <Icon name="trash" size="xs" tone="danger" />
-                    </Button>
+                      triggerChildren={<Icon name="trash" size="xs" tone="danger" />}
+                      onConfirm={() => void removeRepoWorktree(wt().path)}
+                    />
                   </If>
                 </View>
               );

@@ -1,5 +1,5 @@
 import { effect, horizontalSizeClass, type InputRef, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Input, Toggle, ToggleGroup } from "nsh/base";
+import { Button as BaseButton, Toggle, ToggleGroup } from "nsh/base";
 import { ARIA_LABELS, ariaToggleModel } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { errorText } from "../format";
@@ -24,7 +24,7 @@ import {
   workspace,
 } from "../store";
 import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
-import { Badge, Button, Heading, Icon, ModalDialog, SegmentedControl } from "../ui";
+import { Badge, Button, FormField, FormInput, Heading, Icon, ModalDialog, SegmentedControl } from "../ui";
 
 const ISOLATION_OPTIONS: readonly { value: ThreadIsolation; label: string }[] = [
   { value: "worktree", label: "独立工作树" },
@@ -224,18 +224,21 @@ export function NewThreadDialog() {
         </If>
 
         <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-3.5 px-0.5 pb-3 pt-0.5">
-        <View class="gap-2">
-          <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">线程标题（可选）</Text>
-          <Input
-            ref={(el) => { titleInputRef = el; }}
-            autoFocus
-            value={title()}
-            onChange={(event) => title.set(event.value)}
-            placeholder="留空则根据首条消息自动命名"
-            accessibilityLabel="线程标题"
-            class={`${pillHeightClass()} rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
-          />
-        </View>
+        <FormField id="new-thread-title" label="线程标题（可选）">
+          {(field) => (
+            <FormInput
+              ref={(el) => { titleInputRef = el; }}
+              autoFocus
+              value={title()}
+              labelledBy={field.labelId}
+              describedBy={field.describedBy()}
+              onChange={(event) => title.set(event.value)}
+              placeholder="留空则根据首条消息自动命名"
+              accessibilityLabel="线程标题"
+              class="py-2"
+            />
+          )}
+        </FormField>
 
         <View class="gap-2">
           <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">执行引擎</Text>
@@ -323,13 +326,19 @@ export function NewThreadDialog() {
                   </ToggleGroup>
                 </Scroll>
                 <If when={targetMachine() !== "local"}>
-                  <Input
-                    value={remoteCommand()}
-                    onChange={(e) => remoteCommand.set(e.value)}
-                    placeholder="远程执行命令（如 claude、bash）"
-                    accessibilityLabel={ARIA_LABELS.remoteHerdrCommand}
-                    class={`${pillHeightClass()} rounded-(--radius) border border-input bg-background px-3 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
-                  />
+                  <FormField id="new-thread-remote-command" label="远程执行命令">
+                    {(field) => (
+                      <FormInput
+                        value={remoteCommand()}
+                        labelledBy={field.labelId}
+                        describedBy={field.describedBy()}
+                        onChange={(e) => remoteCommand.set(e.value)}
+                        placeholder="远程执行命令（如 claude、bash）"
+                        accessibilityLabel={ARIA_LABELS.remoteHerdrCommand}
+                        class="font-mono text-[12px] leading-4"
+                      />
+                    )}
+                  </FormField>
                 </If>
               </View>
             </If>
@@ -494,16 +503,19 @@ export function NewThreadDialog() {
             </View>
 
             <If when={modelsCount() === 1}>
-              <View class="min-w-0 gap-1.5">
-                <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">新建分支名（可选）</Text>
-                <Input
-                  value={branchName()}
-                  onChange={(event) => branchName.set(event.value)}
-                  placeholder="留空自动生成分支名"
-                  accessibilityLabel={ARIA_LABELS.newBranchName}
-                  class={`${pillHeightClass()} w-full rounded-(--radius) border border-input bg-background px-3 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
-                />
-              </View>
+              <FormField id="new-thread-branch-name" label="新建分支名（可选）">
+                {(field) => (
+                  <FormInput
+                    value={branchName()}
+                    labelledBy={field.labelId}
+                    describedBy={field.describedBy()}
+                    onChange={(event) => branchName.set(event.value)}
+                    placeholder="留空自动生成分支名"
+                    accessibilityLabel={ARIA_LABELS.newBranchName}
+                    class="font-mono text-[12px] leading-4"
+                  />
+                )}
+              </FormField>
             </If>
           </View>
         </If>
@@ -545,18 +557,21 @@ export function NewThreadDialog() {
         </If>
 
         <If when={engine() === "forge"}>
-          <View class="gap-1.5 pb-1">
-            <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">初始指令（可选）</Text>
-            <Input
-              multiline
-              value={initialPrompt()}
-              onChange={(event) => initialPrompt.set(event.value)}
-              placeholder="输入首条任务指令，创建后立即开始执行…"
-              accessibilityLabel={ARIA_LABELS.initialPrompt}
-              class="mb-0.5 min-h-[84px] w-full rounded-(--radius) border border-input bg-background px-3 py-2 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              style={{ minHeight: 84, maxHeight: 140 }}
-            />
-          </View>
+          <FormField id="new-thread-initial-prompt" label="初始指令（可选）" class="pb-1">
+            {(field) => (
+              <FormInput
+                multiline
+                value={initialPrompt()}
+                labelledBy={field.labelId}
+                describedBy={field.describedBy()}
+                onChange={(event) => initialPrompt.set(event.value)}
+                placeholder="输入首条任务指令，创建后立即开始执行…"
+                accessibilityLabel={ARIA_LABELS.initialPrompt}
+                class="mb-0.5 min-h-[84px] py-2"
+                style={{ minHeight: 84, maxHeight: 140 }}
+              />
+            )}
+          </FormField>
         </If>
 
         </Scroll>

@@ -12,6 +12,9 @@ registerHooks({
     if (specifier === "nsh") {
       return { url: "nsh-confirm-test-runtime:nsh", shortCircuit: true };
     }
+    if (specifier === "nsh/base") {
+      return { url: "nsh-confirm-test-runtime:nsh-base", shortCircuit: true };
+    }
     if (
       context.parentURL?.includes("/src/") &&
       specifier.startsWith(".") &&
@@ -105,8 +108,31 @@ export function batch(fn) {
   }
 }
 
+export function untracked(fn) {
+  const prev = activeObserver;
+  activeObserver = null;
+  try {
+    return fn();
+  } finally {
+    activeObserver = prev;
+  }
+}
+
+export function setTheme() {}
+export function setColorScheme() {}
+export function token(name) { return "var(--" + name + ")"; }
+export const colorScheme = signal("dark");
+export const horizontalSizeClass = signal("regular");
+export const Storage = { get: async () => null, set: async () => {}, remove: async () => {} };
 export const UrlScheme = { url: () => undefined };
 `,
+      };
+    }
+    if (url === "nsh-confirm-test-runtime:nsh-base") {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `export const AlertDialog = () => null;`,
       };
     }
     return nextLoad(url, context);
@@ -351,5 +377,215 @@ describe("Inline confirmation & expandable command preview UI contracts", () => 
     assert.match(approvalSrc, /const busyKey: BusyAction = approved \? "approval_approve" : "approval_reject";/);
     assert.match(approvalSrc, /setBusy\(busyKey, true\);/);
     assert.match(approvalSrc, /setBusy\(busyKey, false\);/);
+  });
+
+  it("guards InfoTab worktree removal controls with single-armed InlineConfirm and activeSessionId reset", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/Inspector.tsx"), "utf8");
+    const infoStart = src.indexOf("function InfoTab()");
+    const infoEnd = src.indexOf("const REVIEW_TABS:");
+    assert.ok(infoStart >= 0 && infoEnd > infoStart, "InfoTab must exist in Inspector.tsx");
+    const infoSrc = src.slice(infoStart, infoEnd);
+
+    assert.match(infoSrc, /const confirmAction = signal<string \| undefined>\(\);/);
+    assert.match(infoSrc, /effect\(\(\) => \{\s*activeSessionId\(\);\s*confirmAction\.set\(undefined\);\s*\}\);/);
+    assert.match(infoSrc, /armed=\{confirmAction\(\) === `thread:\$\{activeSessionId\(\)\}`\}/);
+    assert.match(infoSrc, /armed=\{confirmAction\(\) === `worktree:\$\{wt\(\)\.path\}`\}/);
+    assert.match(infoSrc, /onConfirm=\{\(\) => void removeRepoWorktree\(wt\(\)\.path\)\}/);
+    assert.doesNotMatch(infoSrc, /onPress=\{\(\) => void removeRepoWorktree/);
+    assert.doesNotMatch(infoSrc, /onPress=\{\(\) => \{[\s\S]{0,120}removeWorktreeForThread/);
+  });
+
+  it("guards TerminalDock and TerminalPane closePane controls with terminal-surface InlineConfirm", async () => {
+    const dockSrc = await readFile(join(REPO_ROOT, "src/components/terminal/TerminalDock.tsx"), "utf8");
+    assert.match(dockSrc, /const confirmClosePaneId = signal<string \| undefined>\(\);/);
+    assert.match(dockSrc, /effect\(\(\) => \{\s*focusedPaneId\(\);\s*confirmClosePaneId\.set\(undefined\);\s*\}\);/);
+    assert.match(dockSrc, /armed=\{confirmClosePaneId\(\) === focusedPane\(\)!\.id\}/);
+    assert.match(dockSrc, /surface="terminal"/);
+    assert.match(dockSrc, /onConfirm=\{\(\) => void closePane\(focusedPane\(\)!\.id\)\}/);
+    assert.doesNotMatch(dockSrc, /onPress=\{\(\) => void closePane/);
+
+    const paneSrc = await readFile(join(REPO_ROOT, "src/components/terminal/TerminalPane.tsx"), "utf8");
+    assert.match(paneSrc, /const confirmCloseArmed = signal\(false\);/);
+    assert.match(paneSrc, /effect\(\(\) => \{\s*props\.paneId;\s*confirmCloseArmed\.set\(false\);\s*\}\);/);
+    assert.match(paneSrc, /armed=\{confirmCloseArmed\(\)\}/);
+    assert.match(paneSrc, /surface="terminal"/);
+    assert.match(paneSrc, /onConfirm=\{\(\) => void closePane\(props\.paneId\)\}/);
+    assert.doesNotMatch(paneSrc, /onPress=\{\(\) => void closePane/);
+  });
+
+  it("guards Sidebar standalone terminal close with InlineConfirm (visible while armed) and routes menu worktree removal to modal", async () => {
+    const sidebarSrc = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
+    assert.match(sidebarSrc, /const confirmClosePaneId = signal<string \| undefined>\(\);/);
+    assert.match(sidebarSrc, /confirmClosePaneId\(\) === pane\(\)\.id\s*\?\s*"shrink-0 pr-1 opacity-100 pointer-events-auto"/);
+    assert.match(sidebarSrc, /armed=\{confirmClosePaneId\(\) === pane\(\)\.id\}/);
+    assert.match(sidebarSrc, /onConfirm=\{\(\) => void closePane\(pane\(\)\.id\)\}/);
+    assert.doesNotMatch(sidebarSrc, /onPress=\{\(\) => void closePane/);
+    assert.match(sidebarSrc, /onSelect: \(\) => removeWorktreeTargetSessionId\.set\(session\.id\)/);
+    assert.doesNotMatch(sidebarSrc, /removeWorktreeForThread/);
+
+    const headerSrc = await readFile(join(REPO_ROOT, "src/components/CenterHeader.tsx"), "utf8");
+    assert.match(headerSrc, /removeWorktreeTargetSessionId\.set\(id\)/);
+    assert.doesNotMatch(headerSrc, /removeWorktreeForThread/);
+  });
+
+  it("mounts RemoveWorktreeDialog in App.tsx and shows thread title, worktree path, active pane count, and effect in Dialogs.tsx", async () => {
+    const dialogsSrc = await readFile(join(REPO_ROOT, "src/components/Dialogs.tsx"), "utf8");
+    const appSrc = await readFile(join(REPO_ROOT, "App.tsx"), "utf8");
+
+    const dialogStart = dialogsSrc.indexOf("export function RemoveWorktreeDialog()");
+    assert.ok(dialogStart >= 0, "RemoveWorktreeDialog must be exported from Dialogs.tsx");
+    const dialogSrc = dialogsSrc.slice(dialogStart);
+
+    assert.match(dialogSrc, /open=\{removeWorktreeTargetSessionId\(\) !== undefined\}/);
+    assert.match(dialogSrc, /initialFocusRef=\{\(\) => cancelButtonRef\}/);
+    assert.match(dialogSrc, /panesForThread\(id\)\.length/);
+    assert.match(dialogSrc, /threadTitle\(\)/);
+    assert.match(dialogSrc, /worktreePath\(\)/);
+    assert.match(dialogSrc, /activePaneCount\(\)/);
+    assert.match(dialogSrc, /isPtyOnly\(\)/);
+    assert.match(dialogSrc, /await removeWorktreeForThread\(id\)/);
+
+    assert.match(appSrc, /RemoveWorktreeDialog/);
+    assert.match(appSrc, /<RemoveWorktreeDialog \/>/);
+  });
+});
+
+describe("Worktree removal toasts and modal registration", () => {
+  it("emits a primary toast on removeRepoWorktree success and a danger toast on failure", async () => {
+    const reviewStore = await import("../src/review-store.ts");
+    const toastMod = await import("../src/toast.ts");
+    const { gitActionBusy, gitActionError, gitActionMessage, gitRepoData, removeRepoWorktree } = reviewStore;
+    const { dismissToast, toasts } = toastMod;
+
+    for (const t of toasts()) dismissToast(t.id);
+    gitRepoData.set({
+      isGitRepo: true,
+      repoRoot: "/tmp/repo",
+      branches: ["main"],
+      worktrees: [
+        { path: "/tmp/repo", branch: "main" },
+        { path: "/tmp/repo/.worktrees/feat-a", branch: "feat-a" },
+      ],
+    });
+
+    const origFetch = globalThis.fetch;
+    try {
+      // Success path
+      globalThis.fetch = async (url) => {
+        if (String(url).includes("/api/git/worktree/remove")) {
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      };
+
+      const ok = await removeRepoWorktree("/tmp/repo/.worktrees/feat-a");
+      assert.equal(ok, true);
+      assert.equal(gitActionBusy(), false);
+      assert.equal(gitActionError(), undefined);
+      assert.match(gitActionMessage() ?? "", /已移除工作树 feat-a/);
+      const successToast = toasts().at(-1);
+      assert.ok(successToast, "expected a success toast from removeRepoWorktree");
+      assert.equal(successToast.tone, "primary");
+      assert.match(successToast.message, /已移除工作树 feat-a/);
+
+      // Failure path
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ error: "worktree has uncommitted changes" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+
+      const failed = await removeRepoWorktree("/tmp/repo/.worktrees/feat-a");
+      assert.equal(failed, false);
+      assert.equal(gitActionBusy(), false);
+      assert.match(gitActionError() ?? "", /worktree has uncommitted changes/);
+      const dangerToast = toasts().at(-1);
+      assert.ok(dangerToast, "expected a danger toast from failing removeRepoWorktree");
+      assert.equal(dangerToast.tone, "danger");
+      assert.match(dangerToast.message, /worktree has uncommitted changes/);
+    } finally {
+      globalThis.fetch = origFetch;
+      for (const t of toasts()) dismissToast(t.id);
+      gitRepoData.set(undefined);
+      gitActionError.set(undefined);
+      gitActionMessage.set(undefined);
+    }
+  });
+
+  it("registers removeWorktreeTargetSessionId in closeAllModals and emits toasts from removeWorktreeForThread", async () => {
+    const store = await import("../src/store.ts");
+    const toastMod = await import("../src/toast.ts");
+    const {
+      closeAllModals,
+      lastError,
+      removeWorktreeForThread,
+      removeWorktreeTargetSessionId,
+      threadMetaMap,
+    } = store;
+    const { dismissToast, toasts } = toastMod;
+
+    removeWorktreeTargetSessionId.set("sess-wt-1");
+    closeAllModals("removeWorktree");
+    assert.equal(removeWorktreeTargetSessionId(), "sess-wt-1");
+    closeAllModals();
+    assert.equal(removeWorktreeTargetSessionId(), undefined);
+
+    for (const t of toasts()) dismissToast(t.id);
+    threadMetaMap.set({
+      "sess-wt-1": {
+        sessionId: "sess-wt-1",
+        workspace: "/tmp/repo",
+        repoRoot: "/tmp/repo",
+        isolation: "worktree",
+        worktreePath: "/tmp/repo/.worktrees/wt-1",
+        branch: "feat/wt-1",
+        kind: "pty",
+        title: "Worktree Thread",
+      },
+    });
+
+    const origFetch = globalThis.fetch;
+    try {
+      // Failure path first (so thread meta remains intact for success path)
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ error: "git worktree remove failed" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+
+      const failRes = await removeWorktreeForThread("sess-wt-1");
+      assert.equal(failRes, false);
+      assert.match(lastError() ?? "", /git worktree remove failed/);
+      const errToast = toasts().at(-1);
+      assert.ok(errToast, "expected danger toast on removeWorktreeForThread failure");
+      assert.equal(errToast.tone, "danger");
+      assert.match(errToast.message, /移除工作树失败/);
+      assert.match(errToast.message, /git worktree remove failed/);
+
+      // Success path
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+
+      const okRes = await removeWorktreeForThread("sess-wt-1");
+      assert.equal(okRes, true);
+      const okToast = toasts().at(-1);
+      assert.ok(okToast, "expected primary toast on removeWorktreeForThread success");
+      assert.equal(okToast.tone, "primary");
+      assert.match(okToast.message, /已移除工作树 wt-1/);
+    } finally {
+      globalThis.fetch = origFetch;
+      for (const t of toasts()) dismissToast(t.id);
+      threadMetaMap.set({});
+      lastError.set(undefined);
+    }
   });
 });
