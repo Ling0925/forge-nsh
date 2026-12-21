@@ -422,6 +422,19 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
     assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false);
   });
 
+  it("memoizes CommandPalette rawItems, filtered, and activeHighlightId with computed and guards closed ARIA effect", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8");
+    assert.match(src, /import\s*\{[\s\S]*?\bcomputed\b[\s\S]*?\}\s*from\s*"nsh";/);
+    assert.match(src, /const rawItems = computed\(\(\):\s*CommandPaletteItemLike\[\]\s*=>\s*\{\s*if \(!commandPaletteOpen\(\)\) return \[\];/);
+    assert.match(src, /const filtered = computed\(\(\) => filterAndGroupCommandPaletteItems\(rawItems\(\), query\(\)\)\);/);
+    assert.match(src, /const activeHighlightId = computed\(\(\) => \{/);
+    assert.match(
+      src,
+      /effect\(\(\) => \{\s*const open = commandPaletteOpen\(\);\s*if \(!open\) \{\s*return combobox\.scheduleSync\(\{\s*open:\s*false,[\s\S]*?activeOptionId:\s*undefined,\s*options:\s*\[\],\s*\}\);\s*\}\s*const items = filtered\(\)\.flatItems;\s*const activeId = activeHighlightId\(\);/,
+    );
+    assert.doesNotMatch(src, /sections\.flatMap/);
+  });
+
   it("applies GeneralSettings theme changes immediately with clean persistence and preserves Settings accessibility contracts", async () => {
     const generalSrc = await readFile(join(REPO_ROOT, "src/components/settings/GeneralSettings.tsx"), "utf8");
     const settingsSrc = await readFile(join(REPO_ROOT, "src/components/Settings.tsx"), "utf8");
@@ -500,7 +513,8 @@ describe("Modal error propagation & busy states", () => {
     assert.match(dialogsSrc, /busy=\{submitting\(\) \|\| isBusy\("create"\)\}/);
     assert.match(dialogsSrc, /await renameSession\(id, title\);\s*close\(\);/);
     assert.match(dialogsSrc, /busy=\{submitting\(\) \|\| isBusy\("sessionOp"\)\}/);
-    assert.equal((dialogsSrc.match(/role="alert"/g) ?? []).length >= 2, true, "Both WorkspaceBrowserDialog and RenameThreadDialog must render role=alert");
+    assert.match(dialogsSrc, /role="alert"/, "WorkspaceBrowserDialog must render role=alert");
+    assert.match(dialogsSrc, /<FormField[\s\S]*?error=\{localError\(\)\}/, "RenameThreadDialog must delegate role=alert error rendering to FormField");
     assert.equal(/\btext-primary(?!-foreground)\b/.test(dialogsSrc), false);
   });
 

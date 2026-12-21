@@ -100,12 +100,17 @@ function ToastRow(props: { item: ToastItem }) {
   );
 }
 
-export function ToastHost(props: { bannerVisible?: boolean; settingsOpen?: boolean }) {
+export function ToastHost(props: {
+  bannerVisible?: boolean;
+  blockedBannerVisible?: boolean;
+  settingsOpen?: boolean;
+}) {
   const isRegular = () => horizontalSizeClass() === "regular";
   const topClass = () =>
     resolveToastHostTopClass({
       isRegular: isRegular(),
       bannerVisible: Boolean(props.bannerVisible),
+      blockedBannerVisible: Boolean(props.blockedBannerVisible),
       settingsOpen: Boolean(props.settingsOpen),
     });
   return (

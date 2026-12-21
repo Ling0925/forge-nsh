@@ -167,6 +167,7 @@ export const AlertDialog = {
   },
 });
 
+const nsh = await import("nsh");
 const shellLayout = await import("../src/shell-layout.ts");
 const store = await import("../src/store.ts");
 const toast = await import("../src/toast.ts");
@@ -230,6 +231,62 @@ describe("shell-layout.ts pure-TS contracts", () => {
     assert.equal(
       shellLayout.resolveToastHostTopClass({ isRegular: false, bannerVisible: true, settingsOpen: true }),
       "top-36",
+    );
+    // Compact blocked-attention banner offsets apply across both narrow regular (<900px) and compact sizeClass when settings are closed.
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({
+        isRegular: true,
+        bannerVisible: false,
+        settingsOpen: false,
+        blockedBannerVisible: true,
+      }),
+      "top-24",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({
+        isRegular: true,
+        bannerVisible: true,
+        settingsOpen: false,
+        blockedBannerVisible: true,
+      }),
+      "top-36",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({
+        isRegular: false,
+        bannerVisible: false,
+        settingsOpen: false,
+        blockedBannerVisible: true,
+      }),
+      "top-24",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({
+        isRegular: false,
+        bannerVisible: true,
+        settingsOpen: false,
+        blockedBannerVisible: true,
+      }),
+      "top-36",
+    );
+    // Settings header offsets remain unchanged when settingsOpen is true.
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({
+        isRegular: true,
+        bannerVisible: false,
+        settingsOpen: true,
+        blockedBannerVisible: true,
+      }),
+      "top-14",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({
+        isRegular: false,
+        bannerVisible: false,
+        settingsOpen: true,
+        blockedBannerVisible: true,
+      }),
+      "top-28",
     );
   });
 
@@ -516,6 +573,82 @@ describe("Runtime store & Settings close-guard behavior", () => {
       toast.clearAllToasts();
     }
   });
+
+  it("enforces mutual exclusion for compact overlay drawers while preserving docked wide behavior", () => {
+    const prevWidth = store.viewportWidth();
+    const prevSizeClass = nsh.horizontalSizeClass();
+    try {
+      // Narrow regular viewport (<900px): dockSidebar=false, dockInspector=false.
+      nsh.horizontalSizeClass.set("regular");
+      store.viewportWidth.set(760);
+      store.sidebarOpen.set(true);
+      store.inspectorOpen.set(false);
+
+      // Opening inspector via openReview closes sidebarOpen.
+      store.openReview("changes");
+      assert.equal(store.inspectorOpen(), true);
+      assert.equal(store.sidebarOpen(), false);
+
+      // Opening sidebar via openSidebarDrawer closes inspectorOpen.
+      store.openSidebarDrawer();
+      assert.equal(store.sidebarOpen(), true);
+      assert.equal(store.inspectorOpen(), false);
+
+      // Toggling inspector open closes sidebarOpen.
+      store.toggleInspectorDrawer();
+      assert.equal(store.inspectorOpen(), true);
+      assert.equal(store.sidebarOpen(), false);
+
+      // Toggling sidebar open closes inspectorOpen.
+      store.toggleSidebarDrawer();
+      assert.equal(store.sidebarOpen(), true);
+      assert.equal(store.inspectorOpen(), false);
+
+      // Toggling sidebar closed leaves both closed.
+      store.toggleSidebarDrawer();
+      assert.equal(store.sidebarOpen(), false);
+      assert.equal(store.inspectorOpen(), false);
+
+      // Compact sizeClass: closeAllModals closes both sidebarOpen and inspectorOpen.
+      nsh.horizontalSizeClass.set("compact");
+      store.viewportWidth.set(390);
+      store.sidebarOpen.set(true);
+      store.inspectorOpen.set(true);
+      store.closeAllModals("commandPalette");
+      assert.equal(store.sidebarOpen(), false);
+      assert.equal(store.inspectorOpen(), false);
+
+      // Medium viewport (900-1199px regular): dockSidebar=true, dockInspector=false.
+      // closeAllModals closes undocked inspector overlay.
+      nsh.horizontalSizeClass.set("regular");
+      store.viewportWidth.set(1024);
+      store.sidebarCollapsed.set(false);
+      store.inspectorOpen.set(true);
+      store.closeAllModals("quickOpen");
+      assert.equal(store.inspectorOpen(), false);
+      assert.equal(store.sidebarCollapsed(), false);
+
+      // Wide viewport (>=1200px regular): dockSidebar=true, dockInspector=true.
+      // Docked sidebar and inspector operate independently and closeAllModals preserves docked inspector.
+      store.viewportWidth.set(1440);
+      store.sidebarCollapsed.set(false);
+      store.inspectorOpen.set(true);
+      store.toggleSidebarDrawer();
+      assert.equal(store.sidebarCollapsed(), true);
+      assert.equal(store.inspectorOpen(), true);
+      store.openSidebarDrawer();
+      assert.equal(store.sidebarCollapsed(), false);
+      assert.equal(store.inspectorOpen(), true);
+      store.closeAllModals("commandPalette");
+      assert.equal(store.inspectorOpen(), true);
+    } finally {
+      store.sidebarOpen.set(false);
+      store.sidebarCollapsed.set(false);
+      store.inspectorOpen.set(false);
+      store.viewportWidth.set(prevWidth);
+      nsh.horizontalSizeClass.set(prevSizeClass);
+    }
+  });
 });
 
 describe("Shell ConnectionBanner, ToastHost, Settings, and Composer wiring contracts", () => {
@@ -532,14 +665,23 @@ describe("Shell ConnectionBanner, ToastHost, Settings, and Composer wiring contr
     assert.match(appBody, /<ConnectionBanner\b/);
     assert.match(appBody, /<ToastHost\b/);
     assert.match(appBody, /shouldShowConnectionBanner\(/);
+    assert.match(appBody, /blockedBannerVisible=\{blockedBannerVisible\(\)\}/);
+    assert.match(
+      workbenchBody,
+      /effect\(\(\) => \{\s*if \(!dockSidebar\(\) && sidebarOpen\(\) && inspectorOpen\(\)\) \{\s*sidebarOpen\.set\(false\);\s*\}\s*\}\);/,
+    );
+    assert.match(workbenchBody, /"mod\+b":\s*\(\) => toggleSidebarDrawer\(\)/);
+    assert.match(workbenchBody, /"mod\+shift\+r":\s*\(\) => toggleInspectorDrawer\(\)/);
   });
 
   it("wires ConnectionBanner, ToastHost, Settings, and Composer cleanly and obeys DESIGN.md guardrails", async () => {
-    const [bannerSrc, toastHostSrc, settingsSrc, composerSrc] = await Promise.all([
+    const [bannerSrc, toastHostSrc, settingsSrc, composerSrc, centerHeaderSrc, commandPaletteSrc] = await Promise.all([
       readFile(join(REPO_ROOT, "src/components/ConnectionBanner.tsx"), "utf8"),
       readFile(join(REPO_ROOT, "src/components/ToastHost.tsx"), "utf8"),
       readFile(join(REPO_ROOT, "src/components/Settings.tsx"), "utf8"),
       readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/CenterHeader.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8"),
     ]);
 
     // ConnectionBanner
@@ -552,7 +694,14 @@ describe("Shell ConnectionBanner, ToastHost, Settings, and Composer wiring contr
 
     // ToastHost
     assert.match(toastHostSrc, /resolveToastHostTopClass\(/);
+    assert.match(toastHostSrc, /blockedBannerVisible:\s*Boolean\(props\.blockedBannerVisible\)/);
     assert.match(toastHostSrc, /if \(outcome !== false\) dismissToast\(props\.item\.id\)/);
+
+    // CenterHeader & CommandPalette route drawer toggles through centralized store helpers
+    assert.match(centerHeaderSrc, /openSidebarDrawer\(\)/);
+    assert.match(centerHeaderSrc, /toggleInspectorDrawer\(\)/);
+    assert.match(commandPaletteSrc, /id === "action:toggle-review"\)\s*toggleInspectorDrawer\(\)/);
+    assert.match(commandPaletteSrc, /id === "action:toggle-sidebar"\)\s*toggleSidebarDrawer\(\)/);
 
     // Settings
     assert.match(settingsSrc, /resolveSettingsUnavailableAction\(/);

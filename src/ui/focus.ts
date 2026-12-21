@@ -496,22 +496,48 @@ export function buildSelectSearchClass(extraClass?: string): string {
   );
 }
 
+export type SplitPanelAxis = "horizontal" | "vertical";
+export type SplitPanelTone = "default" | "terminal";
+
+export interface ResizeHandleClassOptions {
+  readonly tone?: SplitPanelTone;
+  readonly extraClass?: string;
+}
+
+export interface ResizeHandleThumbClassOptions {
+  readonly axis?: SplitPanelAxis;
+  readonly tone?: SplitPanelTone;
+  readonly extraClass?: string;
+}
+
 /** Builds the `ResizablePanelGroup` splitter handle track class list with focus-visible affordance. */
-export function buildResizeHandleClass(extraClass?: string): string {
+export function buildResizeHandleClass(options?: string | ResizeHandleClassOptions): string {
+  const normalized: ResizeHandleClassOptions =
+    typeof options === "string" ? { extraClass: options } : (options ?? {});
+  const trackClass = normalized.tone === "terminal"
+    ? "bg-terminal-border group-hover:bg-terminal-muted group-active:bg-primary focus-visible:bg-ring"
+    : "bg-border-subtle group-hover:bg-border-strong group-active:bg-primary focus-visible:bg-ring";
   return joinClasses(
-    "bg-border-subtle group-hover:bg-border-strong group-active:bg-primary focus-visible:bg-ring",
+    trackClass,
     MOTION_COLOR_CLASS,
     FOCUS_RING_CLASS,
-    extraClass,
+    normalized.extraClass,
   );
 }
 
 /** Builds the `ResizablePanelGroup` splitter thumb class list that reveals on hover or keyboard focus. */
-export function buildResizeHandleThumbClass(extraClass?: string): string {
+export function buildResizeHandleThumbClass(options?: string | ResizeHandleThumbClassOptions): string {
+  const normalized: ResizeHandleThumbClassOptions =
+    typeof options === "string" ? { extraClass: options } : (options ?? {});
+  const sizeClass = normalized.axis === "vertical" ? "w-6 h-[3px]" : "h-6 w-[3px]";
+  const colorClass = normalized.tone === "terminal" ? "bg-terminal-muted" : "bg-muted-foreground";
   return joinClasses(
-    "h-6 w-[3px] rounded-full bg-muted-foreground opacity-0 group-hover:opacity-40 group-focus-visible:opacity-100",
+    sizeClass,
+    "rounded-full",
+    colorClass,
+    "opacity-0 group-hover:opacity-40 group-focus-visible:opacity-100",
     MOTION_OPACITY_CLASS,
-    extraClass,
+    normalized.extraClass,
   );
 }
 
