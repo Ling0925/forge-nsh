@@ -1,5 +1,5 @@
 import { Clipboard, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, DiffView, type DiffLineRange, type DiffViewClasses, type DiffViewRef, type DiffViewStyles, Input } from "nsh/base";
+import { Button as BaseButton, DiffView, type DiffLineRange, type DiffViewClasses, type DiffViewRef, type DiffViewStyles } from "nsh/base";
 import {
   ARIA_LABELS,
   ariaCiteLines,
@@ -75,7 +75,7 @@ import {
 } from "../../store";
 import { focusRingClass, motionClasses, reactiveToken, textClasses } from "../../theme";
 import { parseSafeHttpUrl } from "../../transcript-actions";
-import { Badge, Button, CascadeMenu, type CascadeMenuItem, EmptyState, Icon, InlineConfirm, SegmentedControl, type SegmentedOption } from "../../ui";
+import { Badge, Button, CascadeMenu, type CascadeMenuItem, EmptyState, FormField, FormInput, Icon, InlineConfirm, SegmentedControl, type SegmentedOption } from "../../ui";
 
 function outboxKindLabel(kind: string): string {
   switch (kind) {
@@ -952,30 +952,38 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
 
           <If when={prFormOpen()}>
             <View class="gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft p-3">
-              <Input
-                value={prTitle()}
-                onChange={(e) => prTitle.set(e.value)}
-                placeholder={activeSnapshot()?.title || "PR 标题"}
-                accessibilityLabel="PR 标题"
-                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[13px] leading-4 text-foreground placeholder:text-dim-foreground"
-              />
-              <Input
-                multiline
-                value={prBody()}
-                onChange={(e) => prBody.set(e.value)}
-                placeholder="PR 变更说明（可选）…"
-                accessibilityLabel="PR 描述"
-                class="rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
-                style={{ minHeight: 56, maxHeight: 110 }}
-              />
-              <View class="flex-row items-center gap-2">
-                <Input
-                  value={prBase()}
-                  onChange={(e) => prBase.set(e.value)}
-                  placeholder="目标分支（默认）"
-                  accessibilityLabel="PR 目标分支"
-                  class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
+              <FormField label="PR 标题" density="compact">
+                <FormInput
+                  size="compact"
+                  value={prTitle()}
+                  onChange={(e) => prTitle.set(e.value)}
+                  placeholder={activeSnapshot()?.title || "PR 标题"}
+                  accessibilityLabel="PR 标题"
+                  class="text-[13px]"
                 />
+              </FormField>
+              <FormField label="PR 描述" density="compact">
+                <FormInput
+                  size="compact"
+                  multiline
+                  value={prBody()}
+                  onChange={(e) => prBody.set(e.value)}
+                  placeholder="PR 变更说明（可选）…"
+                  accessibilityLabel="PR 描述"
+                  style={{ minHeight: 56, maxHeight: 110 }}
+                />
+              </FormField>
+              <View class="flex-row items-end gap-2">
+                <FormField label="PR 目标分支" density="compact" class="min-w-0 flex-1">
+                  <FormInput
+                    size="compact"
+                    value={prBase()}
+                    onChange={(e) => prBase.set(e.value)}
+                    placeholder="目标分支（默认）"
+                    accessibilityLabel="PR 目标分支"
+                    class="font-mono"
+                  />
+                </FormField>
                 <Button
                   variant={prDraft() ? "secondary" : "ghost"}
                   size="xs"
@@ -995,15 +1003,18 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
           </If>
 
           <If when={newBranchOpen()}>
-            <View class="flex-row items-center gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft p-2.5">
-              <Input
-                value={newBranchName()}
-                onChange={(e) => newBranchName.set(e.value)}
-                onSubmit={() => { if (newBranchName().trim()) void submitNewBranch(); }}
-                placeholder="输入新分支名，例如 feat/xxx"
-                accessibilityLabel="新分支名称"
-                class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
-              />
+            <View class="flex-row items-end gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft p-2.5">
+              <FormField label="新分支名称" density="compact" class="min-w-0 flex-1">
+                <FormInput
+                  size="compact"
+                  value={newBranchName()}
+                  onChange={(e) => newBranchName.set(e.value)}
+                  onSubmit={() => { if (newBranchName().trim()) void submitNewBranch(); }}
+                  placeholder="输入新分支名，例如 feat/xxx"
+                  accessibilityLabel="新分支名称"
+                  class="font-mono"
+                />
+              </FormField>
               <Button
                 variant="primary"
                 size="xs"
@@ -1014,16 +1025,19 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
             </View>
           </If>
 
-          <View class="flex-row items-center gap-2">
-            <Input
-              value={commitMsg()}
-              onChange={(event) => commitMsg.set(event.value)}
-              onSubmit={() => { if (commitMsg().trim()) void submitCommit(); }}
-              placeholder="输入提交信息…"
-              accessibilityLabel="提交信息"
-              class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[13px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              style={{ minHeight: isRegular() ? 32 : 36 }}
-            />
+          <View class="flex-row items-end gap-2">
+            <FormField label="提交信息" density="compact" class="min-w-0 flex-1">
+              <FormInput
+                size="compact"
+                value={commitMsg()}
+                onChange={(event) => commitMsg.set(event.value)}
+                onSubmit={() => { if (commitMsg().trim()) void submitCommit(); }}
+                placeholder="输入提交信息…"
+                accessibilityLabel="提交信息"
+                class="text-[13px]"
+                style={{ minHeight: isRegular() ? 32 : 36 }}
+              />
+            </FormField>
             <Button
               variant="ghost"
               size="icon"

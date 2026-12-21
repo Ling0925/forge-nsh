@@ -71,41 +71,60 @@ function normalizeMachines(raw) {
  */
 export async function createHerdrBridge({ ptyManager }) {
   const hcBin = await findBinary("hc");
+  let statusPromise;
+  let terminalsInFlight;
+  let machinesInFlight;
 
   async function status() {
     if (!hcBin) {
       return { available: false, binary: undefined, version: undefined };
     }
-    const ver = await runHc(hcBin, ["--version"], 4000);
-    return {
-      available: true,
-      binary: hcBin,
-      version: ver.ok ? ver.stdout.trim() : undefined,
-    };
+    if (!statusPromise) {
+      statusPromise = runHc(hcBin, ["--version"], 4000).then((ver) => ({
+        available: true,
+        binary: hcBin,
+        version: ver.ok ? ver.stdout.trim() : undefined,
+      }));
+    }
+    return { ...(await statusPromise) };
   }
 
   async function listTerminals() {
     if (!hcBin) return { available: false, terminals: [] };
-    const res = await runHc(hcBin, ["ls", "--all", "--json"], 8000);
-    if (!res.ok) {
-      return { available: true, terminals: [], error: (res.stderr || res.stdout).trim() || "hc ls failed" };
+    if (!terminalsInFlight) {
+      terminalsInFlight = (async () => {
+        const res = await runHc(hcBin, ["ls", "--all", "--json"], 8000);
+        if (!res.ok) {
+          return { available: true, terminals: [], error: (res.stderr || res.stdout).trim() || "hc ls failed" };
+        }
+        return {
+          available: true,
+          terminals: normalizeTerminals(tryJson(res.stdout, [])),
+        };
+      })().finally(() => {
+        terminalsInFlight = undefined;
+      });
     }
-    return {
-      available: true,
-      terminals: normalizeTerminals(tryJson(res.stdout, [])),
-    };
+    return terminalsInFlight;
   }
 
   async function listMachines() {
     if (!hcBin) return { available: false, machines: [] };
-    const res = await runHc(hcBin, ["machine", "ls", "--json"], 8000);
-    if (!res.ok) {
-      return { available: true, machines: [], error: (res.stderr || res.stdout).trim() || "hc machine ls failed" };
+    if (!machinesInFlight) {
+      machinesInFlight = (async () => {
+        const res = await runHc(hcBin, ["machine", "ls", "--json"], 8000);
+        if (!res.ok) {
+          return { available: true, machines: [], error: (res.stderr || res.stdout).trim() || "hc machine ls failed" };
+        }
+        return {
+          available: true,
+          machines: normalizeMachines(tryJson(res.stdout, [])),
+        };
+      })().finally(() => {
+        machinesInFlight = undefined;
+      });
     }
-    return {
-      available: true,
-      machines: normalizeMachines(tryJson(res.stdout, [])),
-    };
+    return machinesInFlight;
   }
 
   async function runTerminal({ command, argv, machine, task }) {

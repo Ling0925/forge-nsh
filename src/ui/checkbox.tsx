@@ -15,6 +15,7 @@ export function Checkbox(props: UiCheckboxProps) {
   return (
     <BaseCheckbox
       {...rest}
+      accessibilityLabel={rest.accessibilityLabel ?? own.label}
       class={`flex-row items-center gap-2 rounded-(--radius) ${
         horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
       } ${motionClasses.color} ${focusRingClass} ${own.class ?? ""}`}

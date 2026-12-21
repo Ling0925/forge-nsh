@@ -2,6 +2,7 @@ import { colorScheme, computed, horizontalSizeClass, Scroll, signal, Text, View,
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ariaQuickSettleThread, attentionLabelZh } from "../copy";
 import { summarizeSessionDiffCounts, workspaceDisplayName } from "../fleet";
+import { resolveEffectiveStageMode } from "../header-model";
 import type { SessionSummary } from "../protocol";
 import { closePane, focusPane, setStageMode, stageMode, standalonePanes } from "../pty-store";
 import { gitThreadSummaries } from "../review-store";
@@ -13,6 +14,7 @@ import {
   attentionFor,
   botCounts,
   botOpening,
+  canHover,
   canNavigateBack,
   canNavigateForward,
   clearActiveSessionToEmptyWorkbench,
@@ -68,7 +70,7 @@ import {
   resolveWorkspaceCardDiffStat,
   type SidebarQuickFilterMode,
 } from "../triage-model";
-import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu, SegmentedControl, StatusIndicator, StatusMessage } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Disclosure, Icon, registerFocusTarget, RowContextMenu, SegmentedControl, StatusIndicator, StatusMessage } from "../ui";
 
 function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   const att = attentionFor(session);
@@ -135,6 +137,7 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
   const selected = () => activeSessionId() === props.session.id;
   const attention = () => attentionFor(props.session);
   const isRegular = () => !props.compact && horizontalSizeClass() === "regular";
+  const menuOpen = signal(false);
   const isPinned = () => isSessionPinned(props.session.id);
   const hasDraft = () => draftSessionIds().has(props.session.id);
   const showLiveCue = () => attention().state === "blocked" || attention().state === "working";
@@ -211,7 +214,11 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
             </View>
             <View
               class={`shrink-0 flex-row items-center gap-1.5 ${
-                isRegular() ? "group-hover:hidden group-focus-within:hidden" : ""
+                canHover()
+                  ? menuOpen()
+                    ? "opacity-0"
+                    : `group-hover:opacity-0 group-focus-within:opacity-0 ${motionClasses.opacity}`
+                  : ""
               }`}
             >
               <If when={diffLabels() !== undefined}>
@@ -235,9 +242,15 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
           </BaseButton>
           <View
             class={
-              isRegular()
-                ? `shrink-0 flex-row items-center gap-0.5 w-0 overflow-hidden opacity-0 pointer-events-none group-hover:w-auto group-hover:overflow-visible group-hover:opacity-100 group-hover:pointer-events-auto group-hover:pr-1 group-focus-within:w-auto group-focus-within:overflow-visible group-focus-within:opacity-100 group-focus-within:pointer-events-auto group-focus-within:pr-1 ${motionClasses.opacity}`
-                : "shrink-0 pr-1 flex-row items-center"
+              canHover()
+                ? `absolute inset-y-0 right-0 flex-row items-center gap-0.5 rounded-r-(--radius) pl-2 pr-1 ${
+                    selected() ? "bg-sidebar-accent" : "bg-sidebar group-hover:bg-surface-hover"
+                  } ${
+                    menuOpen()
+                      ? "opacity-100 pointer-events-auto"
+                      : `pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${intentRevealClass}`
+                  } ${motionClasses.color}`
+                : "shrink-0 pr-1 flex-row items-center gap-0.5 opacity-100 pointer-events-auto"
             }
           >
             <If when={isRegular() && attention().state === "done"}>
@@ -254,6 +267,7 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
             </If>
             <CascadeMenu
               items={sessionMenuItems(props.session)}
+              onOpenChange={(open) => menuOpen.set(open)}
               accessibilityLabel={`${titleText()} 的操作菜单`}
               triggerClass={
                 isRegular()
@@ -302,7 +316,12 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
   const isDark = () => colorScheme() === "dark";
 
   const activeMode = (): SidebarMode => {
-    if (stageMode() === "terminal" || isPtyThread(activeSessionId())) return "terminal";
+    const effectiveStage = resolveEffectiveStageMode({
+      stageMode: stageMode(),
+      isRegular: horizontalSizeClass() === "regular",
+      isPtyThread: isPtyThread(activeSessionId()),
+    });
+    if (effectiveStage === "terminal") return "terminal";
     if (isBotSessionActive()) return "dispatcher";
     return "workbench";
   };
@@ -874,12 +893,26 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
 
         <If when={filteredGroups().older.length > 0}>
           <View class="gap-0.5">
-            <BaseButton
-              onPress={() => olderExpanded.update((v) => !v)}
+            <Disclosure
+              open={olderExpanded() || filteredGroups().isFiltered}
+              onToggle={() => olderExpanded.update((v) => !v)}
               accessibilityLabel={`切换以往的对话 (${filteredGroups().older.length})`}
-              class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
+              triggerClass={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
                 isRegular() ? "min-h-8" : "min-h-9"
               } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              content={(
+                <View class="gap-0.5">
+                  <Each of={filteredGroups().older} key={(session) => session.id}>
+                    {(session) => (
+                      <ThreadRow
+                        session={session()}
+                        compact={props.compact}
+                        cardWorkspacePath={currentCard()?.workspacePath}
+                      />
+                    )}
+                  </Each>
+                </View>
+              )}
             >
               <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
                 <Icon
@@ -892,20 +925,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
               <Text class={`shrink-0 ${textClasses.stat} text-dim-foreground`}>
                 {filteredGroups().older.length}
               </Text>
-            </BaseButton>
-            <If when={olderExpanded() || filteredGroups().isFiltered}>
-              <View class="gap-0.5">
-                <Each of={filteredGroups().older} key={(session) => session.id}>
-                  {(session) => (
-                    <ThreadRow
-                      session={session()}
-                      compact={props.compact}
-                      cardWorkspacePath={currentCard()?.workspacePath}
-                    />
-                  )}
-                </Each>
-              </View>
-            </If>
+            </Disclosure>
           </View>
         </If>
 
@@ -933,7 +953,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
                       {workspaceDisplayName(pane().cwd)}
                     </Text>
                   </BaseButton>
-                  <View class={isRegular() ? `shrink-0 pr-1 ${intentRevealClass}` : "shrink-0 pr-1"}>
+                  <View class={canHover() ? `shrink-0 pr-1 ${intentRevealClass}` : "shrink-0 pr-1 opacity-100 pointer-events-auto"}>
                     <Button
                       variant="ghost"
                       size="icon"

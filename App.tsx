@@ -18,7 +18,7 @@ import { Sidebar } from "./src/components/Sidebar";
 import { TerminalDock } from "./src/components/terminal/TerminalDock";
 import { ToastHost } from "./src/components/ToastHost";
 import { Transcript } from "./src/components/Transcript";
-import { resolveWorkbenchLayout } from "./src/header-model";
+import { resolveEffectiveStageMode, resolveWorkbenchLayout } from "./src/header-model";
 import {
   authChecked,
   authState,
@@ -53,6 +53,7 @@ import {
   fleetCounts,
   focusComposer,
   inspectorOpen,
+  isBotSessionActive,
   isPtyThread,
   jumpToNextBlocked,
   navigateBack,
@@ -80,20 +81,26 @@ import {
   workspace,
 } from "./src/store";
 import { focusRingClass, motionClasses } from "./src/theme";
-import { applyDocumentLanguage, Button, focusLandmarkTarget, ModalDrawer, StatusMessage } from "./src/ui";
+import { applyDocumentLanguage, Button, focusLandmarkTarget, ModalDrawer, StatusMessage, TabPanel } from "./src/ui";
 
 function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
   const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
   const isCompact = () => !layout().dockSidebar;
   const dockInspector = () => layout().dockInspector;
-  const effectiveStage = () => {
-    if (isPtyThread(activeSessionId())) return "terminal";
-    const mode = stageMode();
-    if (horizontalSizeClass() !== "regular" && mode === "split") return "terminal";
-    return mode;
-  };
+  const effectiveStage = () =>
+    resolveEffectiveStageMode({
+      stageMode: stageMode(),
+      isRegular: horizontalSizeClass() === "regular",
+      isPtyThread: isPtyThread(activeSessionId()),
+    });
   const activeDismissableBlocked = () =>
     activeAttention()?.state === "blocked" && activeAttention()?.dismissable === true;
+
+  const activeStageTab = (): { id: string; label: string } => {
+    if (isBotSessionActive()) return { id: "main-stage-tab-dispatcher", label: "调度中心" };
+    if (effectiveStage() === "terminal") return { id: "main-stage-tab-terminal", label: "终端" };
+    return { id: "main-stage-tab-workbench", label: "工作台" };
+  };
 
   return (
     <View class="relative h-full min-w-0 flex-1 bg-background">
@@ -142,40 +149,47 @@ function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
           </View>
         </View>
       </StatusMessage>
-      <If when={effectiveStage() === "chat"}>
-        <View class="min-h-0 flex-1">
-          <Transcript />
-          <Composer />
-        </View>
-      </If>
-      <If when={effectiveStage() === "terminal"}>
-        <View class="min-h-0 flex-1">
-          <TerminalDock full />
-        </View>
-      </If>
-      <If when={effectiveStage() === "split"}>
-        <ResizablePanelGroup
-          axis="vertical"
-          class="min-h-0 flex-1"
-          handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
-        >
-          <ResizablePanel minSize={180}>
-            <View class="h-full min-h-0 flex-1">
-              <Transcript />
-              <Composer />
-            </View>
-          </ResizablePanel>
-          <ResizablePanel
-            fixed
-            size={terminalDockSize()}
-            minSize={150}
-            maxSize={560}
-            onResize={(event) => terminalDockSize.set(Math.round(event.size))}
+      <TabPanel
+        panelId="main-stage-panel"
+        labelledBy={activeStageTab().id}
+        accessibilityLabel={activeStageTab().label}
+        class="min-h-0 flex-1"
+      >
+        <If when={effectiveStage() === "chat"}>
+          <View class="min-h-0 flex-1">
+            <Transcript />
+            <Composer />
+          </View>
+        </If>
+        <If when={effectiveStage() === "terminal"}>
+          <View class="min-h-0 flex-1">
+            <TerminalDock full />
+          </View>
+        </If>
+        <If when={effectiveStage() === "split"}>
+          <ResizablePanelGroup
+            axis="vertical"
+            class="min-h-0 flex-1"
+            handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
           >
-            <TerminalDock />
-          </ResizablePanel>
-        </ResizablePanelGroup>
-      </If>
+            <ResizablePanel minSize={180}>
+              <View class="h-full min-h-0 flex-1">
+                <Transcript />
+                <Composer />
+              </View>
+            </ResizablePanel>
+            <ResizablePanel
+              fixed
+              size={terminalDockSize()}
+              minSize={150}
+              maxSize={560}
+              onResize={(event) => terminalDockSize.set(Math.round(event.size))}
+            >
+              <TerminalDock />
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </If>
+      </TabPanel>
       </View>
       <If when={dockInspector() && !inspectorOpen()}>
         <View class="pointer-events-none absolute bottom-0 right-0 top-11 z-10 justify-center">
@@ -219,7 +233,8 @@ function Workbench() {
   const toggleTerminalDock = () => {
     const mode = stageMode();
     if (mode === "chat") {
-      setStageMode("split");
+      const targetMode = isRegular() ? "split" : "terminal";
+      setStageMode(targetMode);
       const tid = activeSessionId();
       if (panesForThread(tid).length === 0) {
         void spawnThreadPane({
@@ -227,7 +242,7 @@ function Workbench() {
           workspace: activeThreadMeta()?.repoRoot || currentCwd(),
           cwd: currentCwd(),
           preset: "shell",
-          openMode: "split",
+          openMode: targetMode,
         });
       }
     } else {
@@ -333,7 +348,12 @@ function Workbench() {
       else openPendingBoard();
     },
     "mod+l": () => {
-      if (stageMode() === "terminal" && !isPtyThread(activeSessionId())) {
+      const effective = resolveEffectiveStageMode({
+        stageMode: stageMode(),
+        isRegular: isRegular(),
+        isPtyThread: isPtyThread(activeSessionId()),
+      });
+      if (effective === "terminal" && !isPtyThread(activeSessionId())) {
         setStageMode(isRegular() ? "split" : "chat");
       }
       focusComposer();

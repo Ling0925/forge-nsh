@@ -1,5 +1,5 @@
 import { Clipboard, effect, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Button as BaseButton, Tab, Tabs } from "nsh/base";
+import { Button as BaseButton } from "nsh/base";
 import { ariaRemoveWorktree, connectionLabelZh, describeToolTitleZh } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { compactPath, formatDateTime, formatNumber, formatTime, permissionLabel, shortId, statusLabel } from "../format";
@@ -53,6 +53,7 @@ import { focusRingClass, motionClasses, textClasses } from "../theme";
 import { Button } from "../ui/button";
 import { Heading } from "../ui/heading";
 import { Icon, type IconName } from "../ui/icon";
+import { Tab, TabPanel, Tabs } from "../ui/tabs";
 import { AgentsTab } from "./review/AgentsTab";
 import { ChangesTab } from "./review/ChangesTab";
 import { FilesTab } from "./review/FilesTab";
@@ -398,14 +399,21 @@ export function Inspector(props: { compact?: boolean; closeButtonRef?: (ref: Vie
     return REVIEW_TABS.find((t) => t.id === id)?.label ?? id;
   };
 
+  const tabRefs = new Map<ReviewTab, ViewRef>();
+
   return (
     <If when={inspectorOpen()}>
       <View class={props.compact ? "h-full w-full border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
         <View class={`h-11 shrink-0 flex-row items-center justify-between gap-1 border-b border-border-subtle ${props.compact ? "px-2" : "px-3"}`} style={{ minHeight: 44 }}>
           <Scroll horizontal class="min-w-0 flex-1" contentClass="flex-row items-center">
             <Tabs
+              items={REVIEW_TABS}
+              activeId={reviewTab()}
+              onSelect={(id) => reviewTab.set(id)}
               orientation="horizontal"
               accessibilityLabel="审阅标签页"
+              getTabRef={(id) => tabRefs.get(id)}
+              containerClass="min-w-full flex-row items-center"
               class="min-w-full flex-row items-center gap-0.5"
               indicatorClass="bottom-0 h-[2px] bg-foreground"
             >
@@ -413,7 +421,10 @@ export function Inspector(props: { compact?: boolean; closeButtonRef?: (ref: Vie
                 const active = () => reviewTab() === tab.id;
                 return (
                   <Tab
+                    ref={(el) => { tabRefs.set(tab.id, el); }}
                     selected={active()}
+                    tabId={`review-tab-${tab.id}`}
+                    controls={`review-panel-${tab.id}`}
                     accessibilityLabel={tabCountLabel(tab.id)}
                     onPress={() => reviewTab.set(tab.id)}
                     class={`group shrink-0 flex-row items-center rounded-(--radius) py-1 ${
@@ -452,18 +463,25 @@ export function Inspector(props: { compact?: boolean; closeButtonRef?: (ref: Vie
           </Button>
         </View>
 
-        <If when={reviewTab() === "changes"}>
-          <ChangesTab compact={props.compact} />
-        </If>
-        <If when={reviewTab() === "files"}>
-          <FilesTab />
-        </If>
-        <If when={reviewTab() === "agents"}>
-          <AgentsTab />
-        </If>
-        <If when={reviewTab() === "info"}>
-          <InfoTab />
-        </If>
+        <TabPanel
+          panelId={`review-panel-${reviewTab()}`}
+          labelledBy={`review-tab-${reviewTab()}`}
+          accessibilityLabel={tabCountLabel(reviewTab())}
+          class="min-h-0 flex-1"
+        >
+          <If when={reviewTab() === "changes"}>
+            <ChangesTab compact={props.compact} />
+          </If>
+          <If when={reviewTab() === "files"}>
+            <FilesTab />
+          </If>
+          <If when={reviewTab() === "agents"}>
+            <AgentsTab />
+          </If>
+          <If when={reviewTab() === "info"}>
+            <InfoTab />
+          </If>
+        </TabPanel>
       </View>
     </If>
   );
