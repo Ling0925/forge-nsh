@@ -19,6 +19,7 @@ import {
   applyMentionReplacement,
   extractMentionQuery,
   formatContextCompactPillLabel,
+  getSlashCommandInsertion,
   INITIAL_PROMPT_HISTORY_STATE,
   MAX_COMPOSER_IMAGE_BYTES,
   MAX_COMPOSER_IMAGES,
@@ -86,6 +87,7 @@ import {
   socketState,
   toggleInputQueuePause,
   transcriptSearchOpen,
+  transcriptSearchQuery,
   workspace,
 } from "../store";
 import { cardShadow, composerShadow, elevatedShadow, focusRingClass, motionClasses, subtleShadow } from "../theme";
@@ -969,8 +971,14 @@ export function Composer() {
           showToast("可选执行权限：readonly / workspace / unrestricted", { tone: "danger" });
           return;
         }
-        await setPermissionMode(mode);
-        showToast(`执行权限已切换为：${permissionLabelZh(mode)}`);
+        const status = await setPermissionMode(mode);
+        if (status === "updated") {
+          showToast(`执行权限已切换为：${permissionLabelZh(mode)}`);
+        } else if (status === "busy") {
+          showToast("执行权限正在更新，请稍后再试");
+        } else {
+          showToast(lastError() ?? "切换执行权限失败", { tone: "danger" });
+        }
         return;
       }
       case "clear": {
@@ -1000,6 +1008,9 @@ export function Composer() {
       }
       case "find": {
         composerText.set("");
+        if (arg) {
+          transcriptSearchQuery.set(arg);
+        }
         transcriptSearchOpen.set(true);
         if (arg) {
           showToast(`已打开对话搜索：${arg}`);
@@ -1059,6 +1070,20 @@ export function Composer() {
   };
 
   const pickSlashCommand = (item: SlashCommandSpec) => {
+    const insertion = getSlashCommandInsertion(item);
+    if (insertion !== undefined) {
+      dismissedForText.set(undefined);
+      slashIndex.set(0);
+      promptHistory.set(INITIAL_PROMPT_HISTORY_STATE);
+      composerText.set(insertion);
+      queueMicrotask(() => {
+        if (!inputRef) return;
+        inputRef.focus();
+        const len = composerText().length;
+        inputRef.setSelection(len, len);
+      });
+      return;
+    }
     void executeSlashCommand(item, "");
   };
 
@@ -1170,17 +1195,25 @@ export function Composer() {
         return;
       }
     }
+    const parsedSlash = parseSlashCommand(composerText());
     const slashes = slashMatches();
     if (slashes.length > 0) {
       const chosen = slashes[slashIndex()] ?? slashes[0];
       if (chosen) {
-        pickSlashCommand(chosen);
+        if (parsedSlash?.spec && chosen.name === parsedSlash.spec.name) {
+          void executeSlashCommand(parsedSlash.spec, parsedSlash.arg);
+        } else {
+          pickSlashCommand(chosen);
+        }
         return;
       }
     }
-    const parsedSlash = parseSlashCommand(composerText());
-    if (parsedSlash?.spec) {
-      void executeSlashCommand(parsedSlash.spec, parsedSlash.arg);
+    if (parsedSlash) {
+      if (parsedSlash.spec) {
+        void executeSlashCommand(parsedSlash.spec, parsedSlash.arg);
+        return;
+      }
+      showToast(`未知命令：${parsedSlash.cmd}`, { tone: "danger" });
       return;
     }
     if (canSend()) {
@@ -1242,36 +1275,39 @@ export function Composer() {
     files: { file: File | null; name: string; type: string; size: number; status: "read" | "tooLarge" }[];
   }) => {
     draggingFiles.set(false);
-    const images: ImageAttachment[] = [];
-    const citedPaths: string[] = [];
-    const root = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || workspace();
-
-    for (const item of event.files) {
-      if (item.status === "tooLarge") {
-        showToast(`${item.name} 超过大小限制`, { tone: "danger" });
-        continue;
-      }
-      if (item.file && /^image\/(png|jpeg|webp|gif)$/i.test(item.type || item.file.type)) {
-        if (item.size <= MAX_COMPOSER_IMAGE_BYTES) {
-          if (composerImages().length + images.length >= MAX_COMPOSER_IMAGES) {
-            showToast(`最多可添加 ${MAX_COMPOSER_IMAGES} 张图片`, { tone: "danger" });
-            continue;
-          }
-          const dataUrl = await fileToDataUrl(item.file);
-          images.push({ name: item.name || "dropped.png", dataUrl });
-        } else {
-          showToast(`图片 ${item.name} 超过 2 MiB 上限`, { tone: "danger" });
-        }
-      } else if (item.name) {
-        citedPaths.push(item.name);
-      }
+    if (event.files.length === 0 && event.uris.length === 0) {
+      return;
     }
+    const root = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || activeThreadMeta()?.workspace || workspace();
+    const readableFiles = event.files.filter((item) => item.status !== "tooLarge");
+    const tooLargeFiles = event.files.filter((item) => item.status === "tooLarge");
+    const plan = planPasteAttachments({
+      files: readableFiles.map((item) => ({
+        name: item.name,
+        type: item.type || item.file?.type || "",
+        size: item.size,
+      })),
+      tooLarge: tooLargeFiles.map((item) => ({
+        name: item.name,
+        type: item.type || item.file?.type || "",
+        size: item.size,
+      })),
+      uris: event.uris,
+      existingImageCount: composerImages().length,
+      maxImages: MAX_COMPOSER_IMAGES,
+      maxBytes: MAX_COMPOSER_IMAGE_BYTES,
+      workspaceRoot: root,
+    });
 
-    if (images.length === 0 && citedPaths.length === 0 && event.uris.length > 0) {
-      for (const uri of event.uris) {
-        const clean = uri.replace(/^file:\/\//, "");
-        const rel = root && clean.startsWith(`${root}/`) ? clean.slice(root.length + 1) : clean;
-        if (rel) citedPaths.push(rel);
+    const images: ImageAttachment[] = [];
+    for (const idx of plan.acceptedImageIndices) {
+      const item = readableFiles[idx];
+      if (!item?.file) continue;
+      try {
+        const dataUrl = await fileToDataUrl(item.file);
+        images.push({ name: item.name || "dropped.png", dataUrl });
+      } catch (err) {
+        showToast(errorText(err), { tone: "danger" });
       }
     }
 
@@ -1279,11 +1315,20 @@ export function Composer() {
       addComposerImages(images);
       showToast(`已添加 ${images.length} 张图片`, { tone: "primary" });
     }
-    if (citedPaths.length > 0) {
-      const refs = citedPaths.map((p) => `@${p}`).join(" ");
+    if (plan.tooLargeNames.length > 0) {
+      showToast(`图片 ${plan.tooLargeNames[0]} 超过 2 MiB 上限`, { tone: "danger" });
+    }
+    if (plan.skippedLimitCount > 0) {
+      showToast(`最多可添加 ${MAX_COMPOSER_IMAGES} 张图片，已跳过 ${plan.skippedLimitCount} 张`, { tone: "danger" });
+    }
+    if (plan.unsupportedImageNames.length > 0) {
+      showToast(`暂不支持该图片格式：${plan.unsupportedImageNames[0]}`, { tone: "danger" });
+    }
+    if (plan.citedPaths.length > 0) {
+      const refs = plan.citedPaths.map((p) => `@${p}`).join(" ");
       const cur = composerText();
       composerText.set(cur.trim() ? `${cur.trimEnd()} ${refs} ` : `${refs} `);
-      showToast(`已引用 ${citedPaths.length} 个文件`);
+      showToast(`已引用 ${plan.citedPaths.length} 个文件`);
     }
   };
 
