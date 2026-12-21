@@ -1088,7 +1088,7 @@ export function Composer() {
       }
       case "term": {
         composerText.set("");
-        setStageMode(stageMode() === "chat" ? "split" : "chat");
+        setStageMode(stageMode() === "chat" ? (isRegular() ? "split" : "terminal") : "chat");
         return;
       }
       case "new": {

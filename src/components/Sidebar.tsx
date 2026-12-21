@@ -2,6 +2,7 @@ import { colorScheme, computed, horizontalSizeClass, Scroll, signal, Text, View,
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ariaQuickSettleThread } from "../copy";
 import { attentionDotClass, summarizeSessionDiffCounts, workspaceDisplayName } from "../fleet";
+import { resolveEffectiveStageMode } from "../header-model";
 import type { SessionSummary } from "../protocol";
 import { closePane, focusPane, setStageMode, stageMode, standalonePanes } from "../pty-store";
 import { gitThreadSummaries } from "../review-store";
@@ -302,7 +303,12 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
   const isDark = () => colorScheme() === "dark";
 
   const activeMode = (): SidebarMode => {
-    if (stageMode() === "terminal" || isPtyThread(activeSessionId())) return "terminal";
+    const effectiveStage = resolveEffectiveStageMode({
+      stageMode: stageMode(),
+      isRegular: horizontalSizeClass() === "regular",
+      isPtyThread: isPtyThread(activeSessionId()),
+    });
+    if (effectiveStage === "terminal") return "terminal";
     if (isBotSessionActive()) return "dispatcher";
     return "workbench";
   };
