@@ -4499,3 +4499,656 @@ describe("Lifted draft stores and discard confirmation guards", () => {
   });
 });
 
+describe("Decouple tool-loop refreshes and coalesce session summary updates", () => {
+  function makeSummary(id, index, overrides = {}) {
+    return {
+      version: 1,
+      id,
+      title: `Session ${index}`,
+      workspace: "/tmp/repo",
+      model: "gpt-test",
+      createdAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: `2026-12-20T00:00:${String(index % 60).padStart(2, "0")}.000Z`,
+      status: "idle",
+      ...overrides,
+    };
+  }
+
+  function makePage(id, overrides = {}) {
+    const messages = overrides.messages ?? [
+      { role: "user", content: "Run tools" },
+    ];
+    return {
+      snapshot: {
+        version: 1,
+        id,
+        title: overrides.title ?? `Session ${id}`,
+        workspace: "/tmp/repo",
+        model: overrides.model ?? "gpt-test",
+        createdAt: "2026-12-20T00:00:00.000Z",
+        updatedAt: overrides.updatedAt ?? "2026-12-20T00:01:00.000Z",
+        status: overrides.status ?? "running",
+        messages,
+        events: overrides.events ?? [],
+      },
+      page: {
+        messageOffset: 0,
+        eventOffset: 0,
+        messageEnd: messages.length,
+        eventEnd: (overrides.events ?? []).length,
+        totalMessages: messages.length,
+        firstTurn: 0,
+        hasMore: false,
+      },
+    };
+  }
+
+  async function flushMicrotasks(rounds = 6) {
+    for (let i = 0; i < rounds; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  it("updates runStates immediately on tool_started without scheduling refreshSession, reconciles on tool_finished, and defers overlapping fetchSessionPage calls", async (t) => {
+    const store = await import("../src/store.ts");
+    const prevRpc = store.client.rpc;
+    const prevSessions = store.sessions();
+    const prevActive = store.activeSessionId();
+    const prevConn = store.connectionState();
+    const prevRunStates = store.runStates();
+    const prevSnapshots = store.snapshots();
+    const prevQueues = store.inputQueues();
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const rpcCalls = [];
+    let pendingResolvers = [];
+    let toolOutputCount = 0;
+
+    try {
+      store.__storeRefreshInternals.resetTimers();
+      store.connectionState.set("online");
+      store.sessions.set([makeSummary("s-active", 1, { status: "running" })]);
+      store.activeSessionId.set("s-active");
+      store.runStates.set({});
+      store.snapshots.set({});
+      store.inputQueues.set({});
+
+      store.client.rpc = async (method, params) => {
+        rpcCalls.push({ method, params });
+        if (method === "getSessionPage") {
+          toolOutputCount += 1;
+          const count = toolOutputCount;
+          if (pendingResolvers.length > 0 || deferMode) {
+            return await new Promise((resolve) => {
+              pendingResolvers.push(() =>
+                resolve(
+                  makePage("s-active", {
+                    status: "running",
+                    updatedAt: `2026-12-20T00:02:0${count}.000Z`,
+                    messages: [
+                      { role: "user", content: "Run tools" },
+                      { role: "tool", content: `tool output #${count}` },
+                    ],
+                  }),
+                ),
+              );
+            });
+          }
+          return makePage("s-active", {
+            status: "running",
+            updatedAt: `2026-12-20T00:02:0${count}.000Z`,
+            messages: [
+              { role: "user", content: "Run tools" },
+              { role: "tool", content: `tool output #${count}` },
+            ],
+          });
+        }
+        return null;
+      };
+      let deferMode = false;
+
+      // 1. tool_started updates runStates immediately without scheduling refreshSession.
+      store.ingestHostEvents([
+        {
+          runId: "run-1",
+          event: {
+            type: "tool_started",
+            sessionId: "s-active",
+            timestamp: "2026-12-20T00:01:01.000Z",
+            call: {
+              id: "call-1",
+              type: "function",
+              function: { name: "read_file", arguments: '{"path":"src/store.ts"}' },
+            },
+          },
+        },
+      ]);
+
+      const runAfterStart = store.runStates()["s-active"];
+      assert.equal(runAfterStart?.currentTool, "read_file");
+      assert.equal(runAfterStart?.currentToolTarget, "src/store.ts");
+      assert.match(runAfterStart?.activity ?? "", /src\/store\.ts/);
+
+      t.mock.timers.tick(1000);
+      await flushMicrotasks();
+      assert.equal(
+        rpcCalls.filter((c) => c.method === "getSessionPage").length,
+        0,
+        "tool_started must not schedule refreshSession / getSessionPage",
+      );
+
+      // 2. tool_finished schedules coalesced refreshSession and reconciles persisted output.
+      store.ingestHostEvents([
+        {
+          runId: "run-1",
+          event: {
+            type: "tool_finished",
+            sessionId: "s-active",
+            timestamp: "2026-12-20T00:01:02.000Z",
+            result: { isError: false },
+          },
+        },
+      ]);
+      assert.equal(store.runStates()["s-active"]?.currentTool, undefined);
+      assert.equal(store.runStates()["s-active"]?.activity, "工具执行完成");
+
+      t.mock.timers.tick(store.__storeRefreshInternals.SESSION_REFRESH_COALESCE_MS);
+      await flushMicrotasks();
+      assert.equal(rpcCalls.filter((c) => c.method === "getSessionPage").length, 1);
+      assert.equal(store.snapshots()["s-active"]?.messages.at(-1)?.content, "tool output #1");
+
+      // 3. While a refresh is in flight, subsequent tool_finished events defer instead of overlapping.
+      deferMode = true;
+      store.ingestHostEvents([
+        {
+          runId: "run-1",
+          event: {
+            type: "tool_finished",
+            sessionId: "s-active",
+            timestamp: "2026-12-20T00:01:03.000Z",
+            result: { isError: false },
+          },
+        },
+      ]);
+      t.mock.timers.tick(store.__storeRefreshInternals.SESSION_REFRESH_COALESCE_MS);
+      await flushMicrotasks();
+      assert.equal(rpcCalls.filter((c) => c.method === "getSessionPage").length, 2);
+      assert.equal(pendingResolvers.length, 1);
+
+      // Emit two more tool_finished events while request #2 is still in flight.
+      store.ingestHostEvents([
+        {
+          runId: "run-1",
+          event: {
+            type: "tool_finished",
+            sessionId: "s-active",
+            timestamp: "2026-12-20T00:01:04.000Z",
+            result: { isError: false },
+          },
+        },
+      ]);
+      t.mock.timers.tick(1000);
+      await flushMicrotasks();
+      assert.equal(
+        rpcCalls.filter((c) => c.method === "getSessionPage").length,
+        2,
+        "must not fire overlapping getSessionPage while a refresh for the same session is in flight",
+      );
+
+      // Resolve in-flight request #2 -> deferred coalesced refresh fires after coalesce window.
+      deferMode = false;
+      const resolveInFlight = pendingResolvers.shift();
+      resolveInFlight();
+      await flushMicrotasks();
+      assert.equal(rpcCalls.filter((c) => c.method === "getSessionPage").length, 2);
+
+      t.mock.timers.tick(store.__storeRefreshInternals.SESSION_REFRESH_COALESCE_MS);
+      await flushMicrotasks();
+      assert.equal(rpcCalls.filter((c) => c.method === "getSessionPage").length, 3);
+      assert.equal(store.snapshots()["s-active"]?.messages.at(-1)?.content, "tool output #3");
+    } finally {
+      store.__storeRefreshInternals.resetTimers();
+      t.mock.timers.reset();
+      store.client.rpc = prevRpc;
+      store.sessions.set(prevSessions);
+      store.activeSessionId.set(prevActive);
+      store.connectionState.set(prevConn);
+      store.runStates.set(prevRunStates);
+      store.snapshots.set(prevSnapshots);
+      store.inputQueues.set(prevQueues);
+    }
+  });
+
+  it("gates refreshInputQueue to explicit queue mutations, session selection, run start/finish, and non-empty queues", async (t) => {
+    const store = await import("../src/store.ts");
+    const prevRpc = store.client.rpc;
+    const prevSessions = store.sessions();
+    const prevActive = store.activeSessionId();
+    const prevConn = store.connectionState();
+    const prevRunStates = store.runStates();
+    const prevSnapshots = store.snapshots();
+    const prevQueues = store.inputQueues();
+    const prevComposerText = store.composerText();
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const listInputsCalls = [];
+    let serverQueue = [];
+
+    try {
+      store.__storeRefreshInternals.resetTimers();
+      store.connectionState.set("online");
+      store.sessions.set([
+        makeSummary("s-q1", 1, { status: "running" }),
+        makeSummary("s-q2", 2, { status: "idle" }),
+      ]);
+      store.activeSessionId.set("s-q1");
+      store.runStates.set({ "s-q1": { status: "running", streamingText: "", streamingReasoning: "" } });
+      store.snapshots.set({});
+      store.inputQueues.set({});
+
+      store.client.rpc = async (method, params) => {
+        if (method === "getSessionPage") {
+          return makePage(params.sessionId, { status: "running" });
+        }
+        if (method === "listInputs") {
+          listInputsCalls.push(params.sessionId);
+          return { sessionId: params.sessionId, items: serverQueue.slice() };
+        }
+        if (method === "enqueueInput") {
+          serverQueue = [
+            ...serverQueue,
+            { inputId: params.input.inputId, input: params.input.input },
+          ];
+          return serverQueue.at(-1);
+        }
+        if (method === "cancelInput") {
+          serverQueue = serverQueue.filter((item) => item.inputId !== params.inputId);
+          return true;
+        }
+        if (method === "listSessions") {
+          return store.sessions();
+        }
+        return null;
+      };
+
+      // 1. Tool refresh with empty queue -> ZERO listInputs calls.
+      store.ingestHostEvents([
+        {
+          runId: "run-q",
+          event: {
+            type: "tool_finished",
+            sessionId: "s-q1",
+            timestamp: "2026-12-20T00:05:01.000Z",
+            result: { isError: false },
+          },
+        },
+      ]);
+      t.mock.timers.tick(store.__storeRefreshInternals.SESSION_REFRESH_COALESCE_MS);
+      await flushMicrotasks();
+      assert.equal(listInputsCalls.length, 0, "empty queue must not trigger listInputs on tool refresh");
+
+      // 2. Explicit queue mutation (enqueueActive) -> triggers listInputs and populates inputQueues.
+      store.composerText.set("follow up prompt");
+      await store.enqueueActive();
+      assert.equal(listInputsCalls.length, 1);
+      assert.equal(store.inputQueues()["s-q1"]?.items.length, 1);
+
+      // 3. Tool refresh when queue already has items -> triggers listInputs to keep queue fresh.
+      store.ingestHostEvents([
+        {
+          runId: "run-q",
+          event: {
+            type: "tool_finished",
+            sessionId: "s-q1",
+            timestamp: "2026-12-20T00:05:02.000Z",
+            result: { isError: false },
+          },
+        },
+      ]);
+      t.mock.timers.tick(store.__storeRefreshInternals.SESSION_REFRESH_COALESCE_MS);
+      await flushMicrotasks();
+      assert.equal(listInputsCalls.length, 2, "non-empty queue must refresh via listInputs on tool refresh");
+
+      // 4. Explicit cancel mutation -> triggers listInputs and empties queue.
+      const inputId = store.inputQueues()["s-q1"].items[0].inputId;
+      await store.cancelQueuedInput("s-q1", inputId);
+      assert.equal(listInputsCalls.length, 3);
+      assert.equal(store.inputQueues()["s-q1"]?.items.length, 0);
+
+      // 5. run_started and run_finished -> trigger listInputs for active session.
+      store.ingestHostEvents([
+        {
+          runId: "run-q2",
+          event: {
+            type: "run_started",
+            sessionId: "s-q1",
+            timestamp: "2026-12-20T00:05:03.000Z",
+          },
+        },
+      ]);
+      await flushMicrotasks();
+      assert.equal(listInputsCalls.length, 4, "run_started must refresh input queue for active session");
+
+      store.ingestHostEvents([
+        {
+          runId: "run-q2",
+          event: {
+            type: "run_finished",
+            sessionId: "s-q1",
+            status: "completed",
+            timestamp: "2026-12-20T00:05:04.000Z",
+          },
+        },
+      ]);
+      await flushMicrotasks();
+      assert.equal(listInputsCalls.length, 5, "run_finished must refresh input queue for active session");
+
+      // 6. Session selection -> triggers listInputs for newly selected session.
+      await store.selectSession("s-q2");
+      await flushMicrotasks();
+      assert.equal(listInputsCalls.at(-1), "s-q2");
+    } finally {
+      store.__storeRefreshInternals.resetTimers();
+      t.mock.timers.reset();
+      store.client.rpc = prevRpc;
+      store.sessions.set(prevSessions);
+      store.activeSessionId.set(prevActive);
+      store.connectionState.set(prevConn);
+      store.runStates.set(prevRunStates);
+      store.snapshots.set(prevSnapshots);
+      store.inputQueues.set(prevQueues);
+      store.composerText.set(prevComposerText);
+    }
+  });
+
+  it("guards updateSummary against no-op patches and coalesces timestamp-only host updates while applying status/title/model immediately", async (t) => {
+    const nsh = await import("nsh");
+    const store = await import("../src/store.ts");
+    const prevSessions = store.sessions();
+    const prevActive = store.activeSessionId();
+    const prevConn = store.connectionState();
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let sortRecomputes = 0;
+    const dispose = nsh.effect(() => {
+      store.sortedSessions();
+      sortRecomputes += 1;
+    });
+
+    try {
+      store.__storeRefreshInternals.resetTimers();
+      store.connectionState.set("online");
+      const initial = [
+        makeSummary("s-0", 0, { title: "Alpha", status: "running", model: "gpt-test", updatedAt: "2026-12-20T00:00:10.000Z" }),
+        makeSummary("s-1", 1, { title: "Beta", status: "idle", model: "gpt-test", updatedAt: "2026-12-20T00:00:20.000Z" }),
+      ];
+      store.sessions.set(initial);
+      store.activeSessionId.set("s-0");
+      sortRecomputes = 0;
+
+      const refBefore = store.sessions();
+      // Exact no-op patch -> same array reference, zero sortedSessions recomputes.
+      store.__storeRefreshInternals.updateSummary("s-0", {
+        title: "Alpha",
+        status: "running",
+        model: "gpt-test",
+        updatedAt: "2026-12-20T00:00:10.000Z",
+      });
+      assert.equal(store.sessions(), refBefore, "no-op updateSummary must preserve sessions() reference");
+      assert.equal(sortRecomputes, 0, "no-op updateSummary must not re-run sortedSessions");
+
+      // Unknown session ID -> same array reference, zero recomputes.
+      store.__storeRefreshInternals.updateSummary("s-missing", { status: "running" });
+      assert.equal(store.sessions(), refBefore);
+      assert.equal(sortRecomputes, 0);
+
+      // Timestamp-only host events coalesce onto the coarse timer instead of writing per event.
+      store.ingestHostEvents([
+        {
+          runId: "r1",
+          event: { type: "tool_started", sessionId: "s-0", timestamp: "2026-12-20T00:00:30.000Z" },
+        },
+        {
+          runId: "r1",
+          event: { type: "tool_finished", sessionId: "s-0", timestamp: "2026-12-20T00:00:31.000Z" },
+        },
+      ]);
+      assert.equal(store.sessions(), refBefore, "timestamp-only events must coalesce instead of cloning sessions() immediately");
+      assert.equal(sortRecomputes, 0);
+
+      t.mock.timers.tick(store.__storeRefreshInternals.SUMMARY_TIMESTAMP_COALESCE_MS);
+      assert.notEqual(store.sessions(), refBefore);
+      assert.equal(sortRecomputes, 1);
+      assert.equal(store.sessions().find((s) => s.id === "s-0")?.updatedAt, "2026-12-20T00:00:31.000Z");
+      assert.equal(store.sortedSessions()[0]?.id, "s-0", "sidebar ordering reflects coalesced timestamp");
+
+      // Status/title/model patches still apply immediately without waiting for the coarse timer.
+      store.ingestHostEvents([
+        {
+          runId: "r1",
+          event: { type: "title_changed", sessionId: "s-1", title: "Beta Renamed", timestamp: "2026-12-20T00:00:32.000Z" },
+        },
+      ]);
+      assert.equal(sortRecomputes, 2);
+      assert.equal(store.sessions().find((s) => s.id === "s-1")?.title, "Beta Renamed");
+      assert.equal(store.sessions().find((s) => s.id === "s-1")?.updatedAt, "2026-12-20T00:00:32.000Z");
+    } finally {
+      dispose();
+      store.__storeRefreshInternals.resetTimers();
+      t.mock.timers.reset();
+      store.sessions.set(prevSessions);
+      store.activeSessionId.set(prevActive);
+      store.connectionState.set(prevConn);
+    }
+  });
+
+  it("benchmark: 20-tool-call host event burst across a 50-session fleet records before-and-after RPC, sessions() write, and sortedSessions counts", async (t) => {
+    const nsh = await import("nsh");
+    const store = await import("../src/store.ts");
+    const prevRpc = store.client.rpc;
+    const prevSessions = store.sessions();
+    const prevActive = store.activeSessionId();
+    const prevConn = store.connectionState();
+    const prevRunStates = store.runStates();
+    const prevSnapshots = store.snapshots();
+    const prevQueues = store.inputQueues();
+
+    // 50-session fleet: s-0 is active, s-1..s-49 are background sessions.
+    const fleet = Array.from({ length: 50 }, (_, idx) =>
+      makeSummary(`s-${idx}`, idx, {
+        status: idx === 0 || idx <= 5 ? "running" : "idle",
+        updatedAt: `2026-12-20T00:00:${String(idx).padStart(2, "0")}.000Z`,
+      }),
+    );
+
+    // Build a deterministic 20-tool-call burst over 2000ms (each tool call = tool_started + tool_finished,
+    // spaced every 100ms, plus 20 background tool events across background sessions).
+    const burstSteps = [];
+    for (let i = 0; i < 20; i += 1) {
+      const startMs = i * 100;
+      const finishMs = startMs + 50;
+      const bgSessionId = `s-${(i % 5) + 1}`;
+      burstSteps.push({
+        atMs: startMs,
+        events: [
+          {
+            runId: "run-active",
+            event: {
+              type: "tool_started",
+              sessionId: "s-0",
+              timestamp: `2026-12-20T00:01:${String(Math.floor(startMs / 1000)).padStart(2, "0")}.${String(startMs % 1000).padStart(3, "0")}Z`,
+              call: { id: `c-${i}`, type: "function", function: { name: "read_file", arguments: `{"path":"f${i}.ts"}` } },
+            },
+          },
+          {
+            runId: `run-${bgSessionId}`,
+            event: {
+              type: "tool_started",
+              sessionId: bgSessionId,
+              timestamp: `2026-12-20T00:01:${String(Math.floor(startMs / 1000)).padStart(2, "0")}.${String(startMs % 1000).padStart(3, "0")}Z`,
+            },
+          },
+        ],
+      });
+      burstSteps.push({
+        atMs: finishMs,
+        events: [
+          {
+            runId: "run-active",
+            event: {
+              type: "tool_finished",
+              sessionId: "s-0",
+              timestamp: `2026-12-20T00:01:${String(Math.floor(finishMs / 1000)).padStart(2, "0")}.${String(finishMs % 1000).padStart(3, "0")}Z`,
+              result: { isError: false },
+            },
+          },
+        ],
+      });
+    }
+
+    // --- Baseline (before) model: tool_started & tool_finished both schedule 200ms refreshSession
+    // without in-flight deferral, refreshSession always calls listInputs while working, and every
+    // non-delta event + refreshSession clones sessions() and re-sorts all 50 sessions. ---
+    let baselineFetchSessionPage = 0;
+    let baselineListInputs = 0;
+    let baselineSessionsWrites = 0;
+    let baselineSortedRecomputes = 0;
+    {
+      let nextRefreshAt = -1;
+      for (const step of burstSteps) {
+        if (nextRefreshAt >= 0 && step.atMs >= nextRefreshAt) {
+          baselineFetchSessionPage += 1;
+          baselineListInputs += 1;
+          baselineSessionsWrites += 1;
+          baselineSortedRecomputes += 1;
+          nextRefreshAt = -1;
+        }
+        for (const host of step.events) {
+          // Non-delta event cloned sessions() and re-sorted all 50 sessions.
+          baselineSessionsWrites += 1;
+          baselineSortedRecomputes += 1;
+          if (host.event.sessionId === "s-0" && (host.event.type === "tool_started" || host.event.type === "tool_finished")) {
+            if (nextRefreshAt < 0) nextRefreshAt = step.atMs + 200;
+          }
+        }
+      }
+      if (nextRefreshAt >= 0) {
+        baselineFetchSessionPage += 1;
+        baselineListInputs += 1;
+        baselineSessionsWrites += 1;
+        baselineSortedRecomputes += 1;
+      }
+    }
+
+    // --- After (actual src/store.ts implementation) ---
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let afterFetchSessionPage = 0;
+    let afterListInputs = 0;
+    let afterSessionsWrites = 0;
+    let afterSortedRecomputes = 0;
+
+    const origSessionsSet = store.sessions.set;
+    store.sessions.set = (next) => {
+      afterSessionsWrites += 1;
+      return origSessionsSet(next);
+    };
+    const dispose = nsh.effect(() => {
+      store.sortedSessions();
+      afterSortedRecomputes += 1;
+    });
+
+    try {
+      store.__storeRefreshInternals.resetTimers();
+      store.connectionState.set("online");
+      origSessionsSet(fleet);
+      store.activeSessionId.set("s-0");
+      store.runStates.set({ "s-0": { status: "running", streamingText: "", streamingReasoning: "" } });
+      store.snapshots.set({});
+      store.inputQueues.set({});
+
+      // Reset counters after setup.
+      afterSessionsWrites = 0;
+      afterSortedRecomputes = 0;
+
+      // Simulate realistic 150ms gateway RTT for getSessionPage so in-flight deferral is exercised.
+      store.client.rpc = async (method, params) => {
+        if (method === "getSessionPage") {
+          afterFetchSessionPage += 1;
+          return await new Promise((resolve) => {
+            setTimeout(() => {
+              resolve(
+                makePage(params.sessionId, {
+                  status: "running",
+                  updatedAt: `2026-12-20T00:01:02.${String(afterFetchSessionPage).padStart(3, "0")}Z`,
+                }),
+              );
+            }, 150);
+          });
+        }
+        if (method === "listInputs") {
+          afterListInputs += 1;
+          return { sessionId: params.sessionId, items: [] };
+        }
+        return null;
+      };
+
+      let nowMs = 0;
+      for (const step of burstSteps) {
+        if (step.atMs > nowMs) {
+          t.mock.timers.tick(step.atMs - nowMs);
+          await flushMicrotasks();
+          nowMs = step.atMs;
+        }
+        store.ingestHostEvents(step.events);
+      }
+      // Drain trailing coalesce + in-flight RTT + coarse timestamp coalesce window.
+      t.mock.timers.tick(1600);
+      await flushMicrotasks();
+
+      const baselineTotalRpcs = baselineFetchSessionPage + baselineListInputs;
+      const afterTotalRpcs = afterFetchSessionPage + afterListInputs;
+      const rpcReductionPct = ((baselineTotalRpcs - afterTotalRpcs) / baselineTotalRpcs) * 100;
+
+      t.diagnostic(
+        `[benchmark 20-tool-burst / 50-session fleet] ` +
+          `fetchSessionPage: ${baselineFetchSessionPage} -> ${afterFetchSessionPage}, ` +
+          `listInputs: ${baselineListInputs} -> ${afterListInputs}, ` +
+          `totalRPCs: ${baselineTotalRpcs} -> ${afterTotalRpcs} (-${rpcReductionPct.toFixed(1)}%), ` +
+          `sessions() writes: ${baselineSessionsWrites} -> ${afterSessionsWrites}, ` +
+          `sortedSessions recomputes: ${baselineSortedRecomputes} -> ${afterSortedRecomputes}`,
+      );
+
+      assert.equal(afterListInputs, 0, "empty queue must emit zero listInputs RPCs during tool burst");
+      assert.ok(
+        rpcReductionPct >= 60,
+        `expected >= 60% RPC reduction, got ${rpcReductionPct.toFixed(1)}% (${baselineTotalRpcs} -> ${afterTotalRpcs})`,
+      );
+      assert.ok(
+        afterFetchSessionPage < baselineFetchSessionPage,
+        `expected fewer fetchSessionPage RPCs (${afterFetchSessionPage} < ${baselineFetchSessionPage})`,
+      );
+      assert.ok(
+        afterSessionsWrites <= 3,
+        `expected coalesced sessions() writes <= 3 over 2s burst, got ${afterSessionsWrites}`,
+      );
+      assert.ok(
+        afterSortedRecomputes <= 3,
+        `expected coalesced sortedSessions recomputes <= 3 over 2s burst, got ${afterSortedRecomputes}`,
+      );
+    } finally {
+      dispose();
+      store.sessions.set = origSessionsSet;
+      store.__storeRefreshInternals.resetTimers();
+      t.mock.timers.reset();
+      store.client.rpc = prevRpc;
+      store.sessions.set(prevSessions);
+      store.activeSessionId.set(prevActive);
+      store.connectionState.set(prevConn);
+      store.runStates.set(prevRunStates);
+      store.snapshots.set(prevSnapshots);
+      store.inputQueues.set(prevQueues);
+    }
+  });
+});
+
+

@@ -1544,10 +1544,93 @@ function updateRun(sessionId: string, patch: Partial<RunUiState>): void {
   });
 }
 
+const SUMMARY_TIMESTAMP_COALESCE_MS = 1500;
+const pendingSummaryUpdatedAt = new Map<string, string>();
+let summaryUpdatedAtTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearSummaryUpdatedAtTimerIfEmpty(): void {
+  if (pendingSummaryUpdatedAt.size === 0 && summaryUpdatedAtTimer !== undefined) {
+    clearTimeout(summaryUpdatedAtTimer);
+    summaryUpdatedAtTimer = undefined;
+  }
+}
+
+function hasSessionSummaryDiff(
+  existing: SessionSummary,
+  patch: Partial<SessionSummary>,
+): boolean {
+  for (const key of Object.keys(patch) as (keyof SessionSummary)[]) {
+    const nextValue = patch[key];
+    if (nextValue === undefined && !(key in existing)) continue;
+    if (!Object.is(existing[key], nextValue)) return true;
+  }
+  return false;
+}
+
+function flushPendingSummaryUpdatedAt(): void {
+  if (summaryUpdatedAtTimer !== undefined) {
+    clearTimeout(summaryUpdatedAtTimer);
+    summaryUpdatedAtTimer = undefined;
+  }
+  if (pendingSummaryUpdatedAt.size === 0) return;
+  const pendingEntries = new Map(pendingSummaryUpdatedAt);
+  pendingSummaryUpdatedAt.clear();
+  const current = sessions();
+  let next: SessionSummary[] | undefined;
+  for (let i = 0; i < current.length; i += 1) {
+    const session = current[i];
+    const pendingTs = pendingEntries.get(session.id);
+    if (!pendingTs || (session.updatedAt && pendingTs <= session.updatedAt)) continue;
+    if (!next) next = current.slice();
+    next[i] = { ...session, updatedAt: pendingTs };
+  }
+  if (next) {
+    sessions.set(next);
+  }
+}
+
+function scheduleSummaryUpdatedAt(sessionId: string, timestamp: string | undefined): void {
+  if (!timestamp) return;
+  const existing = sessions().find((session) => session.id === sessionId);
+  if (existing && existing.updatedAt && timestamp <= existing.updatedAt) {
+    return;
+  }
+  const prevPending = pendingSummaryUpdatedAt.get(sessionId);
+  if (!prevPending || timestamp > prevPending) {
+    pendingSummaryUpdatedAt.set(sessionId, timestamp);
+  }
+  if (summaryUpdatedAtTimer === undefined) {
+    summaryUpdatedAtTimer = setTimeout(() => {
+      summaryUpdatedAtTimer = undefined;
+      flushPendingSummaryUpdatedAt();
+    }, SUMMARY_TIMESTAMP_COALESCE_MS);
+  }
+}
+
 function updateSummary(sessionId: string, patch: Partial<SessionSummary>): void {
-  sessions.set(sessions().map((session) =>
-    session.id === sessionId ? { ...session, ...patch } : session,
-  ));
+  const current = sessions();
+  const idx = current.findIndex((session) => session.id === sessionId);
+  if (idx < 0) return;
+  const existing = current[idx];
+  const pendingTs = pendingSummaryUpdatedAt.get(sessionId);
+  if (patch.updatedAt !== undefined && pendingTs !== undefined && patch.updatedAt >= pendingTs) {
+    pendingSummaryUpdatedAt.delete(sessionId);
+    clearSummaryUpdatedAtTimerIfEmpty();
+  }
+  if (!hasSessionSummaryDiff(existing, patch)) return;
+  let effectivePatch = patch;
+  if (
+    patch.updatedAt === undefined &&
+    pendingTs !== undefined &&
+    (!existing.updatedAt || pendingTs > existing.updatedAt)
+  ) {
+    effectivePatch = { ...patch, updatedAt: pendingTs };
+    pendingSummaryUpdatedAt.delete(sessionId);
+    clearSummaryUpdatedAtTimerIfEmpty();
+  }
+  const next = current.slice();
+  next[idx] = { ...existing, ...effectivePatch };
+  sessions.set(next);
 }
 
 function putSnapshot(snapshot: SessionSnapshot): void {
@@ -1672,6 +1755,7 @@ export async function refreshInputQueue(sessionId: string): Promise<void> {
 export async function refreshSession(sessionId: string): Promise<void> {
   const req = beginSessionRequest(sessionPageSyncState, sessionId, "refresh");
   sessionPageSyncState = req.state;
+  sessionRefreshInFlight.set(sessionId, (sessionRefreshInFlight.get(sessionId) ?? 0) + 1);
   try {
     const pageReq = buildRefreshPageRequest(snapshots()[sessionId]?.transcript);
     const rawSnapshot = await fetchSessionPage(sessionId, pageReq);
@@ -1761,29 +1845,51 @@ export async function refreshSession(sessionId: string): Promise<void> {
       if (clearStreamBuffers) {
         setStreamBuffersImmediate(sessionId, "", "");
       }
-      updateSummary(sessionId, {
-        title: snapshot.title,
-        status: snapshot.status,
-        updatedAt: snapshot.updatedAt,
-        model: snapshot.model,
-        archived: snapshot.archived,
-      });
+      if (isWorkingStatus(snapshot.status)) {
+        updateSummary(sessionId, {
+          title: snapshot.title,
+          status: snapshot.status,
+          model: snapshot.model,
+          archived: snapshot.archived,
+        });
+        if (snapshot.updatedAt) {
+          scheduleSummaryUpdatedAt(sessionId, snapshot.updatedAt);
+        }
+      } else {
+        updateSummary(sessionId, {
+          title: snapshot.title,
+          status: snapshot.status,
+          updatedAt: snapshot.updatedAt,
+          model: snapshot.model,
+          archived: snapshot.archived,
+        });
+      }
       if (Object.keys(runPatch).length > 0) {
         updateRun(sessionId, runPatch);
       }
     });
-    const shouldRefreshQueue =
-      sessionId === activeSessionId() &&
-      (isWorkingStatus(snapshot.status) ||
-        isWorkingStatus(currentRun.status) ||
-        (inputQueues()[sessionId]?.items.length ?? 0) > 0);
-    if (shouldRefreshQueue) {
+    const hasQueuedInputs = (inputQueues()[sessionId]?.items.length ?? 0) > 0;
+    if (sessionId === activeSessionId() && hasQueuedInputs) {
       void refreshInputQueue(sessionId);
     }
   } catch (error) {
     if (shouldCommitSessionResponse(sessionPageSyncState, sessionId, req.snapshotVersion)) {
       sessionPageSyncState = completeSessionRequest(sessionPageSyncState, sessionId, req.snapshotVersion);
       lastError.set(errorText(error));
+    }
+  } finally {
+    const remaining = (sessionRefreshInFlight.get(sessionId) ?? 1) - 1;
+    if (remaining <= 0) {
+      sessionRefreshInFlight.delete(sessionId);
+      if (sessionRefreshDeferred.delete(sessionId) && connectionState() === "online") {
+        if (sessionId === activeSessionId()) {
+          scheduleCoalescedSessionRefresh(sessionId);
+        } else {
+          staleSessions = markSessionStale(staleSessions, sessionId);
+        }
+      }
+    } else {
+      sessionRefreshInFlight.set(sessionId, remaining);
     }
   }
 }
@@ -2610,6 +2716,7 @@ export async function selectSession(
     scrollToBottomTick.update((n) => n + 1);
   });
   if (ptyOnly || options?.skipRefresh) return;
+  void refreshInputQueue(sessionId);
   const cached = snapshots()[sessionId];
   if (!cached) {
     await refreshSession(sessionId);
@@ -3630,21 +3737,36 @@ function contextLabel(event: AgentEvent): string | undefined {
 
 interface PendingRefresh {
   sessionIds: Set<string>;
+  queueSessionIds: Set<string>;
   includeList: boolean;
 }
 
 const SESSION_REFRESH_COALESCE_MS = 200;
 const SESSIONS_LIST_COALESCE_MS = 400;
 const sessionRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const sessionRefreshInFlight = new Map<string, number>();
+const sessionRefreshDeferred = new Set<string>();
 let sessionsListRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 
+function isSessionRefreshInFlight(sessionId: string): boolean {
+  return (sessionRefreshInFlight.get(sessionId) ?? 0) > 0;
+}
+
 function scheduleCoalescedSessionRefresh(sessionId: string): void {
+  if (isSessionRefreshInFlight(sessionId)) {
+    sessionRefreshDeferred.add(sessionId);
+    return;
+  }
   if (sessionRefreshTimers.has(sessionId)) return;
   const timer = setTimeout(() => {
     sessionRefreshTimers.delete(sessionId);
     if (connectionState() !== "online") return;
     if (sessionId !== activeSessionId()) {
       staleSessions = markSessionStale(staleSessions, sessionId);
+      return;
+    }
+    if (isSessionRefreshInFlight(sessionId)) {
+      sessionRefreshDeferred.add(sessionId);
       return;
     }
     void refreshSession(sessionId);
@@ -3666,6 +3788,10 @@ function queueRefresh(pending: PendingRefresh, sessionId: string, includeList = 
   if (includeList) pending.includeList = true;
 }
 
+function queueInputQueueRefresh(pending: PendingRefresh, sessionId: string): void {
+  pending.queueSessionIds.add(sessionId);
+}
+
 function flushPendingRefresh(pending: PendingRefresh): void {
   const active = activeSessionId();
   if (pending.includeList) {
@@ -3676,6 +3802,13 @@ function flushPendingRefresh(pending: PendingRefresh): void {
       scheduleCoalescedSessionRefresh(id);
     } else {
       staleSessions = markSessionStale(staleSessions, id);
+    }
+  }
+  if (connectionState() === "online") {
+    for (const id of pending.queueSessionIds) {
+      if (id === active) {
+        void refreshInputQueue(id);
+      }
     }
   }
 }
@@ -3750,7 +3883,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
   const sessionId = event.sessionId;
   if (!sessionId) return;
   const isDelta = event.type === "text_delta" || event.type === "reasoning_delta";
-  if (!isDelta) updateSummary(sessionId, { updatedAt: event.timestamp });
+  if (!isDelta && event.timestamp) scheduleSummaryUpdatedAt(sessionId, event.timestamp);
 
   if (event.type === "run_started") {
     const prevRun = runFor(sessionId);
@@ -3789,6 +3922,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
       ...(event.model ? { model: event.model } : {}),
     });
     queueRefresh(pending, sessionId, true);
+    queueInputQueueRefresh(pending, sessionId);
     return;
   }
 
@@ -3966,7 +4100,6 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
         : "正在运行工具",
       lastEventAt: event.timestamp,
     });
-    queueRefresh(pending, sessionId);
     return;
   }
 
@@ -4093,6 +4226,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
     });
     updateSummary(sessionId, { status: event.status });
     queueRefresh(pending, sessionId, true);
+    queueInputQueueRefresh(pending, sessionId);
     return;
   }
 
@@ -4112,6 +4246,41 @@ function nextReconnectDelayMs(): number {
   return Math.round(jitter);
 }
 
+export function ingestHostEvents(events: readonly HostEvent[], nextCursor?: number): void {
+  const pending: PendingRefresh = {
+    sessionIds: new Set(),
+    queueSessionIds: new Set(),
+    includeList: false,
+  };
+  batch(() => {
+    if (typeof nextCursor === "number") lastCursor.set(nextCursor);
+    for (const hostEvent of events) handleHostEvent(hostEvent, pending);
+  });
+  flushPendingRefresh(pending);
+}
+
+export const __storeRefreshInternals = {
+  SESSION_REFRESH_COALESCE_MS,
+  SUMMARY_TIMESTAMP_COALESCE_MS,
+  updateSummary,
+  flushPendingSummaryUpdatedAt,
+  resetTimers(): void {
+    for (const timer of sessionRefreshTimers.values()) clearTimeout(timer);
+    sessionRefreshTimers.clear();
+    sessionRefreshInFlight.clear();
+    sessionRefreshDeferred.clear();
+    if (sessionsListRefreshTimer !== undefined) {
+      clearTimeout(sessionsListRefreshTimer);
+      sessionsListRefreshTimer = undefined;
+    }
+    pendingSummaryUpdatedAt.clear();
+    if (summaryUpdatedAtTimer !== undefined) {
+      clearTimeout(summaryUpdatedAtTimer);
+      summaryUpdatedAtTimer = undefined;
+    }
+  },
+};
+
 function openEventStream(cursor: number): void {
   socketState.set("connecting");
   client.openEvents(cursor, {
@@ -4120,12 +4289,7 @@ function openEventStream(cursor: number): void {
       socketState.set("live");
     },
     onEvents: (events, nextCursor) => {
-      const pending: PendingRefresh = { sessionIds: new Set(), includeList: false };
-      batch(() => {
-        lastCursor.set(nextCursor);
-        for (const hostEvent of events) handleHostEvent(hostEvent, pending);
-      });
-      flushPendingRefresh(pending);
+      ingestHostEvents(events, nextCursor);
     },
     onClose: (code) => {
       socketState.set("offline");

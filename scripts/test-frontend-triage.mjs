@@ -493,3 +493,39 @@ describe("Modal error propagation & busy states", () => {
   });
 });
 
+describe("Tool-loop refresh decoupling & session summary coalescing contracts", () => {
+  it("decouples tool_started from queueRefresh, defers overlapping session refreshes, gates refreshInputQueue, and coalesces summary updatedAt writes", async () => {
+    const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+
+    // 1. tool_started must not call queueRefresh; tool_finished must keep queueRefresh.
+    const toolStartedIdx = storeSrc.indexOf('if (event.type === "tool_started")');
+    const toolFinishedIdx = storeSrc.indexOf('if (event.type === "tool_finished")');
+    assert.ok(toolStartedIdx > 0 && toolFinishedIdx > toolStartedIdx);
+    const toolStartedBlock = storeSrc.slice(toolStartedIdx, toolFinishedIdx);
+    assert.doesNotMatch(toolStartedBlock, /queueRefresh\(/, "tool_started must not call queueRefresh");
+
+    const nextBranchAfterToolFinished = storeSrc.indexOf('if (event.type === "permission_changed"', toolFinishedIdx);
+    const toolFinishedBlock = storeSrc.slice(toolFinishedIdx, nextBranchAfterToolFinished);
+    assert.match(toolFinishedBlock, /queueRefresh\(pending, sessionId\)/, "tool_finished must keep queueRefresh");
+
+    // 2. Overlapping fetchSessionPage calls are deferred while in flight.
+    assert.match(storeSrc, /const sessionRefreshInFlight = new Map<string, number>\(\)/);
+    assert.match(storeSrc, /const sessionRefreshDeferred = new Set<string>\(\)/);
+    assert.match(storeSrc, /if \(isSessionRefreshInFlight\(sessionId\)\) \{\s*sessionRefreshDeferred\.add\(sessionId\);/);
+
+    // 3. refreshInputQueue is decoupled from working-status polling in refreshSession.
+    const refreshSessionStart = storeSrc.indexOf("export async function refreshSession(");
+    const syncHostStateStart = storeSrc.indexOf("export async function syncHostState(");
+    const refreshSessionBody = storeSrc.slice(refreshSessionStart, syncHostStateStart);
+    assert.match(refreshSessionBody, /const hasQueuedInputs = \(inputQueues\(\)\[sessionId\]\?\.items\.length \?\? 0\) > 0;/);
+    assert.match(refreshSessionBody, /if \(sessionId === activeSessionId\(\) && hasQueuedInputs\) \{\s*void refreshInputQueue\(sessionId\);/);
+    assert.match(storeSrc, /queueInputQueueRefresh\(pending, sessionId\)/);
+
+    // 4. Timestamp-only host updates coalesce and updateSummary guards against no-op patches.
+    assert.match(storeSrc, /const SUMMARY_TIMESTAMP_COALESCE_MS = 1500/);
+    assert.match(storeSrc, /function hasSessionSummaryDiff\(/);
+    assert.match(storeSrc, /if \(!isDelta && event\.timestamp\) scheduleSummaryUpdatedAt\(sessionId, event\.timestamp\);/);
+  });
+});
+
+
