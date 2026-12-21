@@ -5636,6 +5636,71 @@ describe("Compact terminal input, stage mode, and dialog scroll", () => {
   });
 });
 
+describe("Settings responsive overflow and compact layouts", () => {
+  it("resolves SegmentedControl overflow modes while preserving w-fit default", async () => {
+    const { resolveSegmentedControlLayout } = await import("../src/ui/segmented-control-layout.ts");
+
+    const def = resolveSegmentedControlLayout();
+    assert.equal(def.wrapInScroll, false);
+    assert.equal(def.stretchItems, false);
+    assert.match(def.groupClass, /\bw-fit\b/);
+    assert.doesNotMatch(def.groupClass, /\bflex-wrap\b/);
+
+    const wrapped = resolveSegmentedControlLayout({ overflow: "wrap" });
+    assert.equal(wrapped.wrapInScroll, false);
+    assert.match(wrapped.groupClass, /\bw-fit max-w-full\b/);
+    assert.match(wrapped.groupClass, /\bflex-wrap\b/);
+
+    const scrolled = resolveSegmentedControlLayout({ overflow: "scroll", fullWidth: true });
+    assert.equal(scrolled.wrapInScroll, true);
+    assert.equal(scrolled.stretchItems, false);
+    assert.match(scrolled.groupClass, /\bw-fit\b/);
+  });
+
+  it("resolves SourceCard, ProviderEditor, and Herdr command row layouts for compact and regular states", async () => {
+    const {
+      resolveHerdrCommandRowLayout,
+      resolveProviderEditorLayout,
+      resolveSourceCardLayout,
+    } = await import("../src/settings/layout.ts");
+
+    const regularHoverCard = resolveSourceCardLayout({ isRegular: true, hoverCapable: true });
+    assert.equal(regularHoverCard.inlineActions, true);
+    assert.equal(regularHoverCard.revealOnHover, true);
+    assert.match(regularHoverCard.rowClass, /\bflex-row\b/);
+
+    const compactCard = resolveSourceCardLayout({ isRegular: false, hoverCapable: true });
+    assert.equal(compactCard.inlineActions, false);
+    assert.equal(compactCard.revealOnHover, false);
+    assert.match(compactCard.rowClass, /\bflex-col\b/);
+    assert.match(compactCard.summaryButtonClass, /\bw-full\b/);
+
+    const touchCard = resolveSourceCardLayout({ isRegular: true, hoverCapable: false });
+    assert.equal(touchCard.inlineActions, false);
+    assert.equal(touchCard.revealOnHover, false);
+    assert.match(touchCard.rowClass, /\bflex-col\b/);
+
+    const regularEditor = resolveProviderEditorLayout(true);
+    assert.equal(regularEditor.cardPaddingClass, "p-6");
+    assert.deepEqual(regularEditor.regionFieldStyle, { width: 220, maxWidth: "100%" });
+    assert.deepEqual(regularEditor.protocolFieldStyle, { width: 240, maxWidth: "100%" });
+
+    const compactEditor = resolveProviderEditorLayout(false);
+    assert.equal(compactEditor.cardPaddingClass, "p-4");
+    assert.equal(compactEditor.regionFieldClass, "w-full");
+    assert.equal(compactEditor.protocolFieldClass, "w-full");
+
+    const regularHerdr = resolveHerdrCommandRowLayout(true);
+    assert.match(regularHerdr.rowClass, /\bflex-row\b/);
+    assert.match(regularHerdr.buttonClass, /\bshrink-0\b/);
+
+    const compactHerdr = resolveHerdrCommandRowLayout(false);
+    assert.match(compactHerdr.rowClass, /\bflex-col\b/);
+    assert.match(compactHerdr.inputClass, /\bw-full\b/);
+    assert.match(compactHerdr.buttonClass, /\bshrink-0\b/);
+  });
+});
+
 describe("Overlay drawer mutual exclusion and compact blocked-banner toast offsets", () => {
   it("prevents compact drawer stacking via store helpers and preserves wide docked behavior", async () => {
     const nsh = await import("nsh");
