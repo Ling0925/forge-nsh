@@ -438,6 +438,7 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
   it("applies GeneralSettings theme changes immediately with clean persistence and preserves Settings accessibility contracts", async () => {
     const generalSrc = await readFile(join(REPO_ROOT, "src/components/settings/GeneralSettings.tsx"), "utf8");
     const settingsSrc = await readFile(join(REPO_ROOT, "src/components/Settings.tsx"), "utf8");
+    const settingsIndexSrc = await readFile(join(REPO_ROOT, "src/settings/index.ts"), "utf8");
     const tabsSrc = await readFile(join(REPO_ROOT, "src/ui/tabs.tsx"), "utf8");
     assert.match(generalSrc, /setColorScheme\(nextTheme\)/);
     assert.match(generalSrc, /applyThemePreference\(nextTheme\)/);
@@ -449,7 +450,7 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
     assert.match(settingsSrc, /<TabPanel\b/);
     assert.match(tabsSrc, /role="tabpanel"/);
     assert.match(settingsSrc, /if \(settingsSection\(\) !== "provider"\) return undefined;/);
-    assert.match(settingsSrc, /setColorScheme\(coreSettings\(\)\?\.theme \?\? "system"\)/);
+    assert.match(settingsIndexSrc, /setColorScheme\(coreSettings\(\)\?\.theme \?\? "system"\)/);
     assert.equal(/\btext-primary(?!-foreground)\b/.test(generalSrc), false);
     assert.equal(/\btext-primary(?!-foreground)\b/.test(settingsSrc), false);
   });

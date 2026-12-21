@@ -24,9 +24,23 @@ export function batch(fn) {
   return fn();
 }
 
+export function untracked(fn) {
+  return fn();
+}
+
 export function effect(fn) {
   return () => {};
 }
+
+let alertDialogHandler = async () => ({ action: "discard" });
+export function __setAlertDialogHandler(fn) {
+  alertDialogHandler = fn;
+}
+export const AlertDialog = {
+  async show(options) {
+    return await alertDialogHandler(options);
+  },
+};
 
 const storageMap = new Map();
 export const Storage = {

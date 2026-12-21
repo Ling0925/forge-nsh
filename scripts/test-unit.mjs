@@ -5,7 +5,7 @@ import { EventEmitter, once } from "node:events";
 import { lstatSync, promises as fsPromises, statSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
-import { registerHooks } from "node:module";
+import { register, registerHooks } from "node:module";
 import { createConnection, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -6835,6 +6835,403 @@ describe("File search index precomputation, top-K selection, streaming git ls-fi
   });
 });
 
+describe("Settings dirty state, refresh feedback, and close guards", () => {
+  let modulesPromise;
+
+  function loadSettingsModules() {
+    if (!modulesPromise) {
+      const QUERY = "settings-dirty-unit=1";
+      const NSH_URL = "nsh-settings-dirty-test:nsh";
+      const NSH_SOURCE = `
+        export function signal(initial) {
+          let value = initial;
+          const fn = () => value;
+          fn.set = (next) => { value = next; };
+          fn.update = (updater) => { value = updater(value); };
+          fn.peek = () => value;
+          return fn;
+        }
+        export function computed(getter) {
+          const fn = () => getter();
+          fn.peek = () => getter();
+          return fn;
+        }
+        export function batch(fn) { return fn(); }
+        export function untracked(fn) { return fn(); }
+        export function effect() { return () => {}; }
+        let alertDialogHandler = async () => ({ action: "discard" });
+        export function __setAlertDialogHandler(fn) { alertDialogHandler = fn; }
+        export const AlertDialog = {
+          async show(options) { return await alertDialogHandler(options); },
+        };
+        const storageMap = new Map();
+        export const Storage = {
+          async getItem(key) { return storageMap.has(key) ? storageMap.get(key) : null; },
+          async setItem(key, value) { storageMap.set(key, String(value)); },
+          async removeItem(key) { storageMap.delete(key); },
+          _reset() { storageMap.clear(); },
+        };
+        export const UrlScheme = { url: () => "" };
+        export const Clipboard = { writeText: async () => "copied" };
+        export const colorScheme = signal("light");
+        export function setColorScheme(mode) { colorScheme.set(mode); }
+        export function setTheme() {}
+        export function token(name) { return name; }
+        export const platform = "web";
+        export const horizontalSizeClass = signal("regular");
+      `;
+      const hooks = registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === NSH_URL) {
+            return { url: NSH_URL, shortCircuit: true };
+          }
+          if (!context.parentURL?.includes(QUERY)) {
+            return nextResolve(specifier, context);
+          }
+          if (specifier === "nsh" || specifier === "nsh/base") {
+            return { url: NSH_URL, shortCircuit: true };
+          }
+          if (specifier.startsWith(".")) {
+            const parentBase = context.parentURL.split("?")[0];
+            let resolved;
+            if (/\.[a-z]+$/i.test(specifier)) {
+              resolved = nextResolve(specifier, { ...context, parentURL: parentBase });
+            } else {
+              for (const suffix of [".ts", ".tsx", ".mjs", ".js", "/index.ts"]) {
+                try {
+                  resolved = nextResolve(`${specifier}${suffix}`, { ...context, parentURL: parentBase });
+                  break;
+                } catch {}
+              }
+            }
+            if (resolved?.url) {
+              if (resolved.url.endsWith("/src/ui/focus.ts")) {
+                return resolved;
+              }
+              return { ...resolved, url: `${resolved.url}?${QUERY}` };
+            }
+          }
+          return nextResolve(specifier, context);
+        },
+        load(url, context, nextLoad) {
+          if (url === NSH_URL) {
+            return { format: "module", source: NSH_SOURCE, shortCircuit: true };
+          }
+          return nextLoad(url, context);
+        },
+      });
+      modulesPromise = Promise.all([
+        import(NSH_URL),
+        import(`../src/copy.ts?${QUERY}`),
+        import(`../src/store.ts?${QUERY}`),
+        import(`../src/toast.ts?${QUERY}`),
+        import(`../src/settings/index.ts?${QUERY}`),
+      ]).finally(() => {
+        hooks.deregister();
+      });
+    }
+    return modulesPromise;
+  }
+
+  function makeSettingsSnapshot(overrides = {}) {
+    return {
+      baseUrl: "https://api.example.com/v1",
+      model: "gpt-test",
+      theme: "light",
+      defaultPermission: "workspace",
+      reasoningEffort: "default",
+      requestTimeoutMs: 60000,
+      contextBudgetTokens: null,
+      contextBudgetChars: 100000,
+      hasApiKey: true,
+      isConfigured: true,
+      activeSourceId: "src-primary",
+      providerSources: [
+        {
+          id: "src-primary",
+          label: "Primary API",
+          baseUrl: "https://api.example.com/v1",
+          model: "gpt-test",
+          apiMode: "chat-completions",
+          endpoints: { "chat-completions": "https://api.example.com/v1" },
+          hasApiKey: true,
+          revision: 1,
+        },
+      ],
+      agentProfiles: [],
+      superAgent: {
+        enabled: false,
+        workspace: "/tmp/repo-settings-test",
+        routerProfileId: "router-1",
+        workerProfileId: "worker-1",
+        maxWorkers: 2,
+        workItems: { backend: "local" },
+        github: { login: "octocat", repos: ["org/repo"], webhook: { port: 8787 }, hasWebhookSecret: true },
+        board: { url: "", projectId: "", accountable: "", hasToken: false },
+      },
+      ...overrides,
+    };
+  }
+
+  it("reports dirty sections across provider, general, and superagent and updates aria labels", async () => {
+    const [, copy, store, toast, settings] = await loadSettingsModules();
+    const base = makeSettingsSnapshot();
+
+    store.connectionState.set("online");
+    store.coreSettings.set(base);
+    toast.clearAllToasts();
+    settings.seedSettingsFormsFromCache();
+    settings.resetGeneralDraft();
+    settings.resetProviderDraft();
+    settings.resetSuperAgentDraft();
+
+    assert.deepEqual(settings.dirtySettingsSections(), []);
+    assert.equal(settings.isSettingsSectionDirty("provider"), false);
+    assert.equal(settings.isSettingsSectionDirty("general"), false);
+    assert.equal(settings.isSettingsSectionDirty("superagent"), false);
+    assert.equal(settings.isSettingsSectionDirty("integrations"), false);
+    assert.equal(settings.isSettingsSectionDirty("security"), false);
+    assert.equal(copy.ariaOpenSettingsSection("通用设置", false), "打开通用设置");
+    assert.equal(copy.ariaOpenSettingsSection("通用设置", true), "打开通用设置（有未保存修改）");
+    assert.equal(copy.ariaOpenSettingsSection("模型与来源", true), "打开模型与来源设置（有未保存修改）");
+
+    settings.updateProviderDraft({ label: "Edited API" });
+    settings.updateGeneralDraft({ requestTimeoutMs: "90000" });
+    settings.updateSuperAgentDraft({ githubLogin: "edited-bot" });
+
+    assert.deepEqual(settings.dirtySettingsSections(), [
+      { id: "provider", title: "模型与来源" },
+      { id: "general", title: "通用设置" },
+      { id: "superagent", title: "超级代理" },
+    ]);
+    assert.equal(settings.isSettingsSectionDirty("provider"), true);
+    assert.equal(settings.isSettingsSectionDirty("general"), true);
+    assert.equal(settings.isSettingsSectionDirty("superagent"), true);
+
+    settings.resetProviderDraft();
+    assert.equal(settings.isSettingsSectionDirty("provider"), false);
+    assert.deepEqual(settings.dirtySettingsSections(), [
+      { id: "general", title: "通用设置" },
+      { id: "superagent", title: "超级代理" },
+    ]);
+
+    settings.resetGeneralDraft();
+    settings.resetSuperAgentDraft();
+    assert.deepEqual(settings.dirtySettingsSections(), []);
+  });
+
+  it("returns boolean from adoptProviderSettings and handles manual vs automatic and forced refresh", async () => {
+    const [nsh, , store, toast, settings] = await loadSettingsModules();
+    const prevRpc = store.client.rpc;
+    const base = makeSettingsSnapshot();
+    const serverSnapshot = makeSettingsSnapshot({
+      theme: "light",
+      requestTimeoutMs: 75000,
+      providerSources: [
+        {
+          ...base.providerSources[0],
+          label: "Server Updated API",
+          revision: 2,
+        },
+      ],
+      superAgent: {
+        ...base.superAgent,
+        maxWorkers: 5,
+      },
+    });
+
+    try {
+      store.connectionState.set("online");
+      store.coreSettings.set(base);
+      nsh.setColorScheme("light");
+      toast.clearAllToasts();
+      settings.seedSettingsFormsFromCache();
+
+      // Clean adoption returns true
+      assert.equal(settings.adoptProviderSettings(base), true);
+
+      // Dirty provider edit causes adoptProviderSettings to skip and return false
+      settings.updateProviderDraft({ label: "Local Dirty API" });
+      assert.equal(settings.adoptProviderSettings(serverSnapshot, false), false);
+      assert.equal(settings.providerDraft().label, "Local Dirty API");
+
+      // New-source draft is skipped when force = false, and overwritten when force = true
+      await settings.selectProviderSource(null, false);
+      settings.updateProviderDraft({ label: "Unsaved New Source" });
+      assert.equal(settings.adoptProviderSettings(serverSnapshot, false), false);
+      assert.equal(settings.providerDraft().isNew, true);
+      assert.equal(settings.adoptProviderSettings(serverSnapshot, true), true);
+      assert.equal(settings.providerDraft().isNew, false);
+      assert.equal(settings.providerDraft().label, "Server Updated API");
+
+      // Reset to base and dirty general (with theme preview) + superagent, leaving provider clean
+      store.coreSettings.set(base);
+      settings.adoptProviderSettings(base, true);
+      settings.adoptGeneralSettings(base, true);
+      settings.adoptSuperAgentSettings(base, true);
+      settings.updateGeneralDraft({ theme: "dark", requestTimeoutMs: "99999" });
+      nsh.setColorScheme("dark");
+      settings.updateSuperAgentDraft({ githubLogin: "local-bot", webhookSecret: "sec-123" });
+
+      store.client.rpc = async (method) => {
+        if (method === "getSettings") return serverSnapshot;
+        if (method === "listModels") return [];
+        if (method === "listProviderPresets") return [];
+        throw new Error(`Unexpected RPC: ${method}`);
+      };
+
+      // Automatic refresh must stay quiet and still reload clean provider section
+      await settings.prepareSettingsPage();
+      assert.equal(toast.toasts().length, 0);
+      assert.equal(settings.providerDraft().label, "Server Updated API");
+      assert.equal(settings.generalDraft().requestTimeoutMs, "99999");
+      assert.equal(settings.superAgentDraft().githubLogin, "local-bot");
+
+      // Manual refresh reloads clean sections, preserves dirty sections, and shows actionable toast
+      await settings.prepareSettingsPage({ manual: true });
+      assert.equal(toast.toasts().length, 1);
+      const notice = toast.toasts()[0];
+      assert.match(notice.message, /通用设置/);
+      assert.match(notice.message, /超级代理/);
+      assert.doesNotMatch(notice.message, /模型与来源/);
+      assert.equal(notice.actionLabel, "强制刷新");
+      assert.equal(typeof notice.onAction, "function");
+
+      // Invoking the toast force-refresh action overwrites dirty drafts and rolls back theme preview
+      toast.clearAllToasts();
+      await notice.onAction();
+      assert.equal(toast.toasts().length, 0);
+      assert.equal(settings.generalDirty(), false);
+      assert.equal(settings.superAgentDirty(), false);
+      assert.equal(settings.generalDraft().requestTimeoutMs, "75000");
+      assert.equal(settings.superAgentDraft().maxWorkers, "5");
+      assert.equal(settings.superAgentDraft().webhookSecret, "");
+      assert.equal(nsh.colorScheme(), "light");
+    } finally {
+      store.client.rpc = prevRpc;
+      toast.clearAllToasts();
+    }
+  });
+
+  it("names dirty sections in requestCloseSettings, rolls back theme & focus, and supports confirmLeaveSettingsIfOpen & forceCloseSettings", async () => {
+    const [nsh, , store, toast, settings] = await loadSettingsModules();
+    const base = makeSettingsSnapshot({ theme: "light" });
+    const dialogs = [];
+    let nextAction = "stay";
+
+    try {
+      clearFocusRegistryForTests();
+      toast.clearAllToasts();
+      nsh.__setAlertDialogHandler(async (options) => {
+        dialogs.push(options);
+        return { action: nextAction };
+      });
+
+      let focusCount = 0;
+      registerFocusTarget("settings", { focus: () => { focusCount += 1; } });
+
+      store.coreSettings.set(base);
+      store.settingsOpen.set(true);
+      settings.adoptProviderSettings(base, true);
+      settings.adoptGeneralSettings(base, true);
+      settings.adoptSuperAgentSettings(base, true);
+
+      // Dirty provider + general (theme preview) + superagent (including write-only secrets)
+      settings.updateProviderDraft({ label: "Dirty Provider" });
+      settings.updateGeneralDraft({ theme: "dark" });
+      nsh.setColorScheme("dark");
+      settings.updateSuperAgentDraft({
+        githubLogin: "dirty-bot",
+        webhookSecret: "secret-webhook",
+        boardToken: "secret-board",
+      });
+
+      // 1. Cancel close guard: dialog names all dirty sections; settings remain open and unchanged
+      nextAction = "stay";
+      assert.equal(await settings.requestCloseSettings(), false);
+      assert.equal(dialogs.length, 1);
+      assert.match(dialogs[0].description, /模型与来源/);
+      assert.match(dialogs[0].description, /通用设置/);
+      assert.match(dialogs[0].description, /超级代理/);
+      assert.equal(store.settingsOpen(), true);
+      assert.equal(nsh.colorScheme(), "dark");
+      assert.equal(settings.superAgentDraft().webhookSecret, "secret-webhook");
+      assert.equal(settings.superAgentDraft().boardToken, "secret-board");
+
+      // 2. Confirm close guard via confirmLeaveSettingsIfOpen (toast navigation path): full cleanup runs
+      nextAction = "discard";
+      assert.equal(await store.confirmLeaveSettingsIfOpen(), true);
+      assert.equal(dialogs.length, 2);
+      assert.equal(store.settingsOpen(), false);
+      assert.equal(settings.providerDirty(), false);
+      assert.equal(settings.generalDirty(), false);
+      assert.equal(settings.superAgentDirty(), false);
+      assert.equal(settings.superAgentDraft().webhookSecret, "");
+      assert.equal(settings.superAgentDraft().boardToken, "");
+      assert.equal(nsh.colorScheme(), "light");
+      await Promise.resolve();
+      assert.equal(focusCount, 1);
+
+      // 3. forceCloseSettings closes immediately without prompting while running full cleanup
+      store.settingsOpen.set(true);
+      settings.updateProviderDraft({ label: "Force Dirty Provider" });
+      settings.updateGeneralDraft({ theme: "dark" });
+      nsh.setColorScheme("dark");
+      settings.updateSuperAgentDraft({
+        githubLogin: "force-bot",
+        webhookSecret: "force-webhook-secret",
+        boardToken: "force-board-token",
+      });
+
+      settings.forceCloseSettings();
+      assert.equal(dialogs.length, 2, "forceCloseSettings must never open a confirmation dialog");
+      assert.equal(store.settingsOpen(), false);
+      assert.equal(settings.providerDirty(), false);
+      assert.equal(settings.generalDirty(), false);
+      assert.equal(settings.superAgentDirty(), false);
+      assert.equal(settings.superAgentDraft().webhookSecret, "");
+      assert.equal(settings.superAgentDraft().boardToken, "");
+      assert.equal(nsh.colorScheme(), "light");
+      await Promise.resolve();
+      assert.equal(focusCount, 2);
+    } finally {
+      nsh.__setAlertDialogHandler(async () => ({ action: "discard" }));
+      clearFocusRegistryForTests();
+      toast.clearAllToasts();
+    }
+  });
+
+  it("wires tab dirty indicators, manual refresh, guarded Herdr attach, and forced security exits in UI components", async () => {
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+    const [settingsSrc, integrationsSrc, securitySrc] = await Promise.all([
+      readFile(join(repoRoot, "src/components/Settings.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/settings/IntegrationsSettings.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/settings/SecuritySettings.tsx"), "utf8"),
+    ]);
+
+    // Both SettingsRail and CompactSettingsHeader check isSettingsSectionDirty and pass dirty() to ariaOpenSettingsSection
+    const dirtyChecks = settingsSrc.match(/isSettingsSectionDirty\(item\(\)\.id\)/g) ?? [];
+    assert.equal(dirtyChecks.length, 2);
+    const ariaDirtyCalls = settingsSrc.match(/ariaOpenSettingsSection\(item\(\)\.title, dirty\(\)\)/g) ?? [];
+    assert.equal(ariaDirtyCalls.length, 2);
+    const dirtyDots = settingsSrc.match(/<If when=\{dirty\(\)\}>[\s\S]*?rounded-full bg-primary/g) ?? [];
+    assert.equal(dirtyDots.length, 2);
+
+    // Desktop & compact refresh buttons call prepareSettingsPage({ manual: true })
+    const manualRefreshes = settingsSrc.match(/prepareSettingsPage\(\{ manual: true \}\)/g) ?? [];
+    assert.equal(manualRefreshes.length, 2);
+
+    // IntegrationsSettings guards Herdr attach with await requestCloseSettings() and never calls raw closeSettings()
+    assert.doesNotMatch(integrationsSrc, /\bcloseSettings\(/);
+    assert.match(integrationsSrc, /if \(!\(await requestCloseSettings\(\)\)\) return;\s*await attachHerdrTerminal\(term\(\)\.id\);/);
+
+    // SecuritySettings uses forceCloseSettings() in revoke-current, dismissRevokedPairingCode, and logout
+    assert.doesNotMatch(securitySrc, /\bcloseSettings\(/);
+    const forceCloseCalls = securitySrc.match(/\bforceCloseSettings\(\)/g) ?? [];
+    assert.equal(forceCloseCalls.length, 3);
+  });
+});
+
 describe("ChangesTab bounded git footer, typed busy state, and TerminalPane scoped state", () => {
   it("maps activeGitAction to per-action busy flags and overflow labels without false Commit spinners", async () => {
     const {
@@ -7821,7 +8218,7 @@ describe("Super Agent settings validation, draft cleanup, and offline guards", (
         },
       });
 
-      superAgentModPromise = import("../src/settings/super-agent.ts").finally(() => {
+      superAgentModPromise = import("../src/settings/super-agent.ts?superagent-unit=1").finally(() => {
         hooks.deregister();
       });
     }
@@ -8713,4 +9110,3 @@ export const horizontalSizeClass = signal("regular");
     }
   });
 });
-
