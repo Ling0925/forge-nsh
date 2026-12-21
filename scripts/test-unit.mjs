@@ -6006,3 +6006,441 @@ describe("File search index precomputation, top-K selection, streaming git ls-fi
     }
   });
 });
+
+describe("Git read cache per-endpoint TTLs and commitDiff LRU", () => {
+  const execFileAsync = promisify(execFile);
+
+  function createSpyGit(calls) {
+    return async (args, cwd, timeoutMs = 20000) => {
+      calls.push({ args: [...args], cwd });
+      try {
+        const result = await execFileAsync("git", ["-c", "core.quotepath=false", ...args], {
+          cwd,
+          timeout: timeoutMs,
+          maxBuffer: 2 * 1024 * 1024,
+          env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+        });
+        return { ok: true, stdout: result.stdout ?? "", stderr: result.stderr ?? "", exitCode: 0 };
+      } catch (error) {
+        const err = error ?? {};
+        return {
+          ok: false,
+          stdout: typeof err.stdout === "string" ? err.stdout : "",
+          stderr: typeof err.stderr === "string" ? err.stderr : (err.message ?? String(error)),
+          exitCode: typeof err.code === "number" ? err.code : 1,
+        };
+      }
+    };
+  }
+
+  async function initRepoFixture(t, name) {
+    const root = await tempDirectory(t, name);
+    const runDir = join(root, "run");
+    const remoteRepo = join(root, "remote.git");
+    const repo = join(root, "repo");
+    const subDir = join(repo, "sub");
+    await mkdir(runDir, { recursive: true });
+    await mkdir(remoteRepo, { recursive: true });
+    await mkdir(subDir, { recursive: true });
+
+    git(remoteRepo, "init", "--bare", "-q", "-b", "main");
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "config", "user.name", "Test");
+    git(repo, "config", "user.email", "test@example.com");
+
+    await writeFile(join(repo, "file.txt"), "initial\n");
+    await writeFile(join(subDir, "nested.txt"), "nested\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "commit-1");
+    git(repo, "remote", "add", "origin", remoteRepo);
+    git(repo, "push", "-q", "-u", "origin", "main");
+
+    const head = git(repo, "rev-parse", "HEAD").trim();
+    return { root, runDir, remoteRepo, repo, subDir, head };
+  }
+
+  it("coalesces 10 concurrent and 10 sequential calls for log, stash list, commitDiff, and prStatus to one subprocess each", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"] });
+    const { root, runDir, repo, head } = await initRepoFixture(t, "git-cache-burst");
+    const gitCalls = [];
+    const execCalls = [];
+    let prTitle = "Initial PR";
+    const service = createGitService({
+      runDir,
+      launchWorkspace: root,
+      getAllowedRoots: () => [root],
+      cacheTtlMs: 1500,
+      prStatusTtlMs: 15000,
+      runGit: createSpyGit(gitCalls),
+      runExec: async (binary, args, cwd) => {
+        execCalls.push({ binary, args: [...args], cwd });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (binary === "gh" && args[0] === "pr" && args[1] === "view") {
+          return {
+            ok: true,
+            stdout: JSON.stringify({
+              number: 42,
+              title: prTitle,
+              url: "https://github.com/example/repo/pull/42",
+              state: "OPEN",
+              isDraft: false,
+              headRefName: "main",
+              baseRefName: "main",
+              mergeable: "MERGEABLE",
+              statusCheckRollup: [{ conclusion: "SUCCESS" }],
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return { ok: false, stdout: "", stderr: "unexpected", exitCode: 1 };
+      },
+    });
+
+    // Warm detectRepoRoot cache once so we isolate endpoint subprocess counts.
+    await service.status(repo);
+
+    // 1. log: 10 concurrent + 10 sequential -> 1 git log subprocess
+    gitCalls.length = 0;
+    const logConcurrent = await Promise.all(Array.from({ length: 10 }, () => service.log({ path: repo, limit: 15 })));
+    const logSequential = [];
+    for (let i = 0; i < 10; i += 1) logSequential.push(await service.log({ path: repo, limit: 15 }));
+    assert.equal(gitCalls.filter((c) => c.args[0] === "log").length, 1);
+    assert.equal(logConcurrent[0].commits[0].hash, head);
+    assert.deepEqual(logSequential[9], logConcurrent[0]);
+
+    // 2. stash list: 10 concurrent + 10 sequential -> 1 git stash list subprocess
+    gitCalls.length = 0;
+    const stashConcurrent = await Promise.all(Array.from({ length: 10 }, () => service.stash({ path: repo, action: "list" })));
+    for (let i = 0; i < 10; i += 1) await service.stash({ path: repo, action: "list" });
+    assert.equal(gitCalls.filter((c) => c.args[0] === "stash" && c.args[1] === "list").length, 1);
+    assert.deepEqual(stashConcurrent[0], { ok: true, entries: [] });
+
+    // 3. commitDiff: 10 concurrent + 10 sequential -> 1 git show subprocess (including case-insensitive hash)
+    gitCalls.length = 0;
+    const diffConcurrent = await Promise.all(Array.from({ length: 10 }, (_, idx) =>
+      service.commitDiff({ path: repo, hash: idx % 2 === 0 ? head : head.toUpperCase() })));
+    for (let i = 0; i < 10; i += 1) await service.commitDiff({ path: repo, hash: head });
+    assert.equal(gitCalls.filter((c) => c.args[0] === "show").length, 1);
+    assert.equal(diffConcurrent[0].hash, head);
+    assert.equal(diffConcurrent[1].hash, head.toUpperCase());
+    assert.match(diffConcurrent[0].patch, /\+initial/);
+    assert.equal(diffConcurrent[1].patch, diffConcurrent[0].patch);
+
+    // 4. prStatus: 10 concurrent + 10 sequential -> 1 gh pr view subprocess
+    execCalls.length = 0;
+    const prConcurrent = await Promise.all(Array.from({ length: 10 }, () => service.prStatus({ path: repo })));
+    for (let i = 0; i < 10; i += 1) await service.prStatus({ path: repo });
+    assert.equal(execCalls.filter((c) => c.binary === "gh" && c.args[0] === "pr" && c.args[1] === "view").length, 1);
+    assert.equal(prConcurrent[0].hasPr, true);
+    assert.equal(prConcurrent[0].number, 42);
+
+    // 5. After 1501ms (past cacheTtlMs=1500), log & stash expire, but prStatus (15000ms) & commitDiff (LRU) remain cached.
+    t.mock.timers.tick(1501);
+    gitCalls.length = 0;
+    execCalls.length = 0;
+    await service.log({ path: repo, limit: 15 });
+    await service.stash({ path: repo, action: "list" });
+    await service.commitDiff({ path: repo, hash: head });
+    await service.prStatus({ path: repo });
+    assert.equal(gitCalls.filter((c) => c.args[0] === "log").length, 1);
+    assert.equal(gitCalls.filter((c) => c.args[0] === "stash" && c.args[1] === "list").length, 1);
+    assert.equal(gitCalls.filter((c) => c.args[0] === "show").length, 0);
+    assert.equal(execCalls.length, 0);
+
+    // 6. After 15001ms total, prStatus expires and re-fetches.
+    prTitle = "Updated PR";
+    t.mock.timers.tick(13500);
+    const refreshedPr = await service.prStatus({ path: repo });
+    assert.equal(execCalls.length, 1);
+    assert.equal(refreshedPr.title, "Updated PR");
+  });
+
+  it("supports fresh: true bypass for log, stash list, and prStatus", async (t) => {
+    const { root, runDir, repo } = await initRepoFixture(t, "git-cache-fresh");
+    const gitCalls = [];
+    const execCalls = [];
+    let prCounter = 0;
+    const service = createGitService({
+      runDir,
+      launchWorkspace: root,
+      getAllowedRoots: () => [root],
+      cacheTtlMs: 60_000,
+      prStatusTtlMs: 60_000,
+      runGit: createSpyGit(gitCalls),
+      runExec: async (binary, args) => {
+        execCalls.push({ binary, args: [...args] });
+        prCounter += 1;
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            number: prCounter,
+            title: `PR #${prCounter}`,
+            url: `https://github.com/example/repo/pull/${prCounter}`,
+            state: "OPEN",
+            isDraft: false,
+            headRefName: "main",
+            baseRefName: "main",
+            mergeable: "MERGEABLE",
+            statusCheckRollup: [],
+          }),
+          stderr: "",
+          exitCode: 0,
+        };
+      },
+    });
+
+    await service.log({ path: repo, limit: 15 });
+    await service.stash({ path: repo, action: "list" });
+    const firstPr = await service.prStatus({ path: repo });
+    assert.equal(firstPr.number, 1);
+
+    gitCalls.length = 0;
+    execCalls.length = 0;
+    await service.log({ path: repo, limit: 15 });
+    await service.stash({ path: repo, action: "list" });
+    await service.prStatus({ path: repo });
+    assert.equal(gitCalls.filter((c) => c.args[0] === "log" || c.args[0] === "stash").length, 0);
+    assert.equal(execCalls.length, 0);
+
+    await service.log({ path: repo, limit: 15, fresh: true });
+    await service.stash({ path: repo, action: "list", fresh: true });
+    const freshPr = await service.prStatus({ path: repo, fresh: true });
+    assert.equal(gitCalls.filter((c) => c.args[0] === "log").length, 1);
+    assert.equal(gitCalls.filter((c) => c.args[0] === "stash" && c.args[1] === "list").length, 1);
+    assert.equal(execCalls.length, 1);
+    assert.equal(freshPr.number, 2);
+  });
+
+  it("invalidates mutable caches on commit, stash push/pop, checkout, pull, push, and createPr while keeping commitDiff intact", async (t) => {
+    const { root, runDir, remoteRepo, repo, subDir, head } = await initRepoFixture(t, "git-cache-invalidate");
+    const gitCalls = [];
+    const execCalls = [];
+    let hasPr = false;
+    const service = createGitService({
+      runDir,
+      launchWorkspace: root,
+      getAllowedRoots: () => [root],
+      cacheTtlMs: 60_000,
+      prStatusTtlMs: 60_000,
+      runGit: createSpyGit(gitCalls),
+      runExec: async (binary, args) => {
+        execCalls.push({ binary, args: [...args] });
+        if (binary === "gh" && args[0] === "pr" && args[1] === "create") {
+          hasPr = true;
+          return { ok: true, stdout: "https://github.com/example/repo/pull/99\n", stderr: "", exitCode: 0 };
+        }
+        if (binary === "gh" && args[0] === "pr" && args[1] === "view") {
+          if (!hasPr) return { ok: false, stdout: "", stderr: "no pull requests found", exitCode: 1 };
+          return {
+            ok: true,
+            stdout: JSON.stringify({
+              number: 99,
+              title: "Created PR",
+              url: "https://github.com/example/repo/pull/99",
+              state: "OPEN",
+              isDraft: false,
+              headRefName: "main",
+              baseRefName: "main",
+              mergeable: "MERGEABLE",
+              statusCheckRollup: [],
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return { ok: false, stdout: "", stderr: "unexpected", exitCode: 1 };
+      },
+    });
+
+    // Populate commitDiff once (should survive every mutation below).
+    await service.commitDiff({ path: repo, hash: head });
+
+    const primeMutableCaches = async (targetPath = subDir) => {
+      await service.log({ path: targetPath, limit: 15 });
+      await service.stash({ path: targetPath, action: "list" });
+      await service.prStatus({ path: targetPath });
+    };
+
+    const assertMutableInvalidatedAndCommitDiffIntact = async (label, targetPath = subDir) => {
+      gitCalls.length = 0;
+      execCalls.length = 0;
+      await service.log({ path: targetPath, limit: 15 });
+      await service.stash({ path: targetPath, action: "list" });
+      await service.prStatus({ path: targetPath });
+      await service.commitDiff({ path: targetPath, hash: head });
+      assert.equal(gitCalls.filter((c) => c.args[0] === "log").length, 1, `${label}: expected log cache miss`);
+      assert.equal(gitCalls.filter((c) => c.args[0] === "stash" && c.args[1] === "list").length, 1, `${label}: expected stash cache miss`);
+      assert.equal(execCalls.filter((c) => c.args[1] === "view").length, 1, `${label}: expected prStatus cache miss`);
+      assert.equal(gitCalls.filter((c) => c.args[0] === "show").length, 0, `${label}: expected commitDiff to remain cached`);
+    };
+
+    // 1. commit (testing subdirectory cache entries invalidated by repoRoot mutation)
+    await primeMutableCaches(subDir);
+    await writeFile(join(repo, "file.txt"), "v2\n");
+    await service.commit({ path: repo, message: "commit-2", stageAll: true });
+    await assertMutableInvalidatedAndCommitDiffIntact("commit", subDir);
+
+    // 2. stash push
+    await primeMutableCaches(repo);
+    await writeFile(join(repo, "file.txt"), "stashed-work\n");
+    await service.stash({ path: repo, action: "push", message: "wip" });
+    await assertMutableInvalidatedAndCommitDiffIntact("stash push", repo);
+
+    // 3. stash pop
+    await primeMutableCaches(repo);
+    await service.stash({ path: repo, action: "pop" });
+    await assertMutableInvalidatedAndCommitDiffIntact("stash pop", repo);
+    await writeFile(join(repo, "file.txt"), "v2\n");
+
+    // 4. checkout
+    git(repo, "branch", "feature");
+    await primeMutableCaches(repo);
+    await service.checkout({ path: repo, branch: "feature" });
+    await assertMutableInvalidatedAndCommitDiffIntact("checkout", repo);
+    await service.checkout({ path: repo, branch: "main" });
+
+    // 5. push
+    await primeMutableCaches(repo);
+    await service.push({ path: repo, remote: "origin", branch: "main" });
+    await assertMutableInvalidatedAndCommitDiffIntact("push", repo);
+
+    // 6. pull
+    const otherClone = join(root, "other");
+    git(root, "clone", "-q", remoteRepo, otherClone);
+    git(otherClone, "config", "user.name", "Other");
+    git(otherClone, "config", "user.email", "other@example.com");
+    await writeFile(join(otherClone, "remote.txt"), "from-remote\n");
+    git(otherClone, "add", ".");
+    git(otherClone, "commit", "-q", "-m", "remote-commit");
+    git(otherClone, "push", "-q", "origin", "main");
+    await primeMutableCaches(repo);
+    await service.pull({ path: repo, remote: "origin", branch: "main" });
+    await assertMutableInvalidatedAndCommitDiffIntact("pull", repo);
+
+    // 7. createPr invalidates cached prStatus so new PR appears on next read
+    await primeMutableCaches(repo);
+    const beforePr = await service.prStatus({ path: repo });
+    assert.equal(beforePr.hasPr, false);
+    await service.createPr({ path: repo, title: "Created PR", body: "body" });
+    gitCalls.length = 0;
+    execCalls.length = 0;
+    const afterPr = await service.prStatus({ path: repo });
+    assert.equal(execCalls.filter((c) => c.args[1] === "view").length, 1);
+    assert.equal(afterPr.hasPr, true);
+    assert.equal(afterPr.number, 99);
+    await service.commitDiff({ path: repo, hash: head });
+    assert.equal(gitCalls.filter((c) => c.args[0] === "show").length, 0);
+  });
+
+  it("enforces commitDiff LRU entry-count and byte-budget eviction, oversized patch bypass with coalescing, and failure eviction", async (t) => {
+    const { root, runDir, repo } = await initRepoFixture(t, "git-cache-lru");
+    const hashes = [];
+    for (let i = 1; i <= 4; i += 1) {
+      await writeFile(join(repo, `c${i}.txt`), `payload-${i}-${"x".repeat(40)}\n`);
+      git(repo, "add", ".");
+      git(repo, "commit", "-q", "-m", `c${i}`);
+      hashes.push(git(repo, "rev-parse", "HEAD").trim());
+    }
+    await writeFile(join(repo, "big.txt"), `${"B".repeat(500)}\n`);
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "big");
+    const bigHash = git(repo, "rev-parse", "HEAD").trim();
+
+    // Part A: entry-count LRU eviction (cap = 2)
+    const countCalls = [];
+    const countService = createGitService({
+      runDir,
+      launchWorkspace: root,
+      getAllowedRoots: () => [root],
+      commitDiffMaxEntries: 2,
+      commitDiffMaxBytes: 1024 * 1024,
+      runGit: createSpyGit(countCalls),
+    });
+    await countService.commitDiff({ path: repo, hash: hashes[0] });
+    await countService.commitDiff({ path: repo, hash: hashes[1] });
+    // Touch hashes[0] so hashes[1] becomes least recently used.
+    await countService.commitDiff({ path: repo, hash: hashes[0] });
+    await countService.commitDiff({ path: repo, hash: hashes[2] });
+    countCalls.length = 0;
+    await countService.commitDiff({ path: repo, hash: hashes[0] }); // hit
+    await countService.commitDiff({ path: repo, hash: hashes[2] }); // hit
+    assert.equal(countCalls.filter((c) => c.args[0] === "show").length, 0);
+    await countService.commitDiff({ path: repo, hash: hashes[1] }); // evicted -> miss
+    assert.equal(countCalls.filter((c) => c.args[0] === "show").length, 1);
+
+    // Part B: byte-budget eviction + oversized single patch skipped from LRU while coalesced in-flight
+    const samplePatch = await countService.commitDiff({ path: repo, hash: hashes[0] });
+    const smallBytes = Buffer.byteLength(samplePatch.patch, "utf8");
+    const byteCalls = [];
+    const baseSpy = createSpyGit(byteCalls);
+    const byteService = createGitService({
+      runDir,
+      launchWorkspace: root,
+      getAllowedRoots: () => [root],
+      commitDiffMaxEntries: 64,
+      commitDiffMaxBytes: smallBytes + 40, // fits 1 small patch, not 2, and smaller than bigHash
+      runGit: async (args, cwd, timeoutMs) => {
+        if (args[0] === "show") await new Promise((resolve) => setTimeout(resolve, 15));
+        return baseSpy(args, cwd, timeoutMs);
+      },
+    });
+    await byteService.commitDiff({ path: repo, hash: hashes[0] });
+    await byteService.commitDiff({ path: repo, hash: hashes[1] }); // evicts hashes[0] due to byte cap
+    byteCalls.length = 0;
+    await byteService.commitDiff({ path: repo, hash: hashes[1] }); // hit
+    assert.equal(byteCalls.filter((c) => c.args[0] === "show").length, 0);
+    await byteService.commitDiff({ path: repo, hash: hashes[0] }); // evicted -> miss
+    assert.equal(byteCalls.filter((c) => c.args[0] === "show").length, 1);
+
+    // Oversized patch: concurrent calls coalesce to 1 subprocess, not stored in cache, existing entry preserved.
+    byteCalls.length = 0;
+    const bigResults = await Promise.all(Array.from({ length: 5 }, () => byteService.commitDiff({ path: repo, hash: bigHash })));
+    assert.equal(byteCalls.filter((c) => c.args[0] === "show").length, 1);
+    assert.match(bigResults[0].patch, /BBBBBB/);
+    // Subsequent call to oversized patch must re-run git show (not cached).
+    byteCalls.length = 0;
+    await byteService.commitDiff({ path: repo, hash: bigHash });
+    assert.equal(byteCalls.filter((c) => c.args[0] === "show").length, 1);
+    // Existing smaller entry hashes[0] was NOT evicted by the oversized patch.
+    byteCalls.length = 0;
+    await byteService.commitDiff({ path: repo, hash: hashes[0] });
+    assert.equal(byteCalls.filter((c) => c.args[0] === "show").length, 0);
+
+    // Part C: failed subprocess calls are never cached (commitDiff + getOrComputeCached)
+    let failShow = true;
+    let failLog = true;
+    let showAttempts = 0;
+    let logAttempts = 0;
+    const realSpy = createSpyGit([]);
+    const errorService = createGitService({
+      runDir,
+      launchWorkspace: root,
+      getAllowedRoots: () => [root],
+      runGit: async (args, cwd, timeoutMs) => {
+        if (args[0] === "show") {
+          showAttempts += 1;
+          if (failShow) return { ok: false, stdout: "", stderr: "transient git show failure", exitCode: 1 };
+        }
+        if (args[0] === "log") {
+          logAttempts += 1;
+          if (failLog) throw new Error("transient git log failure");
+        }
+        return realSpy(args, cwd, timeoutMs);
+      },
+    });
+    await assert.rejects(() => errorService.commitDiff({ path: repo, hash: hashes[0] }), /transient git show failure/);
+    failShow = false;
+    const recoveredDiff = await errorService.commitDiff({ path: repo, hash: hashes[0] });
+    assert.equal(showAttempts, 2);
+    assert.match(recoveredDiff.patch, /payload-1/);
+
+    await assert.rejects(() => errorService.log({ path: repo, limit: 10 }), /transient git log failure/);
+    failLog = false;
+    const recoveredLog = await errorService.log({ path: repo, limit: 10 });
+    assert.equal(logAttempts, 2);
+    assert.equal(recoveredLog.isGitRepo, true);
+    assert.ok(recoveredLog.commits.length >= 4);
+  });
+});
+
