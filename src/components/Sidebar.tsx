@@ -29,6 +29,7 @@ import {
   isDispatcherSession,
   isPtyThread,
   isSessionPinned,
+  manualReconnecting,
   manualRefresh,
   navigateBack,
   navigateForward,
@@ -37,7 +38,6 @@ import {
   openPendingBoard,
   openProjectDialog,
   openSettings,
-  reconnectNow,
   removeWorkspace,
   removeWorktreeTargetSessionId,
   renameTargetSessionId,
@@ -57,6 +57,7 @@ import {
   threadMetaFor,
   togglePinSession,
   toggleShowArchivedSessions,
+  triggerManualReconnect,
   viewportWidth,
   visibleSessions,
   workspaceBrowserOpen,
@@ -290,7 +291,7 @@ function connectionDotClass(): string {
 }
 
 function connectionSummary(): string {
-  if (connectionState() !== "online") return "离线 · 点击重连";
+  if (connectionState() !== "online") return manualReconnecting() ? "正在重连…" : "离线 · 点击重连";
   if (socketState() !== "live") return "重连中";
   const counts = fleetCounts();
   if (counts.blocked > 0) return `在线 · ${counts.blocked} 待处理`;
@@ -1022,9 +1023,11 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
       <View class="shrink-0 flex-row items-center justify-between gap-2 px-3 py-2">
         <BaseButton
           ref={(el) => { statusBarBtnRef = el; }}
+          disabled={connectionState() !== "online" && manualReconnecting()}
           onPress={() => {
             if (connectionState() !== "online") {
-              void reconnectNow();
+              if (manualReconnecting()) return;
+              void triggerManualReconnect();
               return;
             }
             if (fleetCounts().blocked > 0) {

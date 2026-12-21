@@ -62,6 +62,10 @@ export const UrlScheme = {
   url: () => "",
 };
 
+export const Clipboard = {
+  writeText: async () => "copied",
+};
+
 export const colorScheme = signal("light");
 export function setColorScheme(mode) {
   colorScheme.set(mode);

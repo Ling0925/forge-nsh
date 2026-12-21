@@ -370,8 +370,12 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
     assert.match(src, /resolveWorkspaceCardDiffStat/);
     assert.match(src, /draftSessionIds\(\)\.has/);
     assert.match(src, /草稿/);
+    assert.match(src, /正在重连…/);
     assert.match(src, /离线 · 点击重连/);
-    assert.match(src, /reconnectNow\(\)/);
+    assert.match(src, /manualReconnecting\(\)/);
+    assert.match(src, /triggerManualReconnect\(\)/);
+    assert.doesNotMatch(src, /reconnectNow\(\)/);
+    assert.match(src, /disabled=\{connectionState\(\) !== "online" && manualReconnecting\(\)\}/);
     assert.match(src, /ariaQuickSettleThread/);
     assert.match(src, /<If when=\{cards\(\)\.length > 1\}>/);
     assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false);
