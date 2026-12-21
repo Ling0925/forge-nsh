@@ -155,43 +155,72 @@ function isInlineIcon(name: IconName): name is InlineIconName {
   return (INLINE_ICON_NAMES as readonly string[]).includes(name);
 }
 
+interface InlineWebIconProps {
+  name: InlineIconName;
+  tone?: IconTone;
+  size?: IconSize;
+  class?: string;
+}
+
+function InlineWebIcon(props: InlineWebIconProps) {
+  const [own] = split(props, ["name", "tone", "size", "class"]);
+  const hostId = createInlineIconHostId(own.name);
+  const metrics = () => ICON_METRICS[own.size ?? "sm"];
+  const toneClass = () => INLINE_TONE_CLASSES[own.tone ?? "inherit"];
+  effect(() => {
+    const name = own.name;
+    if (!isInlineIcon(name)) return;
+    const glyphSize = metrics().glyphSize;
+    const timer = setTimeout(() => mountInlineIcon(hostId, name, glyphSize), 0);
+    return () => clearTimeout(timer);
+  });
+  return (
+    <View class={`pointer-events-none shrink-0 items-center justify-center ${metrics().frameClass} ${own.class ?? ""}`}>
+      <Text
+        testID={hostId}
+        accessibilityLabel=""
+        onLayout={() => {
+          const name = own.name;
+          if (isInlineIcon(name)) {
+            mountInlineIcon(hostId, name, metrics().glyphSize);
+          }
+        }}
+        style={{ width: metrics().glyphSize, height: metrics().glyphSize }}
+        class={`shrink-0 ${toneClass()}`}
+      >
+        {"\u200B"}
+      </Text>
+    </View>
+  );
+}
+
 /** Reicon icon inside a compact transparent frame. */
 export function Icon(props: IconProps) {
   const [own] = split(props, ["name", "tone", "size", "class"]);
   const metrics = () => ICON_METRICS[own.size ?? "sm"];
-  if (platform.os === "web" && isInlineIcon(own.name)) {
-    const name = own.name;
-    const hostId = createInlineIconHostId(name);
-    const toneClass = () => INLINE_TONE_CLASSES[own.tone ?? "inherit"];
-    effect(() => {
-      const glyphSize = metrics().glyphSize;
-      const timer = setTimeout(() => mountInlineIcon(hostId, name, glyphSize), 0);
-      return () => clearTimeout(timer);
-    });
-    return (
-      <View class={`pointer-events-none shrink-0 items-center justify-center ${metrics().frameClass} ${own.class ?? ""}`}>
-        <Text
-          testID={hostId}
-          accessibilityLabel=""
-          onLayout={() => mountInlineIcon(hostId, name, metrics().glyphSize)}
-          style={{ width: metrics().glyphSize, height: metrics().glyphSize }}
-          class={`shrink-0 ${toneClass()}`}
-        >
-          {"\u200B"}
-        </Text>
-      </View>
-    );
-  }
+  const useInlineWeb = () => platform.os === "web" && isInlineIcon(own.name);
   return (
-    <View class={`shrink-0 items-center justify-center ${metrics().frameClass} ${own.class ?? ""}`}>
-      <Image
-        src={ICONS[own.name]}
-        style={{
-          width: metrics().glyphSize,
-          height: metrics().glyphSize,
-          tintColor: toneColor(own.tone ?? "default"),
-        }}
+    <If
+      when={useInlineWeb()}
+      else={(
+        <View class={`shrink-0 items-center justify-center ${metrics().frameClass} ${own.class ?? ""}`}>
+          <Image
+            src={ICONS[own.name]}
+            style={{
+              width: metrics().glyphSize,
+              height: metrics().glyphSize,
+              tintColor: toneColor(own.tone ?? "default"),
+            }}
+          />
+        </View>
+      )}
+    >
+      <InlineWebIcon
+        name={own.name as InlineIconName}
+        tone={own.tone}
+        size={own.size}
+        class={own.class}
       />
-    </View>
+    </If>
   );
 }

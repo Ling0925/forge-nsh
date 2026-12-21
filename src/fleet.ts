@@ -146,6 +146,50 @@ export interface SessionDiffAggregate {
   removed: number;
 }
 
+export interface SessionDiffCounts {
+  readonly fileCount: number;
+  readonly added: number;
+  readonly removed: number;
+}
+
+const EMPTY_DIFF_COUNTS: SessionDiffCounts = { fileCount: 0, added: 0, removed: 0 };
+const sessionDiffCountsCache = new WeakMap<SessionSnapshot, SessionDiffCounts>();
+
+export function summarizeSessionDiffCounts(
+  snapshot: SessionSnapshot | undefined,
+): SessionDiffCounts {
+  if (!snapshot) return EMPTY_DIFF_COUNTS;
+  const cached = sessionDiffCountsCache.get(snapshot);
+  if (cached) return cached;
+
+  const paths = new Set<string>();
+  let added = 0;
+  let removed = 0;
+
+  if (snapshot.changes?.length) {
+    for (const change of snapshot.changes) {
+      paths.add(change.path);
+      added += change.patch?.added ?? 0;
+      removed += change.patch?.removed ?? 0;
+    }
+  } else if (snapshot.events?.length) {
+    for (const event of snapshot.events) {
+      if (event.type === "tool_finished" && event.result?.changes?.length) {
+        for (const change of event.result.changes) {
+          paths.add(change.path);
+          added += change.patch?.added ?? 0;
+          removed += change.patch?.removed ?? 0;
+        }
+      }
+    }
+  }
+
+  const result: SessionDiffCounts =
+    paths.size === 0 ? EMPTY_DIFF_COUNTS : { fileCount: paths.size, added, removed };
+  sessionDiffCountsCache.set(snapshot, result);
+  return result;
+}
+
 export function formatUnifiedPatch(change: FileChangeSummary): string {
   const hunks = change.patch?.hunks;
   if (!hunks?.length) return "";

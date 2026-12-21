@@ -11,7 +11,7 @@ import {
   fileStageBadgeZh,
 } from "../../copy";
 import { compactPath, errorText, formatTime, oneLine } from "../../format";
-import { needsDiffPatchUpgrade } from "../../header-model";
+import { needsDiffPatchUpgrade, resolveEffectiveDiffLayout } from "../../header-model";
 import {
   diffLineRangeToOneBased,
   formatCitationLabel,
@@ -123,7 +123,7 @@ function monochromeDiffStyles(): DiffViewStyles {
   };
 }
 
-export function ChangesTab() {
+export function ChangesTab(props: { compact?: boolean } = {}) {
   let diffRef: DiffViewRef | undefined;
   const commitMsg = signal("");
   const diffSoftWrap = signal(true);
@@ -140,6 +140,19 @@ export function ChangesTab() {
   let lastGitFetchKey = "";
   let lastPatchUpgradeKey = "";
   let lastCheckpointSessionId = "";
+
+  // 切换会话时重置本地 Git 表单草稿，避免旧会话的提交/PR/分支草稿带入新仓库
+  effect(() => {
+    activeSessionId();
+    commitMsg.set("");
+    prFormOpen.set(false);
+    prTitle.set("");
+    prBody.set("");
+    prBase.set("");
+    prDraft.set(false);
+    newBranchOpen.set(false);
+    newBranchName.set("");
+  });
 
   // 切换文件、提交或检查点时重置局部状态，避免旧编号或确认态残留
   effect(() => {
@@ -339,7 +352,14 @@ export function ChangesTab() {
     }
   };
 
-  const canSplitDiff = () => isRegular() && reviewWidth() >= 500;
+  const effectiveDiffLayout = () =>
+    resolveEffectiveDiffLayout({
+      requested: diffLayoutMode(),
+      isRegular: isRegular(),
+      reviewWidth: reviewWidth(),
+      compact: props.compact,
+    });
+  const canSplitDiff = () => effectiveDiffLayout().canSplitDiff;
 
   const gitExtraMenuItems = (): readonly CascadeMenuItem[] => {
     const items: CascadeMenuItem[] = [
@@ -828,7 +848,7 @@ export function ChangesTab() {
               ref={(ref) => { diffRef = ref; }}
               patch={activePatch()}
               language={activeLanguage()}
-              layout={isRegular() ? diffLayoutMode() : "unified"}
+              layout={effectiveDiffLayout().layout}
               background={false}
               softWrap={diffSoftWrap()}
               classes={MONOCHROME_DIFF_CLASSES}

@@ -7,9 +7,11 @@ export interface SegmentedOption<T extends string = string> {
   value: T;
   label: string;
   icon?: IconName;
+  iconBadgeClass?: string;
   accent?: boolean;
   dotClass?: string;
   count?: number;
+  disabled?: boolean;
   tooltip?: string;
   accessibilityLabel?: string;
 }
@@ -19,6 +21,8 @@ export interface SegmentedControlProps<T extends string = string> {
   options: readonly SegmentedOption<T>[];
   onChange: (value: T) => void;
   disabled?: boolean;
+  fullWidth?: boolean;
+  compact?: boolean;
   size?: "xs" | "sm";
   accessibilityLabel: string;
   class?: string;
@@ -27,37 +31,39 @@ export interface SegmentedControlProps<T extends string = string> {
 /** 纯色分段切换控件（支持键盘导航与 Tooltip 透传）。 */
 export function SegmentedControl<T extends string = string>(props: SegmentedControlProps<T>) {
   const isXs = () => (props.size ?? "sm") === "xs";
-  const isRegular = () => horizontalSizeClass() === "regular";
+  const isRegular = () => !props.compact && horizontalSizeClass() === "regular";
   const isDark = () => colorScheme() === "dark";
   return (
     <ToggleGroup
       disabled={props.disabled}
-      class={`w-fit flex-row items-center gap-1 rounded-(--radius) border border-border bg-surface-inset p-1 ${props.class ?? ""}`}
+      class={`${props.fullWidth ? "w-full" : "w-fit"} flex-row items-center gap-1 rounded-(--radius) border border-border bg-surface-inset p-1 ${props.class ?? ""}`}
     >
       {props.options.map((option) => {
         const active = () => props.value === option.value;
         const useAccent = () => option.accent === true && active();
+        const optionDisabled = () => Boolean(props.disabled || option.disabled);
         return (
           <Toggle
             pressed={active()}
-            disabled={props.disabled}
+            disabled={optionDisabled()}
             tooltip={option.tooltip}
             onChange={(event) => {
+              if (optionDisabled()) return;
               if (event.pressed || props.value !== option.value) {
                 props.onChange(option.value);
               }
             }}
             accessibilityLabel={option.accessibilityLabel ?? `${props.accessibilityLabel}: ${option.label}`}
-            class={`shrink-0 flex-row items-center justify-center gap-1.5 rounded-(--radius-sm) border ${
-              isXs() ? "px-2 py-1" : "px-3 py-1"
-            } ${motionClasses.color} ${focusRingClass} ${
+            class={`${props.fullWidth ? "min-w-0 flex-1" : "shrink-0"} flex-row items-center justify-center ${
+              props.fullWidth && isXs() ? "gap-1 px-1.5 py-1" : isXs() ? "gap-1.5 px-2 py-1" : "gap-1.5 px-3 py-1"
+            } rounded-(--radius-sm) border ${motionClasses.color} ${focusRingClass} ${
               active()
                 ? (useAccent()
                   ? "border-ring bg-primary-soft"
                   : isDark()
                     ? "border-border-strong bg-surface-raised"
                     : "border-border-strong bg-background")
-                : "border-transparent bg-transparent hover:bg-surface-hover"
+                : "border-transparent bg-transparent enabled:hover:bg-surface-hover"
             } disabled:opacity-50`}
             style={{
               minHeight: isRegular() ? 32 : 36,
@@ -68,11 +74,16 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
               <View class={`size-1.5 shrink-0 rounded-full ${option.dotClass!}`} />
             </If>
             <If when={option.icon !== undefined}>
-              <Icon
-                name={option.icon!}
-                size="xs"
-                tone={active() ? (useAccent() ? "accent" : "default") : "muted"}
-              />
+              <View class="relative shrink-0">
+                <Icon
+                  name={option.icon!}
+                  size="xs"
+                  tone={active() ? (useAccent() ? "accent" : "default") : "muted"}
+                />
+                <If when={option.iconBadgeClass !== undefined}>
+                  <View class={`absolute -right-0.5 -top-0.5 size-1.5 rounded-full ${option.iconBadgeClass!}`} />
+                </If>
+              </View>
             </If>
             <Text
               class={`${isXs() ? "text-[12px]" : "text-[13px]"} leading-4 tabular-nums ${
@@ -80,6 +91,7 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
                   ? (useAccent() ? "font-semibold text-accent-text" : "font-semibold text-foreground")
                   : "font-medium text-muted-foreground"
               }`}
+              style={{ numberOfLines: 1 }}
             >
               {option.label}
               {option.count !== undefined && option.count > 0 ? ` ${option.count}` : ""}
