@@ -227,6 +227,47 @@ const scriptsCache = new Map<string, { value: readonly ProjectScript[]; fetchedA
 const PR_CACHE_TTL_MS = 45_000;
 const SCRIPTS_CACHE_TTL_MS = 60_000;
 
+const USAGE_STATS_TTL_MS = 60_000;
+const MAX_USAGE_STATS_CACHE_ENTRIES = 8;
+const usageStatsCache = new Map<string, { value: UsageStatsDto; fetchedAt: number }>();
+let usageStatsSeq = 0;
+let usageStatsInFlight: { readonly key: string; readonly seq: number; readonly promise: Promise<void> } | undefined;
+
+const CONTEXT_DIAGNOSTICS_TTL_MS = 30_000;
+const MAX_CONTEXT_DIAGNOSTICS_CACHE_ENTRIES = 8;
+const contextDiagnosticsCache = new Map<
+  string,
+  { context: ProjectContextDto | undefined; diagnostics: SessionDiagnosticsDto | undefined; fetchedAt: number }
+>();
+let contextDiagnosticsSeq = 0;
+let contextDiagnosticsInFlight:
+  | { readonly sessionId: string; readonly seq: number; readonly promise: Promise<void> }
+  | undefined;
+
+function writeUsageStatsCache(key: string, value: UsageStatsDto): void {
+  usageStatsCache.delete(key);
+  usageStatsCache.set(key, { value, fetchedAt: Date.now() });
+  while (usageStatsCache.size > MAX_USAGE_STATS_CACHE_ENTRIES) {
+    const oldest = usageStatsCache.keys().next().value;
+    if (oldest === undefined) break;
+    usageStatsCache.delete(oldest);
+  }
+}
+
+function writeContextDiagnosticsCache(
+  sessionId: string,
+  context: ProjectContextDto | undefined,
+  diagnostics: SessionDiagnosticsDto | undefined,
+): void {
+  contextDiagnosticsCache.delete(sessionId);
+  contextDiagnosticsCache.set(sessionId, { context, diagnostics, fetchedAt: Date.now() });
+  while (contextDiagnosticsCache.size > MAX_CONTEXT_DIAGNOSTICS_CACHE_ENTRIES) {
+    const oldest = contextDiagnosticsCache.keys().next().value;
+    if (oldest === undefined) break;
+    contextDiagnosticsCache.delete(oldest);
+  }
+}
+
 function handleGitActionError(
   error: unknown,
   onForce?: () => void,
@@ -1206,22 +1247,69 @@ export function resetFilesForSession(): void {
   });
 }
 
-export async function refreshContextAndDiagnostics(sessionId?: string): Promise<void> {
-  const id = sessionId ?? activeSessionId();
-  if (!id || isPtyThread(id) || connectionState() !== "online") return;
-  try {
-    const [ctx, diag] = await Promise.all([
-      client.rpc<ProjectContextDto>("getProjectContext", { sessionId: id }).catch(() => undefined),
-      client.rpc<SessionDiagnosticsDto>("getDiagnostics", { sessionId: id }).catch(() => undefined),
-    ]);
-    if (activeSessionId() !== id) return;
-    batch(() => {
-      projectContextData.set(ctx);
-      diagnosticsData.set(diag);
-    });
-  } catch {
-    // Best-effort diagnostics.
+export async function refreshContextAndDiagnostics(
+  sessionId?: string,
+  options?: { readonly force?: boolean },
+): Promise<void> {
+  const { id, pty, online } = untracked(() => {
+    const resolvedId = sessionId ?? activeSessionId();
+    return {
+      id: resolvedId,
+      pty: Boolean(resolvedId && isPtyThread(resolvedId)),
+      online: connectionState() === "online",
+    };
+  });
+  if (!id || pty || !online) return;
+
+  const force = Boolean(options?.force);
+  if (!force && contextDiagnosticsInFlight?.sessionId === id) {
+    return contextDiagnosticsInFlight.promise;
   }
+
+  if (!force) {
+    const cached = contextDiagnosticsCache.get(id);
+    if (cached && Date.now() - cached.fetchedAt < CONTEXT_DIAGNOSTICS_TTL_MS) {
+      contextDiagnosticsSeq += 1;
+      if (contextDiagnosticsInFlight?.sessionId !== id) {
+        contextDiagnosticsInFlight = undefined;
+      }
+      if (untracked(() => activeSessionId() === id)) {
+        untracked(() => {
+          batch(() => {
+            projectContextData.set(cached.context);
+            diagnosticsData.set(cached.diagnostics);
+          });
+        });
+      }
+      return;
+    }
+  }
+
+  const seq = ++contextDiagnosticsSeq;
+  const promise = (async () => {
+    try {
+      const [ctx, diag] = await Promise.all([
+        client.rpc<ProjectContextDto>("getProjectContext", { sessionId: id }).catch(() => undefined),
+        client.rpc<SessionDiagnosticsDto>("getDiagnostics", { sessionId: id }).catch(() => undefined),
+      ]);
+      if (ctx !== undefined || diag !== undefined) {
+        writeContextDiagnosticsCache(id, ctx, diag);
+      }
+      if (seq !== contextDiagnosticsSeq || untracked(() => activeSessionId() !== id)) return;
+      batch(() => {
+        projectContextData.set(ctx);
+        diagnosticsData.set(diag);
+      });
+    } catch {
+      // Best-effort diagnostics.
+    } finally {
+      if (contextDiagnosticsInFlight?.seq === seq) {
+        contextDiagnosticsInFlight = undefined;
+      }
+    }
+  })();
+  contextDiagnosticsInFlight = { sessionId: id, seq, promise };
+  return promise;
 }
 
 export function insertFilePathIntoComposer(path: string): void {
@@ -1333,20 +1421,61 @@ export async function searchWorkspaceFilesFast(
   return { files: serverRes.files, total: serverRes.total, fromCache: false };
 }
 
-export async function refreshUsageStats(workspacePath?: string): Promise<void> {
-  if (connectionState() !== "online") return;
-  usageLoading.set(true);
-  try {
-    const stats = await client.rpc<UsageStatsDto>("getUsageStats", {
-      filter: {
-        days: 30,
-        ...(workspacePath ? { workspace: workspacePath } : {}),
-      },
-    });
-    usageStats.set(stats);
-  } catch {
-    // Usage stats are optional diagnostics.
-  } finally {
-    usageLoading.set(false);
+export async function refreshUsageStats(
+  workspacePath?: string,
+  options?: { readonly force?: boolean },
+): Promise<void> {
+  const online = untracked(() => connectionState() === "online");
+  if (!online) return;
+
+  const key = normalizeRootPath(workspacePath);
+  const force = Boolean(options?.force);
+
+  if (!force && usageStatsInFlight?.key === key) {
+    return usageStatsInFlight.promise;
   }
+
+  if (!force) {
+    const cached = usageStatsCache.get(key);
+    if (cached && Date.now() - cached.fetchedAt < USAGE_STATS_TTL_MS) {
+      usageStatsSeq += 1;
+      if (usageStatsInFlight?.key !== key) {
+        usageStatsInFlight = undefined;
+      }
+      untracked(() => {
+        batch(() => {
+          usageStats.set(cached.value);
+          usageLoading.set(false);
+        });
+      });
+      return;
+    }
+  }
+
+  const seq = ++usageStatsSeq;
+  usageLoading.set(true);
+  const promise = (async () => {
+    try {
+      const stats = await client.rpc<UsageStatsDto>("getUsageStats", {
+        filter: {
+          days: 30,
+          ...(key ? { workspace: key } : {}),
+        },
+      });
+      if (seq !== usageStatsSeq) return;
+      writeUsageStatsCache(key, stats);
+      usageStats.set(stats);
+    } catch {
+      // Usage stats are optional diagnostics.
+    } finally {
+      if (usageStatsInFlight?.seq === seq) {
+        usageStatsInFlight = undefined;
+      }
+      if (seq === usageStatsSeq) {
+        usageLoading.set(false);
+      }
+    }
+  })();
+  usageStatsInFlight = { key, seq, promise };
+  return promise;
 }

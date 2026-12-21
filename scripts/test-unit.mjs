@@ -6006,3 +6006,637 @@ describe("File search index precomputation, top-K selection, streaming git ls-fi
     }
   });
 });
+
+describe("InfoTab workspace memoization and refresh TTL deduplication", () => {
+  let nshHooksRegistered = false;
+  let modulesPromise;
+
+  function loadInfoRefreshModules() {
+    if (!nshHooksRegistered) {
+      nshHooksRegistered = true;
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === "nsh") {
+            return { url: "nsh-info-test:nsh", shortCircuit: true };
+          }
+          if (specifier === "nsh/base") {
+            return { url: "nsh-info-test:nsh-base", shortCircuit: true };
+          }
+          if (
+            context.parentURL?.includes("/src/") &&
+            specifier.startsWith(".") &&
+            !specifier.endsWith(".ts") &&
+            !specifier.endsWith(".tsx") &&
+            !specifier.endsWith(".js") &&
+            !specifier.endsWith(".mjs")
+          ) {
+            return nextResolve(`${specifier}.ts`, context);
+          }
+          return nextResolve(specifier, context);
+        },
+        load(url, context, nextLoad) {
+          if (url === "nsh-info-test:nsh-base") {
+            return {
+              format: "module",
+              shortCircuit: true,
+              source: `
+export const AlertDialog = {
+  async show() {
+    return { action: "discard" };
+  },
+};
+`,
+            };
+          }
+          if (url === "nsh-info-test:nsh") {
+            return {
+              format: "module",
+              shortCircuit: true,
+              source: `
+let activeObserver = null;
+let batchDepth = 0;
+const pendingEffects = new Set();
+
+function markDownstream(node) {
+  for (const sub of Array.from(node.subs)) {
+    if (sub.kind === "computed") {
+      if (!sub.dirty) {
+        sub.dirty = true;
+        markDownstream(sub);
+      }
+    } else if (sub.kind === "effect" && !sub.disposed) {
+      pendingEffects.add(sub);
+    }
+  }
+}
+
+function detachDeps(observer) {
+  for (const dep of observer.deps.keys()) {
+    dep.subs.delete(observer);
+  }
+  observer.deps.clear();
+}
+
+function runEffect(eff, force) {
+  if (eff.disposed) return;
+  if (!force) {
+    let changed = false;
+    for (const [dep, seenVersion] of eff.deps.entries()) {
+      if (dep.refresh) dep.refresh();
+      if (dep.version !== seenVersion) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
+  }
+  detachDeps(eff);
+  const prev = activeObserver;
+  activeObserver = eff;
+  try {
+    if (typeof eff.cleanup === "function") eff.cleanup();
+    eff.cleanup = eff.fn();
+  } finally {
+    activeObserver = prev;
+  }
+}
+
+function flushEffects() {
+  if (batchDepth > 0) return;
+  while (pendingEffects.size > 0) {
+    const queue = Array.from(pendingEffects);
+    pendingEffects.clear();
+    for (const eff of queue) {
+      if (!eff.disposed) runEffect(eff, false);
+    }
+  }
+}
+
+export function signal(initial, options) {
+  let value = initial;
+  const equals = options && "equals" in options ? options.equals : Object.is;
+  const node = { kind: "signal", version: 0, subs: new Set() };
+  function read() {
+    if (activeObserver) {
+      node.subs.add(activeObserver);
+      activeObserver.deps.set(node, node.version);
+    }
+    return value;
+  }
+  read.set = (next) => {
+    if (equals !== false && (typeof equals === "function" ? equals(value, next) : value === next)) return;
+    value = next;
+    node.version += 1;
+    markDownstream(node);
+    flushEffects();
+  };
+  read.update = (fn) => read.set(fn(value));
+  return read;
+}
+
+export function computed(fn) {
+  let value;
+  const node = {
+    kind: "computed",
+    version: 0,
+    initialized: false,
+    dirty: true,
+    deps: new Map(),
+    subs: new Set(),
+    refresh() {
+      if (node.initialized && !node.dirty) return;
+      if (node.initialized) {
+        let changed = false;
+        for (const [dep, seenVersion] of node.deps.entries()) {
+          if (dep.refresh) dep.refresh();
+          if (dep.version !== seenVersion) {
+            changed = true;
+            break;
+          }
+        }
+        node.dirty = false;
+        if (!changed) return;
+      }
+      detachDeps(node);
+      const prev = activeObserver;
+      activeObserver = node;
+      try {
+        const next = fn(value);
+        if (!node.initialized || !Object.is(value, next)) {
+          value = next;
+          node.version += 1;
+        }
+        node.initialized = true;
+        node.dirty = false;
+      } finally {
+        activeObserver = prev;
+      }
+    },
+  };
+  function read() {
+    node.refresh();
+    if (activeObserver) {
+      node.subs.add(activeObserver);
+      activeObserver.deps.set(node, node.version);
+    }
+    return value;
+  }
+  return read;
+}
+
+export function effect(fn) {
+  const eff = { kind: "effect", fn, deps: new Map(), cleanup: undefined, disposed: false };
+  runEffect(eff, true);
+  return () => {
+    eff.disposed = true;
+    detachDeps(eff);
+    if (typeof eff.cleanup === "function") eff.cleanup();
+  };
+}
+
+export function batch(fn) {
+  batchDepth += 1;
+  try {
+    return fn();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0) flushEffects();
+  }
+}
+
+export function untracked(fn) {
+  const prev = activeObserver;
+  activeObserver = null;
+  try {
+    return fn();
+  } finally {
+    activeObserver = prev;
+  }
+}
+
+const memStorage = new Map();
+export const Storage = {
+  async getItem(k) { return memStorage.has(k) ? memStorage.get(k) : null; },
+  async setItem(k, v) { memStorage.set(k, String(v)); },
+  async removeItem(k) { memStorage.delete(k); },
+};
+
+export const UrlScheme = { url: () => "" };
+const currentScheme = signal("dark");
+export function colorScheme() { return currentScheme(); }
+export function setColorScheme(next) { currentScheme.set(next === "light" ? "light" : "dark"); }
+export function setTheme() {}
+export function token(name) { return name; }
+export const horizontalSizeClass = signal("regular");
+`,
+            };
+          }
+          return nextLoad(url, context);
+        },
+      });
+    }
+    modulesPromise ??= Promise.all([
+      import("nsh"),
+      import("../src/store.ts"),
+      import("../src/review-store.ts"),
+    ]);
+    return modulesPromise;
+  }
+
+  function createDeferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function makeSnapshot(id, workspacePath, overrides = {}) {
+    return {
+      version: 1,
+      id,
+      title: "Session",
+      workspace: workspacePath,
+      model: "claude-sonnet",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: new Date().toISOString(),
+      status: "running",
+      ...overrides,
+    };
+  }
+
+  it("wires memoized workspace computed in Inspector.tsx InfoTab and untracked reads in review-store.ts", async () => {
+    const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+    const inspectorSrc = await readFile(join(repoRoot, "src/components/Inspector.tsx"), "utf8");
+    const reviewStoreSrc = await readFile(join(repoRoot, "src/review-store.ts"), "utf8");
+
+    assert.match(inspectorSrc, /import\s*\{[^}]*\bcomputed\b[^}]*\}\s*from\s*["']nsh["']/);
+    const infoTabMatch = inspectorSrc.match(/function InfoTab\(\)\s*\{([\s\S]*?)const endpointText =/);
+    assert.ok(infoTabMatch, "Expected InfoTab function in Inspector.tsx");
+    const infoTabHead = infoTabMatch[1];
+    assert.match(
+      infoTabHead,
+      /const\s+\w+\s*=\s*computed\(\(\)\s*=>\s*activeSnapshot\(\)\?\.workspace\s*\|\|\s*workspace\(\)\s*\|\|\s*""\)/,
+      "InfoTab must define a computed primitive workspace string",
+    );
+    const effectMatch = infoTabHead.match(/effect\(\(\)\s*=>\s*\{([\s\S]*?)\}\);/);
+    assert.ok(effectMatch, "Expected effect inside InfoTab");
+    assert.doesNotMatch(
+      effectMatch[1],
+      /activeSnapshot\(/,
+      "InfoTab effect must not read activeSnapshot() directly",
+    );
+
+    assert.match(
+      reviewStoreSrc,
+      /export async function refreshContextAndDiagnostics\([\s\S]{0,400}untracked\(\(\) =>/,
+      "refreshContextAndDiagnostics must wrap reactive reads in untracked",
+    );
+    assert.match(
+      reviewStoreSrc,
+      /export async function refreshUsageStats\([\s\S]{0,250}untracked\(\(\) =>/,
+      "refreshUsageStats must wrap reactive reads in untracked",
+    );
+  });
+
+  it("does not re-trigger refresh helpers when activeSnapshot updates keep the same workspace string or threadMetaMap changes", async () => {
+    const [nsh, store, review] = await loadInfoRefreshModules();
+    const prevRpc = store.client.rpc;
+    const realDateNow = Date.now;
+    let now = 1_800_000_000_000;
+    Date.now = () => now;
+
+    const calls = [];
+    try {
+      store.client.rpc = async (method, params) => {
+        calls.push({ method, params });
+        if (method === "getUsageStats") return { totalCostUsd: 1.5, totalInputTokens: 100, totalOutputTokens: 50, sessionCount: 2 };
+        if (method === "getProjectContext") return { files: ["README.md"], totalChars: 120 };
+        if (method === "getDiagnostics") return { eventCount: 4, turnCount: 1 };
+        throw new Error(`Unexpected RPC: ${method}`);
+      };
+
+      const sid = "sess-info-memo-1";
+      const ws = "/tmp/ws-info-memo-1";
+      nsh.batch(() => {
+        store.connectionState.set("online");
+        store.inspectorOpen.set(true);
+        store.reviewTab.set("info");
+        store.workspace.set(ws);
+        store.activeSessionId.set(sid);
+        store.snapshots.set({ [sid]: makeSnapshot(sid, ws, { title: "v0" }) });
+      });
+
+      let effectRuns = 0;
+      const infoWorkspace = nsh.computed(() => store.activeSnapshot()?.workspace || store.workspace() || "");
+      const dispose = nsh.effect(() => {
+        effectRuns += 1;
+        const id = store.activeSessionId();
+        if (store.inspectorOpen() && store.reviewTab() === "info" && store.connectionState() === "online") {
+          const resolvedWs = infoWorkspace();
+          void review.refreshUsageStats(resolvedWs || undefined);
+          if (id) void review.refreshContextAndDiagnostics(id);
+        }
+      });
+
+      try {
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(effectRuns, 1);
+        assert.equal(calls.length, 3);
+
+        // New snapshot object references with the same workspace string must NOT re-run the effect or fire RPCs.
+        store.snapshots.set({ [sid]: makeSnapshot(sid, ws, { title: "v1", plan: [{ step: "a", status: "in_progress" }] }) });
+        store.snapshots.set({ [sid]: makeSnapshot(sid, ws, { title: "v2", plan: [{ step: "a", status: "completed" }] }) });
+        // Updating threadMetaMap must NOT re-run the effect (refreshContextAndDiagnostics reads isPtyThread inside untracked).
+        store.threadMetaMap.set({ [sid]: { kind: "agent", workspace: ws, title: "meta-updated" } });
+
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(effectRuns, 1, "Same-workspace snapshot updates and threadMetaMap updates must not re-trigger InfoTab effect");
+        assert.equal(calls.length, 3, "Zero additional RPCs should be fired");
+      } finally {
+        dispose();
+      }
+    } finally {
+      Date.now = realDateNow;
+      store.client.rpc = prevRpc;
+    }
+  });
+
+  it("deduplicates concurrent and within-TTL refreshUsageStats calls, honors force & TTL expiry, and ignores stale workspace responses", async () => {
+    const [, store, review] = await loadInfoRefreshModules();
+    const prevRpc = store.client.rpc;
+    const realDateNow = Date.now;
+    let now = 1_800_100_000_000;
+    Date.now = () => now;
+
+    try {
+      store.connectionState.set("online");
+      const calls = [];
+      const deferreds = [];
+      store.client.rpc = (method, params) => {
+        calls.push({ method, params });
+        const d = createDeferred();
+        deferreds.push(d);
+        return d.promise;
+      };
+
+      // 1. Concurrent calls for the same workspace (even with trailing slash) issue exactly 1 RPC and resolve both callers.
+      const p1 = review.refreshUsageStats("/tmp/ws-dedupe-a");
+      const p2 = review.refreshUsageStats("/tmp/ws-dedupe-a/");
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].method, "getUsageStats");
+      assert.deepEqual(calls[0].params, { filter: { days: 30, workspace: "/tmp/ws-dedupe-a" } });
+      assert.equal(review.usageLoading(), true);
+
+      const statsA1 = { totalCostUsd: 2.25, totalInputTokens: 500, totalOutputTokens: 200, sessionCount: 3 };
+      deferreds[0].resolve(statsA1);
+      await Promise.all([p1, p2]);
+      assert.equal(review.usageLoading(), false);
+      assert.deepEqual(review.usageStats(), statsA1);
+
+      // 2. Calling again within 60s TTL issues zero additional RPCs and does not toggle usageLoading.
+      now += 30_000;
+      await review.refreshUsageStats("/tmp/ws-dedupe-a");
+      assert.equal(calls.length, 1);
+      assert.equal(review.usageLoading(), false);
+
+      // 3. Calling with { force: true } inside TTL issues one new RPC.
+      const pForce = review.refreshUsageStats("/tmp/ws-dedupe-a", { force: true });
+      assert.equal(calls.length, 2);
+      const statsA2 = { totalCostUsd: 3.0, totalInputTokens: 700, totalOutputTokens: 300, sessionCount: 4 };
+      deferreds[1].resolve(statsA2);
+      await pForce;
+      assert.deepEqual(review.usageStats(), statsA2);
+
+      // 4. Advancing past 60s TTL issues one new RPC.
+      now += 61_000;
+      const pExpired = review.refreshUsageStats("/tmp/ws-dedupe-a");
+      assert.equal(calls.length, 3);
+      const statsA3 = { totalCostUsd: 3.5, totalInputTokens: 800, totalOutputTokens: 350, sessionCount: 5 };
+      deferreds[2].resolve(statsA3);
+      await pExpired;
+      assert.deepEqual(review.usageStats(), statsA3);
+
+      // 5. Stale workspace response cannot overwrite newer workspace response.
+      const pSlowB = review.refreshUsageStats("/tmp/ws-dedupe-b");
+      const pFastC = review.refreshUsageStats("/tmp/ws-dedupe-c");
+      assert.equal(calls.length, 5);
+      const statsB = { totalCostUsd: 99.0, totalInputTokens: 1, totalOutputTokens: 1, sessionCount: 1 };
+      const statsC = { totalCostUsd: 4.2, totalInputTokens: 900, totalOutputTokens: 400, sessionCount: 6 };
+
+      deferreds[4].resolve(statsC);
+      await pFastC;
+      assert.deepEqual(review.usageStats(), statsC);
+      assert.equal(review.usageLoading(), false);
+
+      // Now the older /tmp/ws-dedupe-b resolves late — must be ignored.
+      deferreds[3].resolve(statsB);
+      await pSlowB;
+      assert.deepEqual(review.usageStats(), statsC, "Stale workspace response must not overwrite newer usageStats");
+      assert.equal(review.usageLoading(), false);
+    } finally {
+      Date.now = realDateNow;
+      store.client.rpc = prevRpc;
+    }
+  });
+
+  it("deduplicates refreshContextAndDiagnostics concurrently and within TTL, ignores stale session responses, and refetches after expiry", async () => {
+    const [, store, review] = await loadInfoRefreshModules();
+    const prevRpc = store.client.rpc;
+    const realDateNow = Date.now;
+    let now = 1_800_200_000_000;
+    Date.now = () => now;
+
+    try {
+      store.connectionState.set("online");
+      store.activeSessionId.set("sess-ctx-1");
+
+      const calls = [];
+      const pendingByKey = new Map();
+      store.client.rpc = (method, params) => {
+        calls.push({ method, params });
+        const d = createDeferred();
+        const key = `${method}:${params.sessionId}:${calls.length}`;
+        pendingByKey.set(key, d);
+        return d.promise;
+      };
+
+      // 1. Concurrent calls for the same sessionId share one in-flight pair of RPCs.
+      const p1 = review.refreshContextAndDiagnostics("sess-ctx-1");
+      const p2 = review.refreshContextAndDiagnostics("sess-ctx-1");
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls.map((c) => c.method), ["getProjectContext", "getDiagnostics"]);
+
+      const ctx1 = { files: ["a.ts"], totalChars: 42 };
+      const diag1 = { eventCount: 10, turnCount: 2 };
+      pendingByKey.get("getProjectContext:sess-ctx-1:1").resolve(ctx1);
+      pendingByKey.get("getDiagnostics:sess-ctx-1:2").resolve(diag1);
+      await Promise.all([p1, p2]);
+      assert.deepEqual(review.projectContextData(), ctx1);
+      assert.deepEqual(review.diagnosticsData(), diag1);
+
+      // 2. Repeated call within 30s TTL issues zero additional RPCs.
+      now += 15_000;
+      await review.refreshContextAndDiagnostics("sess-ctx-1");
+      assert.equal(calls.length, 2);
+
+      // 3. { force: true } bypasses TTL and issues fresh RPCs.
+      const pForce = review.refreshContextAndDiagnostics("sess-ctx-1", { force: true });
+      assert.equal(calls.length, 4);
+      const ctx1b = { files: ["a.ts", "b.ts"], totalChars: 84 };
+      const diag1b = { eventCount: 12, turnCount: 3 };
+      pendingByKey.get("getProjectContext:sess-ctx-1:3").resolve(ctx1b);
+      pendingByKey.get("getDiagnostics:sess-ctx-1:4").resolve(diag1b);
+      await pForce;
+      assert.deepEqual(review.projectContextData(), ctx1b);
+      assert.deepEqual(review.diagnosticsData(), diag1b);
+
+      // 4. Switching activeSessionId triggers fresh RPCs and ignores stale responses from the prior session.
+      store.activeSessionId.set("sess-ctx-2");
+      review.resetFilesForSession();
+      assert.equal(review.projectContextData(), undefined);
+      assert.equal(review.diagnosticsData(), undefined);
+
+      const pSlow2 = review.refreshContextAndDiagnostics("sess-ctx-2");
+      assert.equal(calls.length, 6);
+
+      // Switch to sess-ctx-3 before sess-ctx-2 resolves.
+      store.activeSessionId.set("sess-ctx-3");
+      review.resetFilesForSession();
+      const pFast3 = review.refreshContextAndDiagnostics("sess-ctx-3");
+      assert.equal(calls.length, 8);
+
+      const ctx3 = { files: ["c.ts"], totalChars: 30 };
+      const diag3 = { eventCount: 3, turnCount: 1 };
+      pendingByKey.get("getProjectContext:sess-ctx-3:7").resolve(ctx3);
+      pendingByKey.get("getDiagnostics:sess-ctx-3:8").resolve(diag3);
+      await pFast3;
+      assert.deepEqual(review.projectContextData(), ctx3);
+      assert.deepEqual(review.diagnosticsData(), diag3);
+
+      // Stale sess-ctx-2 resolves late — must NOT overwrite sess-ctx-3's signals.
+      pendingByKey.get("getProjectContext:sess-ctx-2:5").resolve({ files: ["stale.ts"], totalChars: 999 });
+      pendingByKey.get("getDiagnostics:sess-ctx-2:6").resolve({ eventCount: 999, turnCount: 99 });
+      await pSlow2;
+      assert.deepEqual(review.projectContextData(), ctx3);
+      assert.deepEqual(review.diagnosticsData(), diag3);
+
+      // 5. After TTL expires and resetFilesForSession clears state, sess-ctx-3 refetches cleanly.
+      now += 31_000;
+      review.resetFilesForSession();
+      assert.equal(review.projectContextData(), undefined);
+      assert.equal(review.diagnosticsData(), undefined);
+      const pRefetch = review.refreshContextAndDiagnostics("sess-ctx-3");
+      assert.equal(calls.length, 10);
+      const ctx3Fresh = { files: ["c.ts", "d.ts"], totalChars: 60 };
+      const diag3Fresh = { eventCount: 6, turnCount: 2 };
+      pendingByKey.get("getProjectContext:sess-ctx-3:9").resolve(ctx3Fresh);
+      pendingByKey.get("getDiagnostics:sess-ctx-3:10").resolve(diag3Fresh);
+      await pRefetch;
+      assert.deepEqual(review.projectContextData(), ctx3Fresh);
+      assert.deepEqual(review.diagnosticsData(), diag3Fresh);
+    } finally {
+      Date.now = realDateNow;
+      store.client.rpc = prevRpc;
+    }
+  });
+
+  it("cuts RPC volume in a 20-update snapshot burst from 60 (3 * 20) to 3 while Info tab stays open", async (t) => {
+    const [nsh, store, review] = await loadInfoRefreshModules();
+    const prevRpc = store.client.rpc;
+    const realDateNow = Date.now;
+    let now = 1_800_300_000_000;
+    Date.now = () => now;
+
+    try {
+      const BURST_UPDATES = 20;
+      const ws = "/tmp/ws-burst-bench";
+      const sid = "sess-burst-bench";
+
+      // Measure baseline (unmemoized activeSnapshot() read + uncached RPCs) across 20 snapshot updates.
+      let baselineRpcCount = 0;
+      store.client.rpc = async (method) => {
+        baselineRpcCount += 1;
+        if (method === "getUsageStats") return { totalCostUsd: 1, totalInputTokens: 10, totalOutputTokens: 5, sessionCount: 1 };
+        if (method === "getProjectContext") return { files: [], totalChars: 0 };
+        if (method === "getDiagnostics") return { eventCount: 1, turnCount: 1 };
+        throw new Error(`Unexpected RPC: ${method}`);
+      };
+
+      nsh.batch(() => {
+        store.connectionState.set("online");
+        store.inspectorOpen.set(true);
+        store.reviewTab.set("info");
+        store.workspace.set(ws);
+        store.activeSessionId.set(sid);
+        store.snapshots.set({ [sid]: makeSnapshot(sid, ws, { title: "init-0" }) });
+      });
+
+      const disposeBaseline = nsh.effect(() => {
+        const id = store.activeSessionId();
+        if (store.inspectorOpen() && store.reviewTab() === "info" && store.connectionState() === "online") {
+          const snapshotWs = store.activeSnapshot()?.workspace || store.workspace() || undefined;
+          void store.client.rpc("getUsageStats", { filter: { days: 30, workspace: snapshotWs } });
+          if (id) {
+            void store.client.rpc("getProjectContext", { sessionId: id });
+            void store.client.rpc("getDiagnostics", { sessionId: id });
+          }
+        }
+      });
+      for (let i = 1; i < BURST_UPDATES; i += 1) {
+        store.snapshots.set({ [sid]: makeSnapshot(sid, ws, { title: `update-${i}` }) });
+      }
+      disposeBaseline();
+      await Promise.resolve();
+      assert.equal(baselineRpcCount, 3 * BURST_UPDATES, "Baseline unmemoized InfoTab should issue 60 RPCs across 20 snapshots");
+
+      // Measure optimized path (computed workspace key + TTL/in-flight deduplicated helpers) across 20 snapshot updates.
+      let optimizedRpcCount = 0;
+      const optimizedMethods = [];
+      store.client.rpc = async (method) => {
+        optimizedRpcCount += 1;
+        optimizedMethods.push(method);
+        if (method === "getUsageStats") return { totalCostUsd: 1, totalInputTokens: 10, totalOutputTokens: 5, sessionCount: 1 };
+        if (method === "getProjectContext") return { files: ["README.md"], totalChars: 10 };
+        if (method === "getDiagnostics") return { eventCount: 2, turnCount: 1 };
+        throw new Error(`Unexpected RPC: ${method}`);
+      };
+
+      const optSid = "sess-burst-opt";
+      const optWs = "/tmp/ws-burst-opt";
+      nsh.batch(() => {
+        store.workspace.set(optWs);
+        store.activeSessionId.set(optSid);
+        store.snapshots.set({ [optSid]: makeSnapshot(optSid, optWs, { title: "opt-0" }) });
+      });
+
+      const infoWorkspace = nsh.computed(() => store.activeSnapshot()?.workspace || store.workspace() || "");
+      const disposeOpt = nsh.effect(() => {
+        const id = store.activeSessionId();
+        if (store.inspectorOpen() && store.reviewTab() === "info" && store.connectionState() === "online") {
+          const resolvedWs = infoWorkspace();
+          void review.refreshUsageStats(resolvedWs || undefined);
+          if (id) void review.refreshContextAndDiagnostics(id);
+        }
+      });
+      for (let i = 1; i < BURST_UPDATES; i += 1) {
+        store.snapshots.set({ [optSid]: makeSnapshot(optSid, optWs, { title: `opt-${i}` }) });
+      }
+      disposeOpt();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      t.diagnostic(`[benchmark InfoTab 20-update burst] baseline=${baselineRpcCount} RPCs vs optimized=${optimizedRpcCount} RPCs`);
+      assert.equal(optimizedRpcCount, 3, "Optimized InfoTab must issue exactly 3 RPCs (1 per endpoint) across 20 snapshots");
+      assert.deepEqual(optimizedMethods, ["getUsageStats", "getProjectContext", "getDiagnostics"]);
+    } finally {
+      Date.now = realDateNow;
+      store.client.rpc = prevRpc;
+    }
+  });
+});
+

@@ -1,4 +1,4 @@
-import { Clipboard, effect, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { Clipboard, computed, effect, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ariaRemoveWorktree, connectionLabelZh, describeToolTitleZh } from "../copy";
 import { workspaceDisplayName } from "../fleet";
@@ -98,10 +98,12 @@ function Fact(props: { label: string; value: string; tone?: FactTone; mono?: boo
 
 function InfoTab() {
   const exported = signal(false);
+  const infoWorkspace = computed(() => activeSnapshot()?.workspace || workspace() || "");
   effect(() => {
     const id = activeSessionId();
     if (inspectorOpen() && reviewTab() === "info" && connectionState() === "online") {
-      void refreshUsageStats(activeSnapshot()?.workspace || workspace() || undefined);
+      const ws = infoWorkspace();
+      void refreshUsageStats(ws || undefined);
       if (id) void refreshContextAndDiagnostics(id);
     }
   });
