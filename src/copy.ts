@@ -228,7 +228,7 @@ export const ARIA_LABELS = {
   copyStderr: "复制标准错误",
   toggleManagedSessions: "展开或收起托管会话",
   chooseCatalogModel: "选择模型目录中的模型",
-  providerPreset: "模型预设",
+  providerPreset: "预设服务商",
   providerRegion: "服务区域",
   providerName: "来源名称",
   providerProtocol: "接口协议",

@@ -1,3 +1,17 @@
+export {
+  type AriaDocumentLike,
+  type AriaElementLike,
+  type AriaSyncAttributes,
+  createAriaId,
+  resetAriaIdCounterForTests,
+  resolveSplitPaneFocusSide,
+  resolveTabKeyIndex,
+  type ResolveTabKeyOptions,
+  type SplitPaneSide,
+  syncAriaAttributes,
+  type TabNavigationItem,
+  type TabOrientation,
+} from "./aria";
 export { BotHeroEmblem, ForgeHeroEmblem, PairingHeroEmblem, ThreadHeroEmblem } from "./animated-emblems";
 export { Badge, type BadgeProps, type BadgeTone } from "./badge";
 export { Button, type ButtonSize, type ButtonVariant, type UiButtonProps } from "./button";
@@ -30,6 +44,7 @@ export {
 } from "./combobox";
 export { RowContextMenu, type RowContextMenuProps } from "./context-menu";
 export { ModalDialog, type ModalDialogProps } from "./dialog";
+export { Disclosure, type DisclosureProps } from "./disclosure";
 export { ModalDrawer, type DrawerSide, type ModalDrawerProps } from "./drawer";
 export { EmptyState, type EmptyStateProps } from "./empty-state";
 export {
@@ -61,6 +76,20 @@ export {
   scheduleFocus,
 } from "./focus";
 export {
+  buildFormInputAriaProps,
+  createFormFieldIds,
+  createFormInputTestId,
+  FormField,
+  type FormFieldContext,
+  type FormFieldDensity,
+  type FormFieldIds,
+  type FormFieldProps,
+  FormInput,
+  type FormInputProps,
+  syncFormFieldDomAttributes,
+  syncFormInputDomAttributes,
+} from "./form-field";
+export {
   Heading,
   type HeadingLevel,
   type HeadingProps,
@@ -87,3 +116,4 @@ export { OptionSelect, type OptionSelectProps, type SelectOption } from "./selec
 export { Separator, type SeparatorProps } from "./separator";
 export { Surface, type SurfaceProps, type SurfaceVariant } from "./surface";
 export { Switch, type UiSwitchProps } from "./switch";
+export { Tab, TabPanel, type TabPanelProps, type TabProps, Tabs, type TabsProps } from "./tabs";
