@@ -681,21 +681,21 @@ export function createGitService({
     return entry.promise;
   }
 
-  async function resolveSafeDirectory(inputPath) {
+  async function resolveSafeDirectory(inputPath, allowedRoots) {
     const raw = typeof inputPath === "string" && inputPath.trim() ? inputPath.trim() : launchWorkspace;
     if (!isAbsolute(raw) || raw.includes("\0")) {
       throw new Error("Expected an absolute directory path");
     }
     const real = await realpath(raw).catch(() => undefined);
     if (!real) throw new Error(`Directory not found: ${raw}`);
-    assertAllowed(real);
+    assertAllowed(real, allowedRoots);
     const info = await stat(real).catch(() => undefined);
     if (!info?.isDirectory()) throw new Error(`Not a directory: ${raw}`);
     return real;
   }
 
-  async function resolveSafeFileDirectory(inputPath) {
-    const rootDir = await resolveSafeDirectory(inputPath);
+  async function resolveSafeFileDirectory(inputPath, allowedRoots) {
+    const rootDir = await resolveSafeDirectory(inputPath, allowedRoots);
     if (typeof inputPath === "string" && inputPath.trim()) {
       assertOutsideGitMetadata(resolve(inputPath.trim()));
     }
@@ -703,8 +703,8 @@ export function createGitService({
     return rootDir;
   }
 
-  function assertAllowed(real) {
-    if (!getAllowedRoots().some((root) => isInside(real, root))) {
+  function assertAllowed(real, allowedRoots = getAllowedRoots()) {
+    if (!allowedRoots.some((root) => isInside(real, root))) {
       throw forbidden("Directory is outside the allowed workspaces");
     }
   }
@@ -725,7 +725,7 @@ export function createGitService({
     return undefined;
   }
 
-  async function detectRepoRoot(dirPath, { fileSearch = false, git = gitExec } = {}) {
+  async function detectRepoRoot(dirPath, { fileSearch = false, git = gitExec, allowedRoots } = {}) {
     const cached = await getOrComputeCached(`repoRoot:${dirPath}`, dirPath, async () => {
       const fastRoot = await detectFastRepoRoot(dirPath);
       if (fastRoot) {
@@ -739,9 +739,10 @@ export function createGitService({
     });
     const root = cached.repoRoot;
     if (!root) return undefined;
+    const roots = allowedRoots ?? getAllowedRoots();
     // Git can discover and operate on a parent checkout even when its cwd is allowed.
-    if (fileSearch && !getAllowedRoots().some((allowed) => isInside(root, allowed))) return undefined;
-    assertAllowed(root);
+    if (fileSearch && !roots.some((allowed) => isInside(root, allowed))) return undefined;
+    assertAllowed(root, roots);
     return root;
   }
 
@@ -925,9 +926,10 @@ export function createGitService({
   }
 
   async function status(inputPath, git = gitExec, options = {}) {
-    const dir = await resolveSafeDirectory(inputPath);
+    const allowedRoots = options.allowedRoots ?? getAllowedRoots();
+    const dir = await resolveSafeDirectory(inputPath, allowedRoots);
     return getOrComputeCached(`status:${dir}`, dir, async () => {
-      const repoRoot = options.repoRoot ?? await detectRepoRoot(dir, { git });
+      const repoRoot = options.repoRoot ?? await detectRepoRoot(dir, { git, allowedRoots });
       if (!repoRoot) {
         return {
           path: dir,
@@ -1366,8 +1368,8 @@ export function createGitService({
     return { hash: cleanHash, patch: res.stdout };
   }
 
-  async function loadSearchFiles(rootDir) {
-    const repoRoot = await detectRepoRoot(rootDir, { fileSearch: true });
+  async function loadSearchFiles(rootDir, allowedRoots) {
+    const repoRoot = await detectRepoRoot(rootDir, { fileSearch: true, allowedRoots });
     let allFiles = [];
     let loadedFromGit = false;
 
@@ -1404,7 +1406,8 @@ export function createGitService({
   }
 
   async function searchFiles({ rootPath, query = "", limit = 60 }) {
-    const rootDir = await resolveSafeFileDirectory(rootPath);
+    const allowedRoots = getAllowedRoots();
+    const rootDir = await resolveSafeFileDirectory(rootPath, allowedRoots);
     const now = Date.now();
     let cached = fileSearchCache.get(rootDir);
     if (!cached || cached.expiresAt <= now) {
@@ -1414,7 +1417,7 @@ export function createGitService({
       }
       const version = ++fileSearchVersion;
       const entry = { expiresAt: Infinity, version, files: undefined };
-      entry.files = loadSearchFiles(rootDir).then((files) => {
+      entry.files = loadSearchFiles(rootDir, allowedRoots).then((files) => {
         entry.expiresAt = Date.now() + fileSearchTtlMs;
         return files;
       }, (error) => {
@@ -1649,6 +1652,7 @@ export function createGitService({
   }
 
   async function summaryBatch({ paths = [] }) {
+    const allowedRoots = getAllowedRoots();
     const unique = Array.from(new Set(
       (Array.isArray(paths) ? paths : []).filter((p) => typeof p === "string" && p.trim().length > 0),
     )).slice(0, 16);
@@ -1656,8 +1660,8 @@ export function createGitService({
     const byRepoRoot = new Map();
     const resolved = await Promise.all(unique.map(async (p) => {
       try {
-        const dir = await resolveSafeDirectory(p);
-        const repoRoot = await detectRepoRoot(dir, { git: runSummaryGit });
+        const dir = await resolveSafeDirectory(p, allowedRoots);
+        const repoRoot = await detectRepoRoot(dir, { git: runSummaryGit, allowedRoots });
         return repoRoot ? { input: p, repoRoot } : undefined;
       } catch {
         return undefined;
@@ -1672,7 +1676,7 @@ export function createGitService({
     await Promise.all(Array.from(byRepoRoot.entries(), async ([repoRoot, inputs]) => {
       try {
         const summary = await getOrComputeCached(`summary:${repoRoot}`, repoRoot, async () => {
-          const st = await status(repoRoot, runSummaryGit, { repoRoot });
+          const st = await status(repoRoot, runSummaryGit, { repoRoot, allowedRoots });
           if (!st.isGitRepo) return undefined;
           let added = 0;
           let removed = 0;

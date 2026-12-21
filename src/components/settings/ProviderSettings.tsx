@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { horizontalSizeClass, Text, View } from "nsh";
 import { ARIA_LABELS, ariaEditProviderSource } from "../../copy";
 import type { ProviderProtocol, PublicProviderSource } from "../../protocol";
 import {
@@ -30,6 +30,7 @@ import {
   updateProviderDraft,
 } from "../../settings";
 import { endpointProblem } from "../../settings/common";
+import { resolveProviderEditorLayout, resolveSourceCardLayout } from "../../settings/layout";
 import { canHover, coreSettings, settingsWritable } from "../../store";
 import { intentRevealClassFor, subtleShadow, textClasses } from "../../theme";
 import { Badge } from "../../ui/badge";
@@ -70,6 +71,11 @@ function SourceCard(props: { source: PublicProviderSource }) {
   const selected = () => selectedProviderSourceId() === id;
   const active = () => coreSettings()?.activeSourceId === id;
   const catalogState = () => providerCatalogState()[id];
+  const layout = () =>
+    resolveSourceCardLayout({
+      isRegular: horizontalSizeClass() === "regular",
+      hoverCapable: canHover(),
+    });
   return (
     <View
       class={`group gap-1.5 rounded-(--radius-lg) border px-4 py-3 ${
@@ -79,10 +85,10 @@ function SourceCard(props: { source: PublicProviderSource }) {
       }`}
       style={selected() ? { boxShadow: subtleShadow() } : undefined}
     >
-      <View class="flex-row items-center justify-between gap-3">
+      <View class={layout().rowClass}>
         <Button
           variant="ghost"
-          class="min-w-0 flex-1 items-start justify-start px-0 py-0 text-left enabled:hover:bg-transparent"
+          class={layout().summaryButtonClass}
           onPress={() => void selectProviderSource(id)}
           accessibilityLabel={ariaEditProviderSource(props.source.label)}
         >
@@ -104,7 +110,7 @@ function SourceCard(props: { source: PublicProviderSource }) {
             </Text>
           </View>
         </Button>
-        <View class={`shrink-0 flex-row items-center gap-1.5 ${intentRevealClassFor(canHover())}`}>
+        <View class={`${layout().actionsClass} ${intentRevealClassFor(layout().revealOnHover)}`.trim()}>
           <Button
             variant="outline"
             size="xs"
@@ -220,9 +226,10 @@ function ProviderEditor() {
     { value: "", title: "默认" },
     ...(chosenPreset()?.regions ?? []).map((item) => ({ value: item.id, title: item.name })),
   ];
+  const editorLayout = () => resolveProviderEditorLayout(horizontalSizeClass() === "regular");
   return (
     <If when={draft() !== undefined}>
-      <View class="group gap-4 rounded-(--radius-xl) border border-border bg-background p-6">
+      <View class={`group gap-4 rounded-(--radius-xl) border border-border bg-background ${editorLayout().cardPaddingClass}`}>
         <View class="flex-row flex-wrap items-center justify-between gap-2">
           <Heading level={2} variant="subheading">{draft()?.isNew ? "新建模型来源" : draft()?.label || "模型来源"}</Heading>
           <View class="flex-row flex-wrap gap-1.5">
@@ -237,8 +244,8 @@ function ProviderEditor() {
 
         <ValidationList errors={visibleProblems()} />
 
-        <View class="flex-row flex-wrap gap-3">
-          <View class="min-w-[180px] flex-1">
+        <View class={editorLayout().fieldRowClass}>
+          <View class={editorLayout().primaryFieldClass}>
             <Field
               label="预设服务商"
               error={providerPresetState().error}
@@ -255,7 +262,7 @@ function ProviderEditor() {
             </Field>
           </View>
           <If when={(chosenPreset()?.regions?.length ?? 0) > 0}>
-            <View style={{ width: 220, maxWidth: "100%" }}>
+            <View class={editorLayout().regionFieldClass} style={editorLayout().regionFieldStyle}>
               <Field label={chosenPreset()?.regionLabel ?? "服务区域"}>
                 <OptionSelect
                   accessibilityLabel={chosenPreset()?.regionLabel ?? ARIA_LABELS.providerRegion}
@@ -269,8 +276,8 @@ function ProviderEditor() {
           </If>
         </View>
 
-        <View class="flex-row flex-wrap gap-3">
-          <View class="min-w-[180px] flex-1">
+        <View class={editorLayout().fieldRowClass}>
+          <View class={editorLayout().primaryFieldClass}>
             <Field label="来源名称">
               <SettingsInput
                 value={draft()?.label ?? ""}
@@ -283,7 +290,7 @@ function ProviderEditor() {
               />
             </Field>
           </View>
-          <View style={{ width: 240, maxWidth: "100%" }}>
+          <View class={editorLayout().protocolFieldClass} style={editorLayout().protocolFieldStyle}>
             <Field label="接口协议">
               <OptionSelect
                 accessibilityLabel={ARIA_LABELS.providerProtocol}
