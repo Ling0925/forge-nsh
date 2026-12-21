@@ -5,6 +5,7 @@ import type { SaveStatus } from "../../settings/common";
 import { focusRingClass } from "../../theme";
 import { Heading, type HeadingLevel } from "../../ui/heading";
 import { Icon } from "../../ui/icon";
+import { StatusMessage } from "../../ui/live-region";
 import { Surface } from "../../ui/surface";
 
 export function SettingsInput(props: InputProps & { invalid?: boolean }) {
@@ -83,12 +84,15 @@ export function SaveStatusLine(props: { status: SaveStatus; idleText?: string })
           : props.idleText ?? ""
   );
   return (
-    <If when={text().length > 0}>
+    <StatusMessage
+      politeness={props.status.state === "error" ? "assertive" : "polite"}
+      when={text().length > 0}
+    >
       <View class="min-h-5 flex-row items-center gap-1.5">
         <View class={`size-1.5 rounded-full ${statusDot[props.status.state]}`} />
         <Text class={`text-[12px] leading-4 ${statusText[props.status.state]}`}>{text()}</Text>
       </View>
-    </If>
+    </StatusMessage>
   );
 }
 

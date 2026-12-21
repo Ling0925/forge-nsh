@@ -201,6 +201,33 @@ export function resolveWorkbenchLayout(
   return { tier: "wide", dockSidebar: true, dockInspector: true };
 }
 
+export type EffectiveDiffLayoutMode = "unified" | "split";
+
+export interface EffectiveDiffLayoutInput {
+  readonly requested: EffectiveDiffLayoutMode;
+  readonly isRegular: boolean;
+  readonly reviewWidth: number;
+  readonly compact?: boolean;
+}
+
+export interface EffectiveDiffLayout {
+  readonly canSplitDiff: boolean;
+  readonly layout: EffectiveDiffLayoutMode;
+}
+
+/**
+ * Gates split diff layout by effective review drawer width so DiffView always
+ * falls back to unified mode whenever the split toggle is unavailable.
+ */
+export function resolveEffectiveDiffLayout(input: EffectiveDiffLayoutInput): EffectiveDiffLayout {
+  const width = Number.isFinite(input.reviewWidth) && input.reviewWidth > 0 ? input.reviewWidth : 0;
+  const canSplitDiff = !input.compact && input.isRegular && width >= 500;
+  return {
+    canSplitDiff,
+    layout: canSplitDiff ? input.requested : "unified",
+  };
+}
+
 export interface HeaderDensity {
   readonly showWorkspacePrefix: boolean;
   readonly showTitleMinWidth: boolean;

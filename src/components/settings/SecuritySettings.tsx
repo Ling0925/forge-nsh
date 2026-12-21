@@ -6,7 +6,8 @@ import { authLogout, authRevokeAll, authRevokeDevice, authRotateCode } from "../
 import { authState, checkAuthAndAutoPair, holdPairingGate } from "../../pty-store";
 import { closeSettings } from "../../store";
 import { textClasses } from "../../theme";
-import { Badge, Button, Heading, InlineConfirm, Kbd } from "../../ui";
+import { showToast } from "../../toast";
+import { Badge, Button, Heading, InlineConfirm, Kbd, StatusMessage } from "../../ui";
 import { SettingsGroup } from "./SettingsControls";
 
 export function SecuritySettings() {
@@ -114,18 +115,19 @@ export function SecuritySettings() {
 
   return (
     <View class="gap-8">
-      <If when={error() !== undefined}>
-        <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">
-          {error()}
-        </Text>
-      </If>
-      <If when={notice() !== undefined}>
-        <Text class="text-[12px] leading-4 text-accent-text">
-          {notice()}
-        </Text>
-      </If>
-      <If when={revokedPairingCode() !== undefined}>
-        <View class="gap-2.5 rounded-(--radius-lg) border border-border-strong bg-surface-soft p-3">
+      <View>
+        <StatusMessage
+          politeness="assertive"
+          message={error()}
+          textClass="mb-3 text-[12px] leading-4 text-danger-foreground"
+        />
+        <StatusMessage
+          politeness="polite"
+          message={notice()}
+          textClass="mb-3 text-[12px] leading-4 text-accent-text"
+        />
+        <If when={revokedPairingCode() !== undefined}>
+          <View class="mb-4 gap-2.5 rounded-(--radius-lg) border border-border-strong bg-surface-soft p-3">
           <Text class="text-[13px] font-semibold leading-5 text-foreground">
             已吊销全部设备 · 请记录新配对码
           </Text>
@@ -280,6 +282,7 @@ export function SecuritySettings() {
           </View>
         </If>
       </SettingsGroup>
+      </View>
 
       <View class="border-t border-border-subtle pt-6">
         <View class="flex-row items-center justify-between gap-2">
@@ -319,7 +322,10 @@ export function SecuritySettings() {
               label="复制命令"
               onPress={() => {
                 const script = runtimeInfo()?.ctlScriptPath;
-                if (script) void Clipboard.writeText(`node ${script} pane ls`);
+                if (!script) return;
+                void Clipboard.writeText(`node ${script} pane ls`)
+                  .then(() => showToast("已复制 CLI 命令"))
+                  .catch(() => showToast("复制命令失败", { tone: "danger" }));
               }}
             />
           </View>

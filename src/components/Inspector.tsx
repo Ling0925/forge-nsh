@@ -453,7 +453,7 @@ export function Inspector(props: { compact?: boolean; closeButtonRef?: (ref: Vie
         </View>
 
         <If when={reviewTab() === "changes"}>
-          <ChangesTab />
+          <ChangesTab compact={props.compact} />
         </If>
         <If when={reviewTab() === "files"}>
           <FilesTab />

@@ -45,6 +45,15 @@ export {
 export { Icon, type IconName, type IconProps, type IconSize, type IconTone } from "./icon";
 export { InlineConfirm, type InlineConfirmProps } from "./inline-confirm";
 export { Kbd, type KbdProps } from "./kbd";
+export {
+  createStatusAnnouncer,
+  resolveStatusRole,
+  StatusMessage,
+  type StatusAnnouncer,
+  type StatusMessageProps,
+  type StatusPoliteness,
+  type StatusRole,
+} from "./live-region";
 export { CascadeMenu, type CascadeMenuItem } from "./menu";
 export { OtpCodeInput, type OtpCodeInputProps } from "./otp-input";
 export { ProgressBar, type ProgressBarProps, type ProgressTone } from "./progress";
