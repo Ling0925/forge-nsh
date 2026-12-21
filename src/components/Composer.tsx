@@ -76,7 +76,6 @@ import {
   openSettings,
   quickOpenDialogOpen,
   recentPrompts,
-  reconnectNow,
   removeComposerImage,
   runningSubmitMode,
   saveSettings,
@@ -700,13 +699,9 @@ const statusDotClasses: Record<StatusTone, string> = {
 
 function StatusLine() {
   const run = () => activeRun();
-  const reconnecting = signal(false);
-  const isOffline = () => connectionState() !== "online";
 
   const text = () => {
-    if (connectionState() === "offline") return "连接已断开";
-    if (connectionState() !== "online") return "正在重连…";
-    if (socketState() !== "live") return "正在连接事件流…";
+    if (connectionState() === "online" && socketState() !== "live") return "正在连接事件流…";
     if (run().error) return run().error ?? "";
     if (lastError()) return lastError() ?? "";
     // Avoid duplicating the live activity text already shown inside LiveWorkingRow right above.
@@ -715,9 +710,9 @@ function StatusLine() {
     if (run().currentTool) return run().currentTool ?? "";
     return "";
   };
-  const tone = (): StatusTone => run().error || lastError() || connectionState() === "offline"
+  const tone = (): StatusTone => run().error || lastError()
     ? "danger"
-    : connectionState() !== "online" || socketState() !== "live"
+    : connectionState() === "online" && socketState() !== "live"
       ? "neutral"
       : run().activity || run().currentTool
         ? "accent"
@@ -726,13 +721,13 @@ function StatusLine() {
   const announcer = createStatusAnnouncer({ debounceMs: 180 });
   effect(() => {
     const next = text();
-    const urgent = tone() === "danger" || isOffline();
+    const urgent = tone() === "danger";
     announcer.update(next, { immediate: urgent });
     return () => announcer.dispose();
   });
 
   return (
-    <StatusMessage politeness="polite" when={announcer.value().length > 0 || isOffline()}>
+    <StatusMessage politeness="polite" when={announcer.value().length > 0}>
       <View class="mb-2 min-h-8 flex-row items-center justify-between gap-2 px-1">
         <View class="min-w-0 flex-1 flex-row items-center gap-2">
           <View
@@ -745,28 +740,6 @@ function StatusLine() {
             {announcer.value()}
           </Text>
         </View>
-        <If when={isOffline()}>
-          <Button
-            variant="outline"
-            size="xs"
-            icon="refresh"
-            label={reconnecting() ? "重连中…" : "立即重连"}
-            disabled={reconnecting()}
-            accessibilityLabel={ARIA_LABELS.reconnectNow}
-            onPress={() => {
-              if (reconnecting()) return;
-              reconnecting.set(true);
-              void reconnectNow()
-                .then((ok) => {
-                  if (ok) showToast("已重新连接", { tone: "primary" });
-                  else showToast("重连失败，请检查网络或服务状态", { tone: "danger" });
-                })
-                .finally(() => {
-                  reconnecting.set(false);
-                });
-            }}
-          />
-        </If>
       </View>
     </StatusMessage>
   );

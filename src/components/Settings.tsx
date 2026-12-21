@@ -1,14 +1,17 @@
-import { horizontalSizeClass, keymap, Scroll, setColorScheme, Text, View, type ViewRef } from "nsh";
+import { effect, horizontalSizeClass, keymap, Scroll, setColorScheme, Text, View, type ViewRef } from "nsh";
 import { ARIA_LABELS, ariaOpenSettingsSection } from "../copy";
 import { prepareSettingsPage, requestCloseSettings, seedSettingsFormsFromCache } from "../settings";
+import { resolveSettingsUnavailableAction, shouldAutoReloadSettingsOnReconnect } from "../shell-layout";
 import {
   connectionState,
   coreSettings,
   focusComposer,
+  manualReconnecting,
   settingsLoadError,
   settingsLoadState,
   settingsOpen,
   settingsSection,
+  triggerManualReconnect,
   type SettingsSection,
 } from "../store";
 import { focusRingClass, motionClasses, textClasses } from "../theme";
@@ -57,6 +60,12 @@ function statusBadge(): { tone: BadgeTone; label: string } | undefined {
 
 function SettingsUnavailable() {
   const loading = () => settingsLoadState() === "loading";
+  const action = () =>
+    resolveSettingsUnavailableAction({
+      connectionState: connectionState(),
+      loading: loading(),
+      reconnecting: manualReconnecting(),
+    });
   return (
     <View class="flex-1 items-center justify-center p-12">
       <View class="max-w-[460px] items-center gap-6">
@@ -73,10 +82,21 @@ function SettingsUnavailable() {
           variant="primary"
           size="sm"
           icon="refresh"
-          label={loading() ? "加载中…" : "重试"}
-          busy={loading()}
-          disabled={loading() || connectionState() !== "online"}
-          onPress={() => void prepareSettingsPage()}
+          label={action().label}
+          busy={action().busy}
+          disabled={action().disabled}
+          accessibilityLabel={action().mode === "reconnect" ? ARIA_LABELS.reconnectNow : undefined}
+          onPress={() => {
+            if (action().mode === "reconnect") {
+              void triggerManualReconnect().then((ok) => {
+                if (ok && coreSettings() === undefined && settingsLoadState() !== "loading") {
+                  void prepareSettingsPage();
+                }
+              });
+              return;
+            }
+            void prepareSettingsPage();
+          }}
         />
       </View>
     </View>
@@ -281,6 +301,26 @@ export function SettingsScreen() {
   queueMicrotask(() => {
     seedSettingsFormsFromCache();
     void prepareSettingsPage();
+  });
+  let prevConnectionState = connectionState();
+  effect(() => {
+    const next = connectionState();
+    const shouldReload = shouldAutoReloadSettingsOnReconnect({
+      prevConnectionState,
+      nextConnectionState: next,
+      settingsOpen: settingsOpen(),
+      hasCoreSettings: coreSettings() !== undefined,
+    });
+    prevConnectionState = next;
+    if (!shouldReload) return;
+    queueMicrotask(() => {
+      if (!settingsOpen() || connectionState() !== "online") return;
+      if (coreSettings() === undefined) {
+        void prepareSettingsPage();
+      } else {
+        seedSettingsFormsFromCache();
+      }
+    });
   });
   scheduleFocus(() => backButtonRef, { shouldFocus: () => settingsOpen() });
   keymap.bind("escape", () => {

@@ -64,6 +64,7 @@ jobs:
           scripts/test-frontend-live-region.mjs
           scripts/test-frontend-refresh.mjs
           scripts/test-frontend-review.mjs
+          scripts/test-frontend-shell-connection.mjs
           scripts/test-frontend-transcript.mjs
           scripts/test-frontend-triage.mjs
 

@@ -4,12 +4,14 @@ export type ToastTone = "neutral" | "primary" | "danger";
 
 export type ToastPauseReason = "hover" | "focus" | (string & {});
 
+export type ToastActionResult = void | boolean | Promise<void | boolean>;
+
 export interface ToastItem {
   id: number;
   message: string;
   tone: ToastTone;
   actionLabel?: string;
-  onAction?: () => void;
+  onAction?: () => ToastActionResult;
 }
 
 let nextToastId = 1;
@@ -98,7 +100,7 @@ export function showToast(
     tone?: ToastTone;
     durationMs?: number;
     actionLabel?: string;
-    onAction?: () => void;
+    onAction?: () => ToastActionResult;
   },
 ): number {
   const text = message.trim();

@@ -5,6 +5,7 @@ import { Head } from "nsh/web";
 import { CenterHeader } from "./src/components/CenterHeader";
 import { CommandPalette } from "./src/components/CommandPalette";
 import { Composer } from "./src/components/Composer";
+import { ConnectionBanner } from "./src/components/ConnectionBanner";
 import { RenameThreadDialog, WorkspaceBrowserDialog } from "./src/components/Dialogs";
 import { Inspector } from "./src/components/Inspector";
 import { NewThreadDialog } from "./src/components/NewThreadDialog";
@@ -19,6 +20,7 @@ import { TerminalDock } from "./src/components/terminal/TerminalDock";
 import { ToastHost } from "./src/components/ToastHost";
 import { Transcript } from "./src/components/Transcript";
 import { resolveEffectiveStageMode, resolveWorkbenchLayout } from "./src/header-model";
+import { shouldShowConnectionBanner } from "./src/shell-layout";
 import {
   authError,
   authPhase,
@@ -49,6 +51,7 @@ import {
   boot,
   closeAllModals,
   commandPaletteOpen,
+  connectionState,
   dismissAllBlockedNotices,
   fleetCounts,
   focusComposer,
@@ -537,7 +540,6 @@ function Workbench() {
       <WorkspaceBrowserDialog />
       <RenameThreadDialog />
       <PendingBoardDialog />
-      <ToastHost />
     </View>
   );
 }
@@ -624,6 +626,16 @@ function App() {
     return "Forge NSH";
   };
 
+  const inAuthenticatedShell = () =>
+    authPhase() !== "checking" && authPhase() !== "error" && !needsPairing();
+
+  const bannerVisible = () =>
+    inAuthenticatedShell() &&
+    shouldShowConnectionBanner({
+      connectionState: connectionState(),
+      needsPairing: needsPairing(),
+    });
+
   return (
     <View
       class="h-full w-full overflow-hidden bg-background"
@@ -639,9 +651,14 @@ function App() {
               <If
                 when={needsPairing()}
                 else={(
-                  <If when={settingsOpen()} else={<Workbench />}>
-                    <SettingsScreen />
-                  </If>
+                  <View class="h-full w-full flex-col overflow-hidden bg-background">
+                    <ConnectionBanner needsPairing={needsPairing()} />
+                    <View class="min-h-0 flex-1 overflow-hidden">
+                      <If when={settingsOpen()} else={<Workbench />}>
+                        <SettingsScreen />
+                      </If>
+                    </View>
+                  </View>
                 )}
               >
                 <PairingScreen />
@@ -654,6 +671,10 @@ function App() {
       >
         <BootLoadingShell />
       </If>
+      <ToastHost
+        bannerVisible={bannerVisible()}
+        settingsOpen={inAuthenticatedShell() && settingsOpen()}
+      />
     </View>
   );
 }
