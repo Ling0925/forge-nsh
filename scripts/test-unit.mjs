@@ -3415,6 +3415,272 @@ describe("Theme token WCAG 2.2 AA contrast", () => {
   });
 });
 
+describe("standardized tab, disclosure, radio, and toggle primitives (WCAG 2.2 SC 4.1.2 / 1.3.1 / 2.1.1)", () => {
+  it("resolves horizontal/vertical arrow keys, Home/End, wrap-around, disabled skipping, and IME guards in src/ui/aria.ts", async () => {
+    const aria = await import(new URL("../src/ui/aria.ts", import.meta.url));
+    const items = [
+      { id: "first" },
+      { id: "second", disabled: true },
+      { id: "third" },
+      { id: "fourth" },
+    ];
+
+    // Horizontal navigation
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowRight", orientation: "horizontal", currentIndex: 0, items }),
+      2,
+      "skips disabled tab when moving right",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowLeft", orientation: "horizontal", currentIndex: 0, items }),
+      3,
+      "wraps from first tab to last enabled tab",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowRight", orientation: "horizontal", currentIndex: 3, items }),
+      0,
+      "wraps from last tab to first enabled tab",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowDown", orientation: "horizontal", currentIndex: 0, items }),
+      null,
+      "ignores vertical arrows in horizontal orientation",
+    );
+
+    // Vertical navigation
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowDown", orientation: "vertical", currentIndex: 0, items }),
+      2,
+      "skips disabled tab when moving down",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowUp", orientation: "vertical", currentIndex: 2, items }),
+      0,
+      "skips disabled tab when moving up",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowRight", orientation: "vertical", currentIndex: 0, items }),
+      null,
+      "ignores horizontal arrows in vertical orientation",
+    );
+
+    // Home and End in both orientations
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "Home", orientation: "horizontal", currentIndex: 3, items }),
+      0,
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "End", orientation: "vertical", currentIndex: 0, items }),
+      3,
+    );
+
+    // All disabled returns null
+    assert.equal(
+      aria.resolveTabKeyIndex({
+        key: "ArrowRight",
+        orientation: "horizontal",
+        currentIndex: 0,
+        items: [{ id: "a", disabled: true }, { id: "b", disabled: true }],
+      }),
+      null,
+    );
+
+    // IME composition guard
+    assert.equal(
+      aria.resolveTabKeyIndex({
+        key: "ArrowRight",
+        orientation: "horizontal",
+        currentIndex: 0,
+        items,
+        isComposing: true,
+      }),
+      null,
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({
+        key: "ArrowRight",
+        orientation: "horizontal",
+        currentIndex: 0,
+        items,
+        keyCode: 229,
+      }),
+      null,
+    );
+
+    // Split pane focus cycling
+    assert.equal(aria.resolveSplitPaneFocusSide("primary", "toggle"), "secondary");
+    assert.equal(aria.resolveSplitPaneFocusSide("secondary", "toggle"), "primary");
+    assert.equal(aria.resolveSplitPaneFocusSide("primary", "secondary"), "secondary");
+    assert.equal(aria.resolveSplitPaneFocusSide("secondary", "primary"), "primary");
+  });
+
+  it("synchronizes DOM ARIA attributes safely via syncAriaAttributes", async () => {
+    const aria = await import(new URL("../src/ui/aria.ts", import.meta.url));
+    aria.resetAriaIdCounterForTests();
+    assert.equal(aria.createAriaId("tab"), "nsh-tab-1");
+    assert.equal(aria.createAriaId("tab"), "nsh-tab-2");
+
+    const attrs = new Map();
+    const mockDoc = {
+      querySelector(selector) {
+        if (selector !== '[data-testid="test-trigger"]') return null;
+        return {
+          setAttribute(name, value) {
+            attrs.set(name, value);
+          },
+          removeAttribute(name) {
+            attrs.delete(name);
+          },
+        };
+      },
+    };
+
+    assert.equal(
+      aria.syncAriaAttributes(
+        "test-trigger",
+        {
+          id: "settings-tab-general",
+          "aria-expanded": true,
+          "aria-pressed": false,
+          "aria-controls": "settings-panel-general",
+          "aria-labelledby": "settings-heading",
+        },
+        mockDoc,
+      ),
+      true,
+    );
+    assert.equal(attrs.get("id"), "settings-tab-general");
+    assert.equal(attrs.get("aria-expanded"), "true");
+    assert.equal(attrs.get("aria-pressed"), "false");
+    assert.equal(attrs.get("aria-controls"), "settings-panel-general");
+    assert.equal(attrs.get("aria-labelledby"), "settings-heading");
+
+    // Gracefully no-ops when element or document is missing
+    assert.equal(aria.syncAriaAttributes("missing-id", { "aria-expanded": false }, mockDoc), false);
+    assert.equal(aria.syncAriaAttributes("test-trigger", { "aria-expanded": false }, null), false);
+    assert.equal(aria.syncAriaAttributes(undefined, { "aria-expanded": false }, mockDoc), false);
+  });
+
+  it("verifies shared primitives and all migrated components expose required ARIA roles and states", async () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const read = (rel) => readFile(join(repoRoot, rel), "utf8");
+    const [
+      tabsSrc,
+      disclosureSrc,
+      segmentedSrc,
+      buttonSrc,
+      uiIndexSrc,
+      settingsSrc,
+      inspectorSrc,
+      sidebarSrc,
+      appSrc,
+      terminalDockSrc,
+      terminalPaneSrc,
+      transcriptSrc,
+      botCardsSrc,
+      centerHeaderSrc,
+      newThreadSrc,
+      generalSettingsSrc,
+    ] = await Promise.all([
+      read("src/ui/tabs.tsx"),
+      read("src/ui/disclosure.tsx"),
+      read("src/ui/segmented-control.tsx"),
+      read("src/ui/button.tsx"),
+      read("src/ui/index.ts"),
+      read("src/components/Settings.tsx"),
+      read("src/components/Inspector.tsx"),
+      read("src/components/Sidebar.tsx"),
+      read("App.tsx"),
+      read("src/components/terminal/TerminalDock.tsx"),
+      read("src/components/terminal/TerminalPane.tsx"),
+      read("src/components/Transcript.tsx"),
+      read("src/components/transcript/BotCards.tsx"),
+      read("src/components/CenterHeader.tsx"),
+      read("src/components/NewThreadDialog.tsx"),
+      read("src/components/settings/GeneralSettings.tsx"),
+    ]);
+
+    // Shared primitives
+    assert.match(tabsSrc, /Tab as BaseTab, Tabs as BaseTabs/);
+    assert.match(tabsSrc, /resolveTabKeyIndex/);
+    assert.match(tabsSrc, /role="tabpanel"/);
+    assert.match(tabsSrc, /"aria-controls"/);
+    assert.match(tabsSrc, /"aria-labelledby"/);
+
+    assert.match(disclosureSrc, /Collapsible/);
+    assert.match(disclosureSrc, /"aria-expanded"/);
+    assert.match(disclosureSrc, /"aria-controls"/);
+
+    assert.match(segmentedSrc, /<ToggleGroup[\s\S]{0,120}accessibilityLabel=\{props\.accessibilityLabel\}/);
+
+    assert.match(buttonSrc, /expanded\?: boolean/);
+    assert.match(buttonSrc, /pressed\?: boolean/);
+    assert.match(buttonSrc, /"aria-expanded": own\.expanded/);
+    assert.match(buttonSrc, /"aria-pressed": own\.pressed/);
+
+    assert.match(uiIndexSrc, /export \{ Disclosure, type DisclosureProps \} from "\.\/disclosure"/);
+    assert.match(uiIndexSrc, /export \{ Tab, TabPanel, type TabPanelProps, type TabProps, Tabs, type TabsProps \} from "\.\/tabs"/);
+
+    // Settings.tsx: direct Tabs -> Tab ownership in regular & compact views + TabPanel
+    assert.doesNotMatch(settingsSrc, /role="tablist"/);
+    assert.doesNotMatch(settingsSrc, /role="tab"/);
+    assert.match(settingsSrc, /<Tabs[\s\S]{0,200}orientation="vertical"/);
+    assert.match(settingsSrc, /<Tabs[\s\S]{0,200}orientation="horizontal"/);
+    assert.match(settingsSrc, /<TabPanel/);
+
+    // Inspector.tsx: shared Tabs/Tab/TabPanel
+    assert.match(inspectorSrc, /from "\.\.\/ui\/tabs"/);
+    assert.match(inspectorSrc, /<TabPanel/);
+
+    // Sidebar.tsx + App.tsx: shared SegmentedControl (ToggleGroup/Toggle) for stage & filter, older Disclosure, main TabPanel
+    assert.doesNotMatch(sidebarSrc, /role="tablist"/);
+    assert.doesNotMatch(sidebarSrc, /role="tab"/);
+    assert.match(sidebarSrc, /<SegmentedControl[\s\S]{0,160}accessibilityLabel="主舞台模式切换"/);
+    assert.match(sidebarSrc, /<SegmentedControl[\s\S]{0,160}accessibilityLabel="线程快速筛选"/);
+    assert.match(sidebarSrc, /<Disclosure[\s\S]{0,200}切换以往的对话/);
+    assert.match(appSrc, /<TabPanel[\s\S]{0,160}panelId="main-stage-panel"/);
+
+    // TerminalDock.tsx + TerminalPane.tsx: Tabs/Tab/TabPanel + keyboard split pane focus, zero View onPress
+    assert.match(terminalDockSrc, /<Tabs[\s\S]{0,240}accessibilityLabel="终端标签页"/);
+    assert.match(terminalDockSrc, /<TabPanel/);
+    assert.doesNotMatch(terminalDockSrc, /<View[^>]*onPress=/);
+    assert.match(terminalDockSrc, /keymap\.bind\("mod\+alt\+\["/);
+    assert.match(terminalDockSrc, /keymap\.bind\("mod\+alt\+\]"/);
+    assert.match(terminalDockSrc, /<ToggleGroup accessibilityLabel="分屏窗格焦点"/);
+    assert.match(terminalPaneSrc, /<Toggle[\s\S]{0,180}pressed=\{props\.isFocusedSide === true\}/);
+
+    // Disclosures in Transcript.tsx and BotCards.tsx
+    assert.match(transcriptSrc, /<Disclosure[\s\S]{0,180}展开或收起任务计划/);
+    assert.match(botCardsSrc, /<Disclosure[\s\S]{0,180}ARIA_LABELS\.toggleManagedSessions/);
+
+    // CenterHeader.tsx drawer expanded & terminal pressed states
+    assert.match(centerHeaderSrc, /expanded=\{dockSidebar\(\) \? !sidebarCollapsed\(\) : sidebarOpen\(\)\}/);
+    assert.match(centerHeaderSrc, /expanded=\{inspectorOpen\(\) && reviewTab\(\) === "changes"\}/);
+    assert.match(centerHeaderSrc, /pressed=\{terminalActive\(\)\}/);
+    assert.match(centerHeaderSrc, /expanded=\{inspectorOpen\(\) && reviewTab\(\) === "files"\}/);
+    assert.match(centerHeaderSrc, /expanded=\{inspectorOpen\(\)\}/);
+
+    // NewThreadDialog.tsx ToggleGroup / Toggle for presets, machines, models
+    assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="终端预设"/);
+    assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="目标主机"/);
+    assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="选择参与模型"/);
+
+    // GeneralSettings.tsx RadioGroup / Radio for theme presets
+    assert.doesNotMatch(generalSettingsSrc, /role="radiogroup"/);
+    assert.doesNotMatch(generalSettingsSrc, /role="radio"/);
+    assert.match(generalSettingsSrc, /<RadioGroup class="flex-row flex-wrap gap-2\.5" accessibilityLabel="配色方案">/);
+
+    // Monochrome guardrail across new UI modules
+    for (const [name, src] of [
+      ["src/ui/aria.ts", await read("src/ui/aria.ts")],
+      ["src/ui/tabs.tsx", tabsSrc],
+      ["src/ui/disclosure.tsx", disclosureSrc],
+    ]) {
+      assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false, `${name} must not use bare text-primary`);
+    }
+  });
+});
+
 describe("Transcript grouping, history metadata index, search memoization, and benchmark", () => {
   function createReactiveRuntime() {
     let activeComputed = null;
