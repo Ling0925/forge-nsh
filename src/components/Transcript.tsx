@@ -76,6 +76,7 @@ import { Disclosure } from "../ui/disclosure";
 import { Heading } from "../ui/heading";
 import { Icon, type IconName } from "../ui/icon";
 import { StatusMessage } from "../ui/live-region";
+import { StatusIndicator } from "../ui/status-indicator";
 import { BotDispatchCard, BotManagedStrip, DispatcherNoticeCard } from "./transcript/BotCards";
 import {
   AssistantMessageRow,
@@ -279,14 +280,16 @@ function PlanStrip() {
                 <Each of={plan()?.steps ?? []} key={(step, idx) => `${idx}-${step.step}`}>
                   {(step) => (
                     <View class="flex-row items-start gap-2">
-                      <View
-                        class={`mt-1.5 size-1.5 shrink-0 rounded-full ${
+                      <StatusIndicator
+                        state={
                           step().status === "completed"
-                            ? "bg-success"
+                            ? "completed"
                             : step().status === "in_progress"
-                              ? "bg-primary animate-pulse motion-reduce:animate-none"
-                              : "bg-muted-foreground/40"
-                        }`}
+                              ? "working"
+                              : "pending"
+                        }
+                        size="sm"
+                        class="mt-0.5"
                       />
                       <Text
                         class={`min-w-0 flex-1 text-[12px] leading-4 ${
@@ -338,11 +341,7 @@ function SubAgentsStrip() {
           } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
           <View class="flex-row items-center gap-2">
-            <View
-              class={`size-1.5 rounded-full ${
-                runningCount() > 0 ? "bg-foreground animate-pulse motion-reduce:animate-none" : "bg-muted-foreground"
-              }`}
-            />
+            <StatusIndicator state={runningCount() > 0 ? "working" : "idle"} size="sm" />
             <Icon name="bot" size="xs" tone={runningCount() > 0 ? "default" : "muted"} />
             <Text class="text-[12px] font-medium leading-4 text-foreground tabular-nums">
               {agentCount()} 个子代理

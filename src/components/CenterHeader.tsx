@@ -1,7 +1,7 @@
 import { Clipboard, effect, horizontalSizeClass, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { ARIA_LABELS } from "../copy";
-import { type AttentionState, workspaceDisplayName } from "../fleet";
+import { ARIA_LABELS, attentionLabelZh } from "../copy";
+import { workspaceDisplayName } from "../fleet";
 import {
   hasUncommittedWorktreeChanges,
   headerStageActionLabel,
@@ -55,7 +55,7 @@ import {
 } from "../store";
 import { focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
 import { formatCompactDiffStat } from "../triage-model";
-import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Heading, Icon, registerFocusTarget } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Heading, Icon, registerFocusTarget, StatusIndicator } from "../ui";
 
 export function CenterHeader() {
   let projectTriggerRef: ViewRef | undefined;
@@ -90,18 +90,6 @@ export function CenterHeader() {
   const currentMode = () => effectivePermission();
   const attention = () => activeAttention();
   const meta = () => activeThreadMeta();
-
-  const headerDotClass = (state: AttentionState) => {
-    switch (state) {
-      case "blocked":
-        return "bg-danger";
-      case "working":
-        return "bg-primary animate-pulse motion-reduce:animate-none";
-      case "done":
-      case "idle":
-        return "bg-muted-foreground";
-    }
-  };
 
   const iconBtnClass = (active = false) =>
     `${
@@ -451,7 +439,7 @@ export function CenterHeader() {
         </If>
 
         <If when={!isRegular() && activeSnapshot() !== undefined && attention()?.state !== "idle"}>
-          <View class={`size-1.5 shrink-0 rounded-full ${headerDotClass(attention()?.state ?? "idle")}`} />
+          <StatusIndicator state={attention()?.state ?? "idle"} size="sm" />
         </If>
 
         <If
@@ -653,7 +641,7 @@ export function CenterHeader() {
               </View>
             </If>
             <If when={hasDirtyChanges() && (!density().showDiffText || compactDiff() === undefined)}>
-              <View class="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />
+              <StatusIndicator state="dirty" size="badge" class="pointer-events-none absolute right-1 top-1" />
             </If>
           </Button>
         </If>
@@ -668,7 +656,9 @@ export function CenterHeader() {
           accessibilityLabel={
             isPtyThread(activeSessionId())
               ? "终端视图（当前为独立终端线程）"
-              : headerStageActionLabel(stageMode(), isRegular())
+              : ptyAttention() !== "idle" && panesForThread(activeSessionId()).length > 0
+                ? `${headerStageActionLabel(stageMode(), isRegular())}（终端${attentionLabelZh(ptyAttention())}）`
+                : headerStageActionLabel(stageMode(), isRegular())
           }
           tooltip={
             isPtyThread(activeSessionId())
@@ -684,7 +674,7 @@ export function CenterHeader() {
             tone={isPtyThread(activeSessionId()) ? "disabled" : terminalActive() ? "default" : "muted"}
           />
           <If when={ptyAttention() !== "idle" && panesForThread(activeSessionId()).length > 0}>
-            <View class={`pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full ${headerDotClass(ptyAttention())}`} />
+            <StatusIndicator state={ptyAttention()} size="badge" class="pointer-events-none absolute right-1 top-1" />
           </If>
         </Button>
 
@@ -726,10 +716,10 @@ export function CenterHeader() {
         >
           <Icon name="panel-right" size="sm" tone={inspectorOpen() ? "default" : "muted"} />
           <If when={!isRegular() && hasDirtyChanges()}>
-            <View class="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />
+            <StatusIndicator state="dirty" size="badge" class="pointer-events-none absolute right-1 top-1" />
           </If>
           <If when={isRegular() && !density().showSeparateFilesButtons && hasDirtyChanges()}>
-            <View class="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />
+            <StatusIndicator state="dirty" size="badge" class="pointer-events-none absolute right-1 top-1" />
           </If>
         </Button>
 
