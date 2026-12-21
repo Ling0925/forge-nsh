@@ -14,7 +14,10 @@ const MAX_UNTRACKED_FILE_BYTES = 64 * 1024;
 const MAX_UNTRACKED_FILES = 30;
 const UNTRACKED_PATCH_CONCURRENCY = 6;
 const DEFAULT_GIT_CACHE_TTL_MS = 1500;
+const DEFAULT_PR_STATUS_TTL_MS = 15_000;
 const MAX_GIT_CACHE_ENTRIES = 96;
+const DEFAULT_COMMIT_DIFF_MAX_ENTRIES = 64;
+const DEFAULT_COMMIT_DIFF_MAX_BYTES = 16 * 1024 * 1024;
 const DEFAULT_FILE_SEARCH_TTL_MS = 30_000;
 const MAX_FILE_SEARCH_ROOTS = 32;
 const MAX_FILE_SEARCH_LIMIT = 2500;
@@ -598,13 +601,22 @@ export function createGitService({
   runDir, launchWorkspace, fleetStore, ptyManager, getActiveSessionIds,
   getAllowedRoots = createAllowedRoots({ runDir, launchWorkspace, fleetStore }),
   cacheTtlMs = DEFAULT_GIT_CACHE_TTL_MS,
+  prStatusTtlMs = DEFAULT_PR_STATUS_TTL_MS,
   fileSearchTtlMs = DEFAULT_FILE_SEARCH_TTL_MS,
+  commitDiffMaxEntries = DEFAULT_COMMIT_DIFF_MAX_ENTRIES,
+  commitDiffMaxBytes = DEFAULT_COMMIT_DIFF_MAX_BYTES,
   runGit: gitExec = runGit,
+  runExec: execCommand = runExec,
 }) {
   const worktreesRoot = join(runDir, "worktrees");
   const scratchRoot = join(runDir, "scratch");
   const fileSearchCache = new Map();
   const gitReadCache = new Map();
+  const commitDiffCache = new Map();
+  const commitDiffInFlight = new Map();
+  const maxCommitDiffEntries = Math.max(0, Math.floor(Number(commitDiffMaxEntries) || 0));
+  const maxCommitDiffBytes = Math.max(0, Math.floor(Number(commitDiffMaxBytes) || 0));
+  let commitDiffCacheBytes = 0;
   const summaryQueue = [];
   let summaryProcesses = 0;
   let fileSearchVersion = 0;
@@ -650,9 +662,10 @@ export function createGitService({
     invalidateFileSearch(path);
   }
 
-  function getOrComputeCached(cacheKey, dir, loader, { bypass = false } = {}) {
+  function getOrComputeCached(cacheKey, dir, loader, { bypass = false, ttlMs = cacheTtlMs, repoRoot } = {}) {
+    const effectiveTtlMs = Math.max(0, Number(ttlMs) || 0);
     const now = Date.now();
-    if (!bypass && cacheTtlMs > 0) {
+    if (!bypass && effectiveTtlMs > 0) {
       const existing = gitReadCache.get(cacheKey);
       if (existing && existing.expiresAt > now) {
         return existing.promise;
@@ -662,13 +675,13 @@ export function createGitService({
     if (gitReadCache.size >= MAX_GIT_CACHE_ENTRIES) {
       gitReadCache.delete(gitReadCache.keys().next().value);
     }
-    const entry = { dir, repoRoot: undefined, expiresAt: Infinity, promise: undefined };
+    const entry = { dir, repoRoot, expiresAt: Infinity, promise: undefined };
     entry.promise = Promise.resolve().then(loader).then((value) => {
-      if (value && typeof value === "object" && typeof value.repoRoot === "string") {
+      if (!entry.repoRoot && value && typeof value === "object" && typeof value.repoRoot === "string") {
         entry.repoRoot = value.repoRoot;
       }
-      if (cacheTtlMs > 0) {
-        entry.expiresAt = Date.now() + cacheTtlMs;
+      if (effectiveTtlMs > 0) {
+        entry.expiresAt = Date.now() + effectiveTtlMs;
       } else if (gitReadCache.get(cacheKey) === entry) {
         gitReadCache.delete(cacheKey);
       }
@@ -1213,10 +1226,11 @@ export function createGitService({
     if (head !== undefined) args.push("--head", head);
     if (draft) args.push("--draft");
 
-    const prRes = await runExec("gh", args, repoRoot, 60000);
+    const prRes = await execCommand("gh", args, repoRoot, 60000);
     if (!prRes.ok) {
       throw new Error((prRes.stderr || prRes.stdout).trim() || "gh pr create failed (ensure GitHub CLI is installed and authenticated)");
     }
+    invalidateGitCache(repoRoot);
     const output = prRes.stdout.trim();
     const urlMatch = output.match(/https?:\/\/\S+/);
     return {
@@ -1335,26 +1349,28 @@ export function createGitService({
     }
   }
 
-  async function log({ path: inputPath, limit = 15 }) {
+  async function log({ path: inputPath, limit = 15, fresh = false }) {
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) return { isGitRepo: false, commits: [] };
     const n = Math.max(1, Math.min(50, Number(limit) || 15));
-    const res = await runGit(
-      ["log", `-n`, String(n), "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar"],
-      repoRoot,
-    );
-    if (!res.ok) return { isGitRepo: true, commits: [] };
-    const commits = res.stdout
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => {
-        const [hash, shortHash, subject, author, relativeDate] = line.split("\x1f");
-        return { hash, shortHash, subject, author, relativeDate };
-      })
-      .filter((item) => Boolean(item.hash));
-    return { isGitRepo: true, commits };
+    return getOrComputeCached(`log:${repoRoot}:${n}`, dir, async () => {
+      const res = await gitExec(
+        ["log", `-n`, String(n), "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar"],
+        repoRoot,
+      );
+      if (!res.ok) return { isGitRepo: true, commits: [] };
+      const commits = res.stdout
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [hash, shortHash, subject, author, relativeDate] = line.split("\x1f");
+          return { hash, shortHash, subject, author, relativeDate };
+        })
+        .filter((item) => Boolean(item.hash));
+      return { isGitRepo: true, commits };
+    }, { bypass: fresh === true, repoRoot });
   }
 
   async function commitDiff({ path: inputPath, hash }) {
@@ -1363,9 +1379,48 @@ export function createGitService({
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
-    const res = await runGit(["show", "--format=", "--unified=3", cleanHash, "--"], repoRoot);
-    if (!res.ok) throw new Error(res.stderr.trim() || "git show failed");
-    return { hash: cleanHash, patch: res.stdout };
+    const cacheKey = `${repoRoot}:${cleanHash.toLowerCase()}`;
+    const cached = commitDiffCache.get(cacheKey);
+    if (cached) {
+      commitDiffCache.delete(cacheKey);
+      commitDiffCache.set(cacheKey, cached);
+      return { hash: cleanHash, patch: cached.patch };
+    }
+    const inFlight = commitDiffInFlight.get(cacheKey);
+    if (inFlight) {
+      return inFlight.then((result) => ({ hash: cleanHash, patch: result.patch }));
+    }
+    const pending = (async () => {
+      const res = await gitExec(["show", "--format=", "--unified=3", cleanHash, "--"], repoRoot);
+      if (!res.ok) throw new Error(res.stderr.trim() || "git show failed");
+      const patch = res.stdout;
+      const bytes = Buffer.byteLength(patch, "utf8");
+      if (maxCommitDiffEntries > 0 && maxCommitDiffBytes > 0 && bytes <= maxCommitDiffBytes) {
+        const prev = commitDiffCache.get(cacheKey);
+        if (prev) {
+          commitDiffCache.delete(cacheKey);
+          commitDiffCacheBytes -= prev.bytes;
+        }
+        while (
+          commitDiffCache.size >= maxCommitDiffEntries ||
+          (commitDiffCache.size > 0 && commitDiffCacheBytes + bytes > maxCommitDiffBytes)
+        ) {
+          const oldestKey = commitDiffCache.keys().next().value;
+          const oldest = commitDiffCache.get(oldestKey);
+          commitDiffCache.delete(oldestKey);
+          commitDiffCacheBytes -= oldest.bytes;
+        }
+        commitDiffCache.set(cacheKey, { patch, bytes });
+        commitDiffCacheBytes += bytes;
+      }
+      return { hash: cleanHash, patch };
+    })().finally(() => {
+      if (commitDiffInFlight.get(cacheKey) === pending) {
+        commitDiffInFlight.delete(cacheKey);
+      }
+    });
+    commitDiffInFlight.set(cacheKey, pending);
+    return pending;
   }
 
   async function loadSearchFiles(rootDir, allowedRoots) {
@@ -1585,7 +1640,7 @@ export function createGitService({
     };
   }
 
-  async function stash({ path: inputPath, action = "list", message, activeSessionIds, force }) {
+  async function stash({ path: inputPath, action = "list", message, activeSessionIds, force, fresh = false }) {
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) throw new Error("Not a Git repository");
@@ -1593,62 +1648,66 @@ export function createGitService({
     if (action === "push") {
       const args = ["stash", "push", "-u"];
       if (typeof message === "string" && message.trim()) args.push("-m", message.trim());
-      const res = await runGit(args, repoRoot);
+      const res = await gitExec(args, repoRoot);
       if (!res.ok) throw new Error((res.stderr || res.stdout).trim() || "git stash push failed");
       invalidateGitCache(repoRoot);
-      return { ok: true, output: (res.stdout || res.stderr).trim(), status: await status(repoRoot, runGit, { fresh: true }) };
+      return { ok: true, output: (res.stdout || res.stderr).trim(), status: await status(repoRoot, gitExec, { fresh: true }) };
     }
     if (action === "pop") {
-      const res = await runGit(["stash", "pop"], repoRoot);
+      const res = await gitExec(["stash", "pop"], repoRoot);
       if (!res.ok) throw new Error((res.stderr || res.stdout).trim() || "git stash pop failed");
       invalidateGitCache(repoRoot);
-      return { ok: true, output: (res.stdout || res.stderr).trim(), status: await status(repoRoot, runGit, { fresh: true }) };
+      return { ok: true, output: (res.stdout || res.stderr).trim(), status: await status(repoRoot, gitExec, { fresh: true }) };
     }
-    const listRes = await runGit(["stash", "list", "-n", "15"], repoRoot);
-    const entries = listRes.ok ? listRes.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
-    return { ok: true, entries };
+    return getOrComputeCached(`stash:${repoRoot}`, dir, async () => {
+      const listRes = await gitExec(["stash", "list", "-n", "15"], repoRoot);
+      const entries = listRes.ok ? listRes.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
+      return { ok: true, entries };
+    }, { bypass: fresh === true, repoRoot });
   }
 
-  async function prStatus({ path: inputPath }) {
+  async function prStatus({ path: inputPath, fresh = false }) {
     const dir = await resolveSafeDirectory(inputPath);
     const repoRoot = await detectRepoRoot(dir);
     if (!repoRoot) return { hasPr: false };
-    const res = await runExec(
-      "gh",
-      ["pr", "view", "--json", "number,title,url,state,isDraft,headRefName,baseRefName,mergeable,statusCheckRollup"],
-      repoRoot,
-      10000,
-    );
-    if (!res.ok) return { hasPr: false };
-    try {
-      const data = JSON.parse(res.stdout);
-      const checks = Array.isArray(data.statusCheckRollup) ? data.statusCheckRollup : [];
-      let passed = 0;
-      let failed = 0;
-      let pending = 0;
-      for (const c of checks) {
-        const conclusion = String(c?.conclusion ?? "").toUpperCase();
-        const state = String(c?.state ?? c?.status ?? "").toUpperCase();
-        if (conclusion === "SUCCESS" || conclusion === "NEUTRAL" || conclusion === "SKIPPED" || state === "SUCCESS") passed += 1;
-        else if (conclusion === "FAILURE" || conclusion === "ERROR" || conclusion === "TIMED_OUT" || state === "FAILURE") failed += 1;
-        else pending += 1;
+    return getOrComputeCached(`prStatus:${repoRoot}`, dir, async () => {
+      const res = await execCommand(
+        "gh",
+        ["pr", "view", "--json", "number,title,url,state,isDraft,headRefName,baseRefName,mergeable,statusCheckRollup"],
+        repoRoot,
+        10000,
+      );
+      if (!res.ok) return { hasPr: false };
+      try {
+        const data = JSON.parse(res.stdout);
+        const checks = Array.isArray(data.statusCheckRollup) ? data.statusCheckRollup : [];
+        let passed = 0;
+        let failed = 0;
+        let pending = 0;
+        for (const c of checks) {
+          const conclusion = String(c?.conclusion ?? "").toUpperCase();
+          const state = String(c?.state ?? c?.status ?? "").toUpperCase();
+          if (conclusion === "SUCCESS" || conclusion === "NEUTRAL" || conclusion === "SKIPPED" || state === "SUCCESS") passed += 1;
+          else if (conclusion === "FAILURE" || conclusion === "ERROR" || conclusion === "TIMED_OUT" || state === "FAILURE") failed += 1;
+          else pending += 1;
+        }
+        const safeUrl = parseSafeHttpUrl(data.url);
+        return {
+          hasPr: true,
+          number: data.number,
+          title: data.title,
+          ...(safeUrl ? { url: safeUrl } : {}),
+          state: data.state,
+          isDraft: Boolean(data.isDraft),
+          headRefName: data.headRefName,
+          baseRefName: data.baseRefName,
+          mergeable: data.mergeable,
+          checks: { total: checks.length, passed, failed, pending },
+        };
+      } catch {
+        return { hasPr: false };
       }
-      const safeUrl = parseSafeHttpUrl(data.url);
-      return {
-        hasPr: true,
-        number: data.number,
-        title: data.title,
-        ...(safeUrl ? { url: safeUrl } : {}),
-        state: data.state,
-        isDraft: Boolean(data.isDraft),
-        headRefName: data.headRefName,
-        baseRefName: data.baseRefName,
-        mergeable: data.mergeable,
-        checks: { total: checks.length, passed, failed, pending },
-      };
-    } catch {
-      return { hasPr: false };
-    }
+    }, { bypass: fresh === true, ttlMs: prStatusTtlMs, repoRoot });
   }
 
   async function summaryBatch({ paths = [] }) {
