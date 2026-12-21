@@ -400,3 +400,152 @@ export function computeModalLayout(
     compact,
   };
 }
+
+export type GitActionKind =
+  | "commit"
+  | "commit-and-push"
+  | "push"
+  | "create-pr"
+  | "create-branch"
+  | "discard"
+  | "pull"
+  | "stash-push"
+  | "stash-pop"
+  | "checkout"
+  | "remove-worktree";
+
+/**
+ * Returns whether any git action is active (when `target` is omitted) or
+ * whether a specific git action matches the currently running operation.
+ */
+export function isGitActionBusy(active: GitActionKind | null, target?: GitActionKind): boolean {
+  if (target === undefined) return active !== null;
+  return active === target;
+}
+
+/**
+ * Returns an inline Chinese busy label for overflow menu git actions
+ * (Pull / Stash) that do not have a dedicated visible button to spin.
+ */
+export function gitOverflowBusyLabel(active: GitActionKind | null): string | undefined {
+  switch (active) {
+    case "pull":
+      return "正在拉取远端…";
+    case "stash-push":
+      return "正在暂存改动…";
+    case "stash-pop":
+      return "正在恢复暂存…";
+    default:
+      return undefined;
+  }
+}
+
+export interface ChangesFooterFormsState {
+  readonly prFormOpen: boolean;
+  readonly newBranchOpen: boolean;
+}
+
+/**
+ * Enforces mutual exclusion between the Create PR and New Branch forms in
+ * ChangesTab so opening one automatically closes the other.
+ */
+export function resolveNextFooterForms(
+  current: ChangesFooterFormsState,
+  toggle: "pr" | "branch",
+): ChangesFooterFormsState {
+  if (toggle === "pr") {
+    const nextPr = !current.prFormOpen;
+    return { prFormOpen: nextPr, newBranchOpen: false };
+  }
+  const nextBranch = !current.newBranchOpen;
+  return { prFormOpen: false, newBranchOpen: nextBranch };
+}
+
+export interface ChangesFooterBudgetInput {
+  readonly isRegular: boolean;
+  readonly containerHeight?: number;
+}
+
+export interface ChangesFooterBudget {
+  readonly diffMinHeight: number;
+  readonly diffViewMinHeight: number;
+  readonly expandableMaxHeight: number;
+}
+
+/**
+ * Computes minimum diff heights and a bounded scroll height for the expandable
+ * Git footer forms so expanding PR or New Branch never collapses the diff view.
+ */
+export function computeChangesFooterBudget(input: ChangesFooterBudgetInput): ChangesFooterBudget {
+  const hasHeight = typeof input.containerHeight === "number" && Number.isFinite(input.containerHeight) && input.containerHeight > 0;
+  const height = hasHeight ? input.containerHeight! : 0;
+  const baseDiffMin = input.isRegular ? 180 : 140;
+  const diffMinHeight = hasHeight
+    ? Math.max(120, Math.min(baseDiffMin, Math.floor(height * 0.35)))
+    : baseDiffMin;
+  const diffViewMinHeight = Math.max(80, diffMinHeight - (input.isRegular ? 44 : 48));
+  const preferredExpandableMax = input.isRegular ? 220 : 168;
+  const expandableMaxHeight = hasHeight
+    ? Math.max(112, Math.min(preferredExpandableMax, Math.floor(height * 0.34)))
+    : preferredExpandableMax;
+  return {
+    diffMinHeight,
+    diffViewMinHeight,
+    expandableMaxHeight,
+  };
+}
+
+export type PaneDraftMap = Readonly<Record<string, string>>;
+
+export function readPaneDraft(drafts: PaneDraftMap, paneId: string): string {
+  return drafts[paneId] ?? "";
+}
+
+export function writePaneDraft(drafts: PaneDraftMap, paneId: string, value: string): PaneDraftMap {
+  if (!paneId) return drafts;
+  if (!value) {
+    if (!(paneId in drafts)) return drafts;
+    const next: Record<string, string> = { ...drafts };
+    delete next[paneId];
+    return next;
+  }
+  if (drafts[paneId] === value) return drafts;
+  return { ...drafts, [paneId]: value };
+}
+
+export function prunePaneDrafts(drafts: PaneDraftMap, openPaneIds: readonly string[]): PaneDraftMap {
+  const openSet = new Set(openPaneIds);
+  let changed = false;
+  const next: Record<string, string> = {};
+  for (const [id, value] of Object.entries(drafts)) {
+    if (openSet.has(id)) {
+      next[id] = value;
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? next : drafts;
+}
+
+export const TERMINAL_RECONNECT_MAX_DELAY_MS = 15000;
+
+export interface ReconnectBackoffState {
+  readonly attempt: number;
+  readonly delayMs: number;
+}
+
+export function computeReconnectBackoff(attempt: number, randomUnit = Math.random()): ReconnectBackoffState {
+  const safeAttempt = Math.max(0, Math.floor(Number.isFinite(attempt) ? attempt : 0));
+  const clampedRandom = Math.max(0, Math.min(1, Number.isFinite(randomUnit) ? randomUnit : 0.5));
+  const base = Math.min(TERMINAL_RECONNECT_MAX_DELAY_MS, 1000 * Math.pow(2, Math.min(safeAttempt, 4)));
+  const delayMs = Math.round(base * (0.85 + clampedRandom * 0.3));
+  return {
+    attempt: safeAttempt + 1,
+    delayMs,
+  };
+}
+
+export function createManualReconnectState(): { readonly attempt: number; readonly clearTimer: true } {
+  return { attempt: 0, clearTimer: true };
+}
+
