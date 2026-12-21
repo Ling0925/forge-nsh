@@ -436,3 +436,51 @@ export function shouldShowUnconfiguredProviderCta(
 ): boolean {
   return settings !== undefined && settings.isConfigured === false;
 }
+
+export const COMPOSER_POPOVER_REGULAR_WIDTH = 344;
+export const COMPOSER_POPOVER_COMPACT_MAX_WIDTH = 320;
+export const COMPOSER_POPOVER_COMPACT_MIN_WIDTH = 260;
+export const COMPOSER_POPOVER_HORIZONTAL_MARGIN = 12;
+
+export type ComposerStatusPillsPlacement = "inline" | "strip";
+
+export interface ComposerLayout {
+  readonly statusPillsPlacement: ComposerStatusPillsPlacement;
+  readonly stackPopoverRows: boolean;
+  readonly fullWidthPopoverControls: boolean;
+  readonly popoverWidth: number;
+}
+
+/**
+ * Resolves composer toolbar status-pill placement and config popover geometry
+ * from viewport width and horizontal size class.
+ */
+export function resolveComposerLayout(
+  viewportWidth: number,
+  isRegular: boolean,
+): ComposerLayout {
+  const width = Number.isFinite(viewportWidth) && viewportWidth > 0
+    ? viewportWidth
+    : (isRegular ? 1280 : 390);
+  if (isRegular) {
+    return {
+      statusPillsPlacement: "inline",
+      stackPopoverRows: false,
+      fullWidthPopoverControls: false,
+      popoverWidth: COMPOSER_POPOVER_REGULAR_WIDTH,
+    };
+  }
+  const popoverWidth = Math.min(
+    COMPOSER_POPOVER_COMPACT_MAX_WIDTH,
+    Math.max(
+      COMPOSER_POPOVER_COMPACT_MIN_WIDTH,
+      Math.floor(width) - COMPOSER_POPOVER_HORIZONTAL_MARGIN * 2,
+    ),
+  );
+  return {
+    statusPillsPlacement: "strip",
+    stackPopoverRows: true,
+    fullWidthPopoverControls: true,
+    popoverWidth,
+  };
+}

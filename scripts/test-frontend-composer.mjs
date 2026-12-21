@@ -684,6 +684,81 @@ describe("combobox-model & menu-model: WCAG 2.2 ARIA state transitions and DOM b
   });
 });
 
+describe("composer-model: compact toolbar strip and popover layout", () => {
+  it("resolves compact status-pill strip, stacked rows, fullWidth controls, and clamped popover width across 320px, 375px, 390px, and desktop widths", () => {
+    const w320 = model.resolveComposerLayout(320, false);
+    assert.deepEqual(w320, {
+      statusPillsPlacement: "strip",
+      stackPopoverRows: true,
+      fullWidthPopoverControls: true,
+      popoverWidth: 296,
+    });
+    assert.ok(
+      w320.popoverWidth + model.COMPOSER_POPOVER_HORIZONTAL_MARGIN * 2 <= 320,
+      "320px compact popover width plus margins must fit within viewport",
+    );
+
+    const w375 = model.resolveComposerLayout(375, false);
+    assert.deepEqual(w375, {
+      statusPillsPlacement: "strip",
+      stackPopoverRows: true,
+      fullWidthPopoverControls: true,
+      popoverWidth: 320,
+    });
+    assert.ok(w375.popoverWidth + model.COMPOSER_POPOVER_HORIZONTAL_MARGIN * 2 <= 375);
+
+    const w390 = model.resolveComposerLayout(390, false);
+    assert.deepEqual(w390, {
+      statusPillsPlacement: "strip",
+      stackPopoverRows: true,
+      fullWidthPopoverControls: true,
+      popoverWidth: 320,
+    });
+    assert.ok(w390.popoverWidth + model.COMPOSER_POPOVER_HORIZONTAL_MARGIN * 2 <= 390);
+
+    // Clamps to minimum 260px on ultra-narrow viewports.
+    assert.equal(model.resolveComposerLayout(260, false).popoverWidth, 260);
+    assert.equal(model.resolveComposerLayout(240, false).popoverWidth, 260);
+
+    // Falls back safely on non-finite / non-positive widths.
+    assert.equal(model.resolveComposerLayout(0, false).popoverWidth, 320);
+    assert.equal(model.resolveComposerLayout(Number.NaN, false).popoverWidth, 320);
+    assert.equal(model.resolveComposerLayout(0, true).popoverWidth, 344);
+    assert.equal(model.resolveComposerLayout(Number.NaN, true).popoverWidth, 344);
+
+    // Desktop (regular) keeps inline status pills, inline rows, and 344px popover.
+    const desktop = model.resolveComposerLayout(1280, true);
+    assert.deepEqual(desktop, {
+      statusPillsPlacement: "inline",
+      stackPopoverRows: false,
+      fullWidthPopoverControls: false,
+      popoverWidth: 344,
+    });
+  });
+
+  it("wires compact status-pill strip, clamped popover width, vertical stacking, and fullWidth SegmentedControls in Composer.tsx", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+    assert.match(src, /resolveComposerLayout\(viewportWidth\(\),\s*isRegular\(\)\)/);
+    assert.doesNotMatch(src, /w-\[320px\]/);
+    assert.doesNotMatch(src, /w-\[344px\]/);
+    assert.match(src, /style=\{\{\s*width:\s*popoverLayout\(\)\.popoverWidth,\s*boxShadow:\s*elevatedShadow\(\)\s*\}\}/);
+    assert.match(src, /popoverLayout\(\)\.stackPopoverRows\s*\?\s*"flex-col gap-1\.5"\s*:\s*"flex-row items-center justify-between gap-2"/);
+
+    // All four config popover SegmentedControl groups pass fullWidth from popoverLayout().
+    const fullWidthMatches = src.match(/fullWidth=\{popoverLayout\(\)\.fullWidthPopoverControls\}/g) ?? [];
+    assert.equal(fullWidthMatches.length, 4, "Expected all 4 popover SegmentedControl rows to wire fullWidth");
+
+    // Compact status pills render in a wrapping strip above the bottom toolbar; desktop keeps them inline.
+    const stripIndex = src.indexOf('composerLayout().statusPillsPlacement === "strip"');
+    const toolbarIndex = src.indexOf('accessibilityLabel="添加图片附件"');
+    const inlineIndex = src.indexOf('composerLayout().statusPillsPlacement === "inline"');
+    assert.ok(stripIndex > 0, "Expected compact status pill strip condition in Composer.tsx");
+    assert.ok(toolbarIndex > stripIndex, "Expected compact status pill strip to render above bottom action row");
+    assert.ok(inlineIndex > toolbarIndex, "Expected desktop inline status pills to remain inside bottom action row");
+    assert.match(src, /<View class="flex-row flex-wrap gap-2">/);
+  });
+});
+
 describe("Composer slash command, /history popup, and InputQueueBar guards", () => {
   it("only captures Escape for history popup when historyPopupOpen is true", () => {
     const hiddenPopup = model.resolveComposerCaptureKeys({
