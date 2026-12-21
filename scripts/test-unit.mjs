@@ -26,11 +26,21 @@ import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
 import { createPtyManager } from "../server/pty/manager.mjs";
 import {
   applyDocumentLanguage,
+  buildInputClass,
+  buildResizeHandleClass,
+  buildResizeHandleThumbClass,
+  buildSearchInputContainerClass,
+  buildSearchInputFieldClass,
+  buildSelectSearchClass,
   captureFocusReturn,
   clearFocusRegistryForTests,
   createFocusReturnController,
   createOverlayController,
   createOverlayId,
+  FOCUS_INSET_RING_CLASS,
+  FOCUS_RING_CLASS,
+  FOCUS_WITHIN_INSET_RING_CLASS,
+  FOCUS_WITHIN_RING_CLASS,
   focusLandmarkTarget,
   getTopOverlayId,
   hasOpenOverlay,
@@ -2807,6 +2817,177 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
         `${file} must not render visual headings as plain Text`,
       );
     }
+  });
+
+  it("builds focus-visible, focus-within, and splitter focus classes with reduced-motion guards (WCAG 2.4.7)", () => {
+    const hasTokens = (cls, expected) => {
+      const tokens = new Set(cls.split(/\s+/).filter(Boolean));
+      for (const token of expected) {
+        assert.ok(tokens.has(token), `expected token "${token}" in "${cls}"`);
+      }
+      return tokens;
+    };
+
+    // 1. Default and inset Input class builders.
+    const defaultInput = buildInputClass({ extraClass: "min-w-0 flex-1" });
+    hasTokens(defaultInput, [
+      "focus-visible:outline-2",
+      "focus-visible:outline-ring",
+      "focus-visible:outline-offset-2",
+      "motion-reduce:transition-none",
+      "border-input",
+      "bg-background",
+      "min-w-0",
+      "flex-1",
+    ]);
+    assert.ok(defaultInput.includes(FOCUS_RING_CLASS));
+
+    const insetInvalidInput = buildInputClass({ invalid: true, insetFocus: true });
+    const insetTokens = hasTokens(insetInvalidInput, [
+      "focus-visible:outline-2",
+      "focus-visible:outline-ring",
+      "focus-visible:-outline-offset-2",
+      "border-danger",
+      "motion-reduce:transition-none",
+    ]);
+    assert.ok(!insetTokens.has("focus-visible:outline-offset-2"), "inset focus ring must not emit conflicting positive outline-offset-2");
+    assert.ok(insetInvalidInput.includes(FOCUS_INSET_RING_CLASS));
+
+    const readonlyInput = buildInputClass({ readonly: true });
+    hasTokens(readonlyInput, [
+      "border-border-subtle",
+      "bg-control-disabled",
+      "text-control-disabled-foreground",
+      "focus-visible:outline-2",
+      "focus-visible:outline-ring",
+    ]);
+
+    // 2. Composite SearchInput outer container and inner field builders.
+    const defaultSearch = buildSearchInputContainerClass({ extraClass: "px-3" });
+    hasTokens(defaultSearch, [
+      "flex-row",
+      "items-center",
+      "focus-within:outline-2",
+      "focus-within:outline-ring",
+      "focus-within:outline-offset-2",
+      "motion-reduce:transition-none",
+      "px-3",
+    ]);
+    assert.ok(defaultSearch.includes(FOCUS_WITHIN_RING_CLASS));
+
+    const insetSearch = buildSearchInputContainerClass({ insetFocus: true });
+    const insetSearchTokens = hasTokens(insetSearch, [
+      "focus-within:outline-2",
+      "focus-within:outline-ring",
+      "focus-within:-outline-offset-2",
+      "motion-reduce:transition-none",
+    ]);
+    assert.ok(!insetSearchTokens.has("focus-within:outline-offset-2"), "inset search ring must not emit conflicting positive outline-offset-2");
+    assert.ok(insetSearch.includes(FOCUS_WITHIN_INSET_RING_CLASS));
+
+    const searchField = buildSearchInputFieldClass("font-mono text-[12px]");
+    hasTokens(searchField, ["min-w-0", "flex-1", "bg-transparent", "font-mono", "text-[12px]"]);
+
+    // 3. OptionSelect search field builder uses inset focus-visible ring.
+    const selectSearch = buildSelectSearchClass();
+    const selectSearchTokens = hasTokens(selectSearch, [
+      "focus-visible:outline-2",
+      "focus-visible:outline-ring",
+      "focus-visible:-outline-offset-2",
+      "motion-reduce:transition-none",
+    ]);
+    assert.ok(!selectSearchTokens.has("focus-visible:outline-offset-2"));
+
+    // 4. ResizablePanelGroup splitter handle and thumb builders.
+    const handle = buildResizeHandleClass();
+    hasTokens(handle, [
+      "bg-border-subtle",
+      "group-hover:bg-border-strong",
+      "group-active:bg-primary",
+      "focus-visible:bg-ring",
+      "focus-visible:outline-2",
+      "focus-visible:outline-ring",
+      "focus-visible:outline-offset-2",
+      "motion-reduce:transition-none",
+    ]);
+
+    const thumb = buildResizeHandleThumbClass();
+    hasTokens(thumb, [
+      "opacity-0",
+      "group-hover:opacity-40",
+      "group-focus-visible:opacity-100",
+      "motion-reduce:transition-none",
+    ]);
+  });
+
+  it("enforces adoption of shared Input, SearchInput, OptionSelect search focus, and splitter focus tokens", async () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const readSrc = (rel) => readFile(join(repoRoot, rel), "utf8");
+
+    // 1. src/ui/input.tsx exports Input & SearchInput and src/ui/index.ts re-exports them.
+    const inputPrimitiveSrc = await readSrc("src/ui/input.tsx");
+    assert.match(inputPrimitiveSrc, /export function Input\b/);
+    assert.match(inputPrimitiveSrc, /export function SearchInput\b/);
+    assert.match(inputPrimitiveSrc, /buildInputClass/);
+    assert.match(inputPrimitiveSrc, /buildSearchInputContainerClass/);
+
+    const uiIndexSrc = await readSrc("src/ui/index.ts");
+    assert.match(uiIndexSrc, /export\s*\{[^}]*\bInput\b[^}]*\bSearchInput\b[^}]*\}\s*from\s*"\.\/input"/);
+
+    // 2. Theme exports shared focus-within and resize handle tokens.
+    const themeSrc = await readSrc("src/theme.ts");
+    assert.match(themeSrc, /export const focusWithinRingClass\b/);
+    assert.match(themeSrc, /export const focusWithinInsetRingClass\b/);
+    assert.match(themeSrc, /export const resizeHandleClass\s*=\s*buildResizeHandleClass\(\)/);
+    assert.match(themeSrc, /export const resizeHandleThumbClass\s*=\s*buildResizeHandleThumbClass\(\)/);
+
+    // 3. OptionSelect searchClass uses inset focus-visible ring builder.
+    const selectSrc = await readSrc("src/ui/select.tsx");
+    assert.match(selectSrc, /searchClass=\{buildSelectSearchClass\(\)\}/);
+
+    // 4. All five composite search bars adopt SearchInput from src/ui/index.ts.
+    const searchAdopters = [
+      { file: "src/components/Sidebar.tsx", inset: false },
+      { file: "src/components/CommandPalette.tsx", inset: true },
+      { file: "src/components/QuickOpenDialog.tsx", inset: true },
+      { file: "src/components/Transcript.tsx", inset: false },
+      { file: "src/components/review/FilesTab.tsx", inset: true },
+    ];
+    for (const { file, inset } of searchAdopters) {
+      const content = await readSrc(file);
+      assert.doesNotMatch(
+        content,
+        /import\s*\{[^}]*\bInput\b[^}]*\}\s*from\s*["']nsh\/base["']/,
+        `${file} must not import Input directly from nsh/base`,
+      );
+      assert.match(content, /import\s*\{[^}]*\bSearchInput\b[^}]*\}\s*from\s*["']\.\.\/(?:\.\.\/)?ui["']/, `${file} must import SearchInput from src/ui`);
+      assert.match(content, /<SearchInput\b/, `${file} must render SearchInput`);
+      if (inset) {
+        assert.match(content, /<SearchInput[\s\S]*?\binsetFocus\b/, `${file} must pass insetFocus inside overflow-hidden ancestor`);
+      }
+    }
+
+    // 5. Review form inputs adopt shared Input from src/ui/index.ts.
+    for (const file of [
+      "src/components/review/ChangesTab.tsx",
+      "src/components/review/AgentsTab.tsx",
+    ]) {
+      const content = await readSrc(file);
+      assert.doesNotMatch(
+        content,
+        /import\s*\{[^}]*\bInput\b[^}]*\}\s*from\s*["']nsh\/base["']/,
+        `${file} must not import Input directly from nsh/base`,
+      );
+      assert.match(content, /import\s*\{[^}]*\bInput\b[^}]*\}\s*from\s*["']\.\.\/\.\.\/ui["']/, `${file} must import Input from src/ui`);
+      assert.match(content, /<Input\b/, `${file} must render shared Input`);
+    }
+
+    // 6. Both ResizablePanelGroup blocks in App.tsx use resizeHandleClass & resizeHandleThumbClass.
+    const appSrc = await readSrc("App.tsx");
+    const handleMatches = appSrc.match(/handleClass=\{resizeHandleClass\}/g) ?? [];
+    const thumbMatches = appSrc.match(/handleThumbClass=\{resizeHandleThumbClass\}/g) ?? [];
+    assert.equal(handleMatches.length, 2, "App.tsx must apply resizeHandleClass to both ResizablePanelGroup blocks");
+    assert.equal(thumbMatches.length, 2, "App.tsx must apply resizeHandleThumbClass to both ResizablePanelGroup blocks");
   });
 });
 

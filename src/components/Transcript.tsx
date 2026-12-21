@@ -1,6 +1,6 @@
 import { computed, effect, horizontalSizeClass, keymap, Scroll, signal, Text, View } from "nsh";
 import type { InputRef, KeyEvent, ScrollEvent, ScrollRef, ViewRef } from "nsh";
-import { Button as BaseButton, Input } from "nsh/base";
+import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS } from "../copy";
 import { errorText } from "../format";
 import { ptyPresets } from "../pty-store";
@@ -68,10 +68,7 @@ import {
   stepSearchIndex,
   type TraceStep,
 } from "../transcript-actions";
-import { Button } from "../ui/button";
-import { Heading } from "../ui/heading";
-import { Icon, type IconName } from "../ui/icon";
-import { StatusMessage } from "../ui/live-region";
+import { Button, Heading, Icon, type IconName, SearchInput, StatusMessage } from "../ui";
 import { BotDispatchCard, BotManagedStrip, DispatcherNoticeCard } from "./transcript/BotCards";
 import {
   AssistantMessageRow,
@@ -884,25 +881,23 @@ export function Transcript() {
           onKeyDown={handleSearchKeyDown}
           class="bg-background px-4 pt-2 pb-1"
         >
-          <View
-            class="mx-auto w-full max-w-[780px] flex-row items-center gap-2 rounded-(--radius-xl) border border-border bg-surface-overlay px-3.5 py-1.5"
-            style={{ boxShadow: subtleShadow() }}
+          <SearchInput
+            ref={(ref) => { searchInputRef = ref; }}
+            iconSize="xs"
+            autoFocus
+            value={searchQuery()}
+            onChange={(e) => {
+              searchMatchIndex.set(0);
+              searchQuery.set(e.value);
+            }}
+            onSubmit={() => stepSearch(1)}
+            placeholder="搜索当前对话…"
+            accessibilityLabel={ARIA_LABELS.transcriptSearch}
+            containerClass="mx-auto w-full max-w-[780px] gap-2 rounded-(--radius-xl) border border-border bg-surface-overlay px-3.5 py-1.5"
+            containerStyle={{ boxShadow: subtleShadow() }}
+            inputClass="text-[13px] leading-5 placeholder:text-muted-foreground"
+            style={{ minHeight: isRegular() ? 32 : 36 }}
           >
-            <Icon name="search" size="xs" tone="muted" />
-            <Input
-              ref={(ref) => { searchInputRef = ref; }}
-              autoFocus
-              value={searchQuery()}
-              onChange={(e) => {
-                searchMatchIndex.set(0);
-                searchQuery.set(e.value);
-              }}
-              onSubmit={() => stepSearch(1)}
-              placeholder="搜索当前对话…"
-              accessibilityLabel={ARIA_LABELS.transcriptSearch}
-              class="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-muted-foreground"
-              style={{ minHeight: isRegular() ? 32 : 36 }}
-            />
             <StatusMessage
               politeness="polite"
               debounceMs={180}
@@ -943,7 +938,7 @@ export function Transcript() {
             >
               <Icon name="close" size="xs" tone="muted" />
             </Button>
-          </View>
+          </SearchInput>
         </View>
       </If>
       <BotManagedStrip />

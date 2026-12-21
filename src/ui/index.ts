@@ -9,11 +9,21 @@ export { ModalDrawer, type DrawerSide, type ModalDrawerProps } from "./drawer";
 export { EmptyState, type EmptyStateProps } from "./empty-state";
 export {
   applyDocumentLanguage,
+  buildInputClass,
+  buildResizeHandleClass,
+  buildResizeHandleThumbClass,
+  buildSearchInputContainerClass,
+  buildSearchInputFieldClass,
+  buildSelectSearchClass,
   captureFocusReturn,
   clearFocusRegistryForTests,
   createFocusReturnController,
   createOverlayController,
   createOverlayId,
+  FOCUS_INSET_RING_CLASS,
+  FOCUS_RING_CLASS,
+  FOCUS_WITHIN_INSET_RING_CLASS,
+  FOCUS_WITHIN_RING_CLASS,
   type FocusableRef,
   type FocusFallback,
   focusLandmarkTarget,
@@ -21,8 +31,12 @@ export {
   type FocusScope,
   getTopOverlayId,
   hasOpenOverlay,
+  type InputClassOptions,
   isImeComposingEvent,
   isTopOverlay,
+  MOTION_ALL_CLASS,
+  MOTION_COLOR_CLASS,
+  MOTION_OPACITY_CLASS,
   type OverlayController,
   type OverlayControllerOptions,
   pushOverlay,
@@ -34,6 +48,7 @@ export {
   restoreFocus,
   restoreScopedFocus,
   scheduleFocus,
+  type SearchInputContainerClassOptions,
 } from "./focus";
 export {
   Heading,
@@ -44,6 +59,7 @@ export {
 } from "./heading";
 export { Icon, type IconName, type IconProps, type IconSize, type IconTone } from "./icon";
 export { InlineConfirm, type InlineConfirmProps } from "./inline-confirm";
+export { Input, SearchInput, type SearchInputProps, type UiInputProps } from "./input";
 export { Kbd, type KbdProps } from "./kbd";
 export {
   createStatusAnnouncer,

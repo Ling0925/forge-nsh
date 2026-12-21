@@ -4,7 +4,6 @@ import {
   Editor,
   type EditorRef,
   type EditorSearchResult,
-  Input,
   ResizablePanel,
   ResizablePanelGroup,
   Tree,
@@ -54,7 +53,7 @@ import {
 import { activeProject, activeSessionId, inspectorOpen, quickOpenDialogOpen, reviewTab, workspace } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
 import { showToast } from "../../toast";
-import { Button, EmptyState, Icon } from "../../ui";
+import { Button, EmptyState, Icon, SearchInput } from "../../ui";
 
 function buildTreeItems(dirPath: string): TreeItem[] {
   const entries = fileEntriesByDir()[dirPath];
@@ -325,18 +324,19 @@ export function FilesTab() {
   const renderPreview = () => (
     <View class="min-h-0 flex-1 overflow-hidden rounded-(--radius-xl) border border-code-border bg-code">
       <If when={findOpen() && !filePreview()!.binary}>
-        <View class="flex-row items-center gap-1.5 border-b border-code-border bg-surface-soft px-3 py-1.5">
-          <Icon name="search" size="xs" tone="muted" />
-          <Input
-            autoFocus
-            value={findQuery()}
-            onChange={(e) => findQuery.set(e.value)}
-            onSubmit={() => editorRef?.run("findNext")}
-            placeholder="在当前文件中搜索…"
-            accessibilityLabel={ARIA_LABELS.inFileSearch}
-            class="min-w-0 flex-1 bg-transparent font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
-            style={{ minHeight: isRegular() ? 24 : 28 }}
-          />
+        <SearchInput
+          iconSize="xs"
+          insetFocus
+          autoFocus
+          value={findQuery()}
+          onChange={(e) => findQuery.set(e.value)}
+          onSubmit={() => editorRef?.run("findNext")}
+          placeholder="在当前文件中搜索…"
+          accessibilityLabel={ARIA_LABELS.inFileSearch}
+          containerClass="gap-1.5 border-b border-code-border bg-surface-soft px-3 py-1.5"
+          inputClass="font-mono text-[12px] leading-4"
+          style={{ minHeight: isRegular() ? 24 : 28 }}
+        >
           <If when={findQuery().length > 0}>
             <Text class="shrink-0 font-mono text-[12px] leading-4 text-muted-foreground tabular-nums">
               {findResult().count > 0
@@ -377,7 +377,7 @@ export function FilesTab() {
           >
             <Icon name="close" size="xs" tone="muted" />
           </Button>
-        </View>
+        </SearchInput>
       </If>
 
       <If

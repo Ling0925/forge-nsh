@@ -1,5 +1,5 @@
 import { effect, horizontalSizeClass, type InputRef, type KeyEvent, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Input } from "nsh/base";
+import { Button as BaseButton } from "nsh/base";
 import { isAbortError } from "../http-client";
 import {
   citeFileSelectionIntoComposer,
@@ -19,7 +19,7 @@ import {
 } from "../store";
 import { elevatedShadow, focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
-import { Button, Icon, isImeComposingEvent, ModalDialog } from "../ui";
+import { Button, Icon, isImeComposingEvent, ModalDialog, SearchInput } from "../ui";
 
 export function QuickOpenDialog() {
   const isRegular = () => horizontalSizeClass() === "regular";
@@ -174,32 +174,33 @@ export function QuickOpenDialog() {
         class="w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
         style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
-        <View class="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
-          <Icon name="search" size="sm" tone="muted" />
-          <Input
-            ref={(el) => { searchInputRef = el; }}
-            autoFocus
-            value={query()}
-            onChange={(e) => query.set(e.value)}
-            onKeyPress={(event) => {
-              if (event.key === "Escape" && !isImeComposingEvent(event)) close();
-            }}
-            onSubmit={() => {
-              const list = results();
-              const chosen = list[selectedIndex()] ?? list[0];
-              if (chosen) openFile(chosen);
-            }}
-            placeholder="搜索并打开工作区文件（Shift+Enter 直接引用）…"
-            accessibilityLabel="搜索工作区文件"
-            class="min-w-0 flex-1 bg-transparent text-[14px] leading-5 text-foreground placeholder:text-dim-foreground"
-          />
+        <SearchInput
+          ref={(el) => { searchInputRef = el; }}
+          iconSize="sm"
+          insetFocus
+          autoFocus
+          value={query()}
+          onChange={(e) => query.set(e.value)}
+          onKeyPress={(event) => {
+            if (event.key === "Escape" && !isImeComposingEvent(event)) close();
+          }}
+          onSubmit={() => {
+            const list = results();
+            const chosen = list[selectedIndex()] ?? list[0];
+            if (chosen) openFile(chosen);
+          }}
+          placeholder="搜索并打开工作区文件（Shift+Enter 直接引用）…"
+          accessibilityLabel="搜索工作区文件"
+          containerClass="gap-2.5 border-b border-border-subtle px-4 py-3"
+          inputClass="text-[14px] leading-5"
+        >
           <Text class={`${textClasses.stat} text-muted-foreground`}>
             {loading() ? "…" : `${totalCount()}`}
           </Text>
           <Button variant="ghost" size="icon" class="shrink-0" onPress={close} accessibilityLabel="关闭快速打开">
             <Icon name="close" size="xs" tone="muted" />
           </Button>
-        </View>
+        </SearchInput>
 
         <View class="p-2">
           <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-1">

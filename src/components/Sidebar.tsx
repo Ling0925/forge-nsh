@@ -1,5 +1,5 @@
 import { colorScheme, computed, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Button as BaseButton, Input } from "nsh/base";
+import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS, ariaQuickSettleThread } from "../copy";
 import { attentionDotClass, summarizeSessionDiffCounts, workspaceDisplayName } from "../fleet";
 import type { SessionSummary } from "../protocol";
@@ -68,7 +68,7 @@ import {
   resolveWorkspaceCardDiffStat,
   type SidebarQuickFilterMode,
 } from "../triage-model";
-import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu, SegmentedControl, StatusMessage } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu, SearchInput, SegmentedControl, StatusMessage } from "../ui";
 
 function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   const att = attentionFor(session);
@@ -796,19 +796,17 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
 
       {/* 行内快速筛选（搜索 + 全部/待处理/草稿） */}
       <View class="shrink-0 gap-1.5 px-3 pb-2.5">
-        <View
-          class={`flex-row items-center gap-1.5 rounded-(--radius) border border-border-subtle ${
+        <SearchInput
+          iconSize="xs"
+          value={filterQuery()}
+          onChange={(event) => filterQuery.set(event.value)}
+          placeholder="筛选线程…"
+          accessibilityLabel={ARIA_LABELS.sidebarFilterInput}
+          containerClass={`gap-1.5 rounded-(--radius) border border-border-subtle ${
             isDark() ? "bg-surface-inset" : "bg-background"
           } px-2.5 ${props.compact ? "min-h-9" : "min-h-8"}`}
+          inputClass="text-[12px] leading-4"
         >
-          <Icon name="search" size="xs" tone="muted" />
-          <Input
-            value={filterQuery()}
-            onChange={(event) => filterQuery.set(event.value)}
-            placeholder="筛选线程…"
-            accessibilityLabel={ARIA_LABELS.sidebarFilterInput}
-            class="min-w-0 flex-1 bg-transparent text-[12px] leading-4 text-foreground placeholder:text-dim-foreground"
-          />
           <If when={filterQuery().trim().length > 0}>
             <BaseButton
               onPress={() => filterQuery.set("")}
@@ -818,7 +816,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
               <Icon name="close" size="xs" tone="muted" />
             </BaseButton>
           </If>
-        </View>
+        </SearchInput>
 
         <SegmentedControl
           accessibilityLabel="线程快速筛选"

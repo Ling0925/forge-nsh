@@ -2,6 +2,7 @@ import { horizontalSizeClass, Text, View } from "nsh";
 import { Select as BaseSelect } from "nsh/base";
 import { ARIA_LABELS, ariaSearchSelect } from "../copy";
 import { elevatedShadow, focusRingClass, motionClasses, popoverScrimClass } from "../theme";
+import { buildSelectSearchClass } from "./focus";
 import { Icon } from "./icon";
 
 export interface SelectOption {
@@ -45,7 +46,7 @@ export function OptionSelect(props: OptionSelectProps) {
       listClass="gap-0.5"
       itemClass={`min-h-8 rounded-(--radius) px-2.5 py-1.5 text-[12px] leading-4 text-popover-foreground focus:bg-surface-hover focus:text-foreground selected:bg-surface-hover selected:font-semibold selected:text-foreground disabled:text-control-disabled-foreground ${focusRingClass}`}
       groupClass="px-2.5 pb-1 pt-1.5 text-[12px] font-semibold leading-4 text-muted-foreground"
-      searchClass="mx-1 mb-1 rounded-(--radius) border border-input bg-surface-inset px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-dim-foreground"
+      searchClass={buildSelectSearchClass()}
       empty={(
         <View class="px-2 py-3">
           <Text class="text-[12px] leading-4 text-dim-foreground">{ARIA_LABELS.selectEmpty}</Text>

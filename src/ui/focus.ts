@@ -425,4 +425,95 @@ export function focusLandmarkTarget(
   return invokeFocus(ref);
 }
 
+/** Shared motion transition tokens respecting prefers-reduced-motion. */
+export const MOTION_COLOR_CLASS = "transition-colors duration-150 motion-reduce:transition-none";
+export const MOTION_OPACITY_CLASS = "transition-opacity duration-150 motion-reduce:transition-none";
+export const MOTION_ALL_CLASS = "transition-all duration-150 motion-reduce:transition-none";
+
+/** Shared WCAG 2.2 SC 2.4.7 focus-visible and focus-within solid 2px outline tokens. */
+export const FOCUS_RING_CLASS = "focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2";
+export const FOCUS_INSET_RING_CLASS = "focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2";
+export const FOCUS_WITHIN_RING_CLASS = "focus-within:outline-2 focus-within:outline-ring focus-within:outline-offset-2";
+export const FOCUS_WITHIN_INSET_RING_CLASS = "focus-within:outline-2 focus-within:outline-ring focus-within:-outline-offset-2";
+
+function joinClasses(...parts: ReadonlyArray<string | undefined | false>): string {
+  return parts.filter((part): part is string => typeof part === "string" && part.trim().length > 0).join(" ");
+}
+
+export interface InputClassOptions {
+  readonly invalid?: boolean;
+  readonly readonly?: boolean;
+  readonly insetFocus?: boolean;
+  readonly extraClass?: string;
+}
+
+/** Builds the class list for the shared bordered `Input` primitive. */
+export function buildInputClass(options: InputClassOptions = {}): string {
+  const stateClass = options.readonly
+    ? "border-border-subtle bg-control-disabled text-control-disabled-foreground"
+    : `${options.invalid ? "border-danger" : "border-input"} bg-background text-foreground`;
+  const ringClass = options.insetFocus ? FOCUS_INSET_RING_CLASS : FOCUS_RING_CLASS;
+  return joinClasses(
+    "rounded-(--radius) border px-2.5 py-1.5 text-[13px] leading-4 caret-foreground placeholder:text-dim-foreground selection:bg-selection",
+    stateClass,
+    MOTION_COLOR_CLASS,
+    ringClass,
+    options.extraClass,
+  );
+}
+
+export interface SearchInputContainerClassOptions {
+  readonly insetFocus?: boolean;
+  readonly extraClass?: string;
+}
+
+/** Builds the outer wrapper class list for composite `SearchInput` bars. */
+export function buildSearchInputContainerClass(options: SearchInputContainerClassOptions = {}): string {
+  const ringClass = options.insetFocus ? FOCUS_WITHIN_INSET_RING_CLASS : FOCUS_WITHIN_RING_CLASS;
+  return joinClasses(
+    "flex-row items-center",
+    MOTION_COLOR_CLASS,
+    ringClass,
+    options.extraClass,
+  );
+}
+
+/** Builds the inner transparent input class list for composite `SearchInput` bars. */
+export function buildSearchInputFieldClass(extraClass?: string): string {
+  return joinClasses(
+    "min-w-0 flex-1 bg-transparent caret-foreground text-foreground placeholder:text-dim-foreground selection:bg-selection focus:outline-none focus-visible:outline-none",
+    extraClass,
+  );
+}
+
+/** Builds the `OptionSelect` search field class list with an inset focus-visible ring. */
+export function buildSelectSearchClass(extraClass?: string): string {
+  return joinClasses(
+    "mx-1 mb-1 rounded-(--radius) border border-input bg-surface-inset px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-dim-foreground",
+    MOTION_COLOR_CLASS,
+    FOCUS_INSET_RING_CLASS,
+    extraClass,
+  );
+}
+
+/** Builds the `ResizablePanelGroup` splitter handle track class list with focus-visible affordance. */
+export function buildResizeHandleClass(extraClass?: string): string {
+  return joinClasses(
+    "bg-border-subtle group-hover:bg-border-strong group-active:bg-primary focus-visible:bg-ring",
+    MOTION_COLOR_CLASS,
+    FOCUS_RING_CLASS,
+    extraClass,
+  );
+}
+
+/** Builds the `ResizablePanelGroup` splitter thumb class list that reveals on hover or keyboard focus. */
+export function buildResizeHandleThumbClass(extraClass?: string): string {
+  return joinClasses(
+    "h-6 w-[3px] rounded-full bg-muted-foreground opacity-0 group-hover:opacity-40 group-focus-visible:opacity-100",
+    MOTION_OPACITY_CLASS,
+    extraClass,
+  );
+}
+
+
 
