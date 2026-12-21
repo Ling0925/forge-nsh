@@ -1,6 +1,6 @@
 import { Clipboard, effect, Notifications, signal, Text, View } from "nsh";
 import { errorText, formatDateTime } from "../../format";
-import { refreshIntegrations, runtimeInfo } from "../../integrations";
+import { integrationsLoading, refreshIntegrations, runtimeInfo, runtimeLoadError } from "../../integrations";
 import { pageOrigin } from "../../protocol";
 import { authLogout, authRevokeAll, authRevokeDevice, authRotateCode } from "../../pty-client";
 import { authState, checkAuthAndAutoPair, holdPairingGate } from "../../pty-store";
@@ -12,6 +12,7 @@ import { SettingsGroup } from "./SettingsControls";
 
 export function SecuritySettings() {
   const busy = signal(false);
+  const requestingNotif = signal(false);
   const confirmAction = signal<string | undefined>();
   const revokedPairingCode = signal<string | undefined>();
   const notice = signal<string | undefined>();
@@ -24,14 +25,39 @@ export function SecuritySettings() {
     void Notifications.permission().then((p) => notifPermission.set(p)).catch(() => notifPermission.set("unavailable"));
   });
 
+  const copyToClipboard = async (
+    text: string,
+    successMessage: string,
+    failureMessage: string,
+  ): Promise<boolean> => {
+    try {
+      const result = await Clipboard.writeText(text);
+      if (result === "failed") {
+        showToast(failureMessage, { tone: "danger" });
+        return false;
+      }
+      showToast(successMessage, { tone: "primary" });
+      return true;
+    } catch {
+      showToast(failureMessage, { tone: "danger" });
+      return false;
+    }
+  };
+
   const enableNotifications = async () => {
+    if (requestingNotif()) return;
+    requestingNotif.set(true);
     try {
       const result = await Notifications.requestPermission();
       notifPermission.set(result);
     } catch (err) {
       error.set(errorText(err));
+    } finally {
+      requestingNotif.set(false);
     }
   };
+
+  const cliScriptPath = () => runtimeInfo()?.ctlScriptPath;
 
   const pairingLink = () => {
     const token = authState().pairingToken;
@@ -128,9 +154,9 @@ export function SecuritySettings() {
         />
         <If when={revokedPairingCode() !== undefined}>
           <View class="mb-4 gap-2.5 rounded-(--radius-lg) border border-border-strong bg-surface-soft p-3">
-          <Text class="text-[13px] font-semibold leading-5 text-foreground">
+          <Heading level={3} variant="section" class="text-[13px] leading-5">
             已吊销全部设备 · 请记录新配对码
-          </Text>
+          </Heading>
           <View class="flex-row flex-wrap items-center justify-between gap-2">
             <View class="flex-row flex-wrap items-center gap-2">
               <Kbd class="px-3 py-1">
@@ -144,8 +170,7 @@ export function SecuritySettings() {
                 onPress={() => {
                   const code = revokedPairingCode();
                   if (code) {
-                    void Clipboard.writeText(code);
-                    notice.set("已复制 6 位配对码");
+                    void copyToClipboard(code, "已复制 6 位配对码", "复制配对码失败");
                   }
                 }}
               />
@@ -174,7 +199,7 @@ export function SecuritySettings() {
                 variant="outline"
                 size="xs"
                 icon="refresh"
-                label="轮换配对码"
+                label={busy() ? "轮换中…" : "轮换配对码"}
                 disabled={busy()}
                 onPress={() => void handleRotateCode()}
               />
@@ -197,8 +222,7 @@ export function SecuritySettings() {
                 onPress={() => {
                   const code = authState().pairingCode;
                   if (code) {
-                    void Clipboard.writeText(code);
-                    notice.set("已复制 6 位配对码");
+                    void copyToClipboard(code, "已复制 6 位配对码", "复制配对码失败");
                   }
                 }}
               />
@@ -211,8 +235,7 @@ export function SecuritySettings() {
                   onPress={() => {
                     const link = pairingLink();
                     if (link) {
-                      void Clipboard.writeText(link);
-                      notice.set("已复制一键配对链接");
+                      void copyToClipboard(link, "已复制一键配对链接", "复制配对链接失败");
                     }
                   }}
                 />
@@ -285,24 +308,52 @@ export function SecuritySettings() {
       </View>
 
       <View class="border-t border-border-subtle pt-6">
-        <View class="flex-row items-center justify-between gap-2">
-          <View class="flex-row items-center gap-2">
-            <Heading level={2} variant="subheading">桌面提醒通知</Heading>
-            <Badge
-              dot={notifPermission() === "granted"}
-              tone={notifPermission() === "granted" ? "outline" : "neutral"}
-              label={notifPermission() === "granted" ? "已开启" : notifPermission() === "denied" ? "已拒绝" : "未开启"}
-            />
-          </View>
-          <If when={notifPermission() === "default"}>
-            <Button
-              variant="secondary"
-              size="sm"
-              label="开启通知"
-              onPress={() => void enableNotifications()}
-            />
+        <SettingsGroup
+          title="桌面提醒通知"
+          actions={(
+            <View class="flex-row items-center gap-2">
+              <Badge
+                dot={notifPermission() === "granted"}
+                tone={
+                  notifPermission() === "granted"
+                    ? "outline"
+                    : notifPermission() === "denied"
+                      ? "danger"
+                      : "neutral"
+                }
+                label={
+                  notifPermission() === "granted"
+                    ? "已开启"
+                    : notifPermission() === "denied"
+                      ? "已拒绝"
+                      : notifPermission() === "unavailable"
+                        ? "不可用"
+                        : "未开启"
+                }
+              />
+              <If when={notifPermission() === "default"}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  label={requestingNotif() ? "请求中…" : "开启通知"}
+                  disabled={requestingNotif()}
+                  onPress={() => void enableNotifications()}
+                />
+              </If>
+            </View>
+          )}
+        >
+          <If when={notifPermission() === "denied"}>
+            <Text class={textClasses.secondary}>
+              浏览器已禁止桌面通知权限，请在浏览器站点设置中重新允许后再启用。
+            </Text>
           </If>
-        </View>
+          <If when={notifPermission() === "unavailable"}>
+            <Text class={textClasses.secondary}>
+              当前运行环境不支持桌面通知权限，暂无法开启提醒。
+            </Text>
+          </If>
+        </SettingsGroup>
       </View>
 
       <View class="border-t border-border-subtle pt-6">
@@ -313,21 +364,42 @@ export function SecuritySettings() {
               {runtimeInfo()?.controlSocketPath ?? "—"}
             </Text>
           </View>
-          <View class="flex-row items-center justify-between gap-3">
-            <Text class={textClasses.secondary}>CLI / MCP 入口</Text>
-            <Button
-              variant="outline"
-              size="xs"
-              icon="copy"
-              label="复制命令"
-              onPress={() => {
-                const script = runtimeInfo()?.ctlScriptPath;
-                if (!script) return;
-                void Clipboard.writeText(`node ${script} pane ls`)
-                  .then(() => showToast("已复制 CLI 命令"))
-                  .catch(() => showToast("复制命令失败", { tone: "danger" }));
-              }}
-            />
+          <View class="gap-1.5">
+            <View class="flex-row items-center justify-between gap-3">
+              <Text class={textClasses.secondary}>CLI / MCP 入口</Text>
+              <Button
+                variant="outline"
+                size="xs"
+                icon="copy"
+                label="复制命令"
+                disabled={!cliScriptPath()}
+                onPress={() => {
+                  const script = cliScriptPath();
+                  if (!script) return;
+                  void (async () => {
+                    try {
+                      const result = await Clipboard.writeText(`node ${script} pane ls`);
+                      if (result === "failed") {
+                        showToast("复制命令失败", { tone: "danger" });
+                      } else {
+                        showToast("已复制 CLI 命令", { tone: "primary" });
+                      }
+                    } catch {
+                      showToast("复制命令失败", { tone: "danger" });
+                    }
+                  })();
+                }}
+              />
+            </View>
+            <If when={!cliScriptPath()}>
+              <Text class={textClasses.secondary}>
+                {integrationsLoading()
+                  ? "正在获取运行时路径，稍后可复制 CLI 命令"
+                  : runtimeLoadError()
+                    ? `暂不可复制 CLI 命令：${runtimeLoadError()}`
+                    : "未获取到控制脚本路径，暂不可复制 CLI 命令"}
+              </Text>
+            </If>
           </View>
         </SettingsGroup>
       </View>
