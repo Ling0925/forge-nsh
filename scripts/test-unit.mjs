@@ -2306,6 +2306,253 @@ describe("PTY bridge lifecycle and terminal bytes", () => {
     assert.equal(staleClient.messages[0].type, "snapshot");
     assert.ok(staleClient.messages[0].offset > afterDeltaOffset + 256 * 1024);
   });
+
+  async function spawnNonProcBridge(t, { argv, psDelaySeconds = 0, trackStarted = false }) {
+    const dir = await tempDirectory(t, "pty-nonproc");
+    const psLog = join(dir, "ps.log");
+    const psStarted = join(dir, "ps.started");
+    const fakePs = join(dir, "ps");
+    await writeFile(fakePs, [
+      "#!/usr/bin/env python3",
+      "import os, sys, time",
+      'with open(os.environ["PS_LOG"], "a", encoding="utf-8") as f:',
+      '    f.write(f"{os.getpid()} " + " ".join(sys.argv[1:]) + "\\n")',
+      'if os.environ.get("PS_STARTED"):',
+      '    with open(os.environ["PS_STARTED"], "w", encoding="utf-8") as f:',
+      '        f.write("1")',
+      'delay = float(os.environ.get("PS_DELAY_S", "0"))',
+      "if delay > 0:",
+      "    time.sleep(delay)",
+      "args = sys.argv[1:]",
+      'pids = [int(x) for x in args[args.index("-p") + 1].split(",") if x]',
+      'fmt = args[args.index("-o") + 1]',
+      "for pid in pids:",
+      "    try:",
+      '        comm = open(f"/proc/{pid}/comm", encoding="utf-8").read().strip()',
+      "    except OSError:",
+      "        continue",
+      '    print(f"{pid} {comm}" if "pid=" in fmt else comm)',
+    ].join("\n"), "utf8");
+    await chmod(fakePs, 0o755);
+
+    const ptyDir = join(dirname(fileURLToPath(import.meta.url)), "..", "server", "pty");
+    const wrapper = [
+      "import sys",
+      `sys.path.insert(0, ${JSON.stringify(ptyDir)})`,
+      "import pty_bridge",
+      "pty_bridge.has_proc_fs = lambda: False",
+      "pty_bridge.main()",
+    ].join("\n");
+    const cfg = JSON.stringify({ argv, cwd: dir, cols: 80, rows: 24 });
+    const env = {
+      ...process.env,
+      PATH: `${dir}:${process.env.PATH ?? ""}`,
+      PS_LOG: psLog,
+      PS_DELAY_S: String(psDelaySeconds),
+      ...(trackStarted ? { PS_STARTED: psStarted } : {}),
+    };
+    const child = spawn("python3", ["-B", "-u", "-c", wrapper, cfg], { env, stdio: ["pipe", "pipe", "pipe"] });
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.stdin.write('{"t":"k"}\n'); } catch {}
+        child.kill("SIGKILL");
+        await once(child, "exit").catch(() => {});
+      }
+    });
+
+    const frames = [];
+    const waiters = [];
+    let buf = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      buf += chunk;
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        frames.push(msg);
+        for (let i = waiters.length - 1; i >= 0; i -= 1) {
+          if (waiters[i].pred(msg)) {
+            const [w] = waiters.splice(i, 1);
+            clearTimeout(w.timer);
+            w.resolve(msg);
+          }
+        }
+      }
+    });
+
+    function waitForFrame(pred, timeoutMs = 4000) {
+      const existing = frames.find(pred);
+      if (existing) return Promise.resolve(existing);
+      return new Promise((resolve, reject) => {
+        const entry = {
+          pred,
+          resolve,
+          timer: setTimeout(() => {
+            const idx = waiters.indexOf(entry);
+            if (idx >= 0) waiters.splice(idx, 1);
+            reject(new Error(`Timed out waiting for bridge frame after ${timeoutMs}ms`));
+          }, timeoutMs),
+        };
+        waiters.push(entry);
+      });
+    }
+
+    async function readPsInvocations() {
+      try {
+        const text = await readFile(psLog, "utf8");
+        return text.trim().split("\n").filter(Boolean);
+      } catch {
+        return [];
+      }
+    }
+
+    function sendInput(text) {
+      child.stdin.write(`${JSON.stringify({ t: "i", d: Buffer.from(text, "utf8").toString("base64") })}\n`);
+    }
+
+    async function stop() {
+      child.stdin.write('{"t":"k"}\n');
+      await once(child, "exit");
+    }
+
+    return { child, frames, waitForFrame, readPsInvocations, sendInput, stop, psStarted };
+  }
+
+  it("skips redundant ps forks on idle ticks on non-/proc hosts", { timeout: 6000 }, async (t) => {
+    const bridge = await spawnNonProcBridge(t, { argv: ["/bin/sleep", "30"] });
+    const ready = await bridge.waitForFrame((m) => m.t === "ready");
+    const firstFg = await bridge.waitForFrame((m) => m.t === "fg");
+    assert.equal(firstFg.pgrp, ready.pid);
+    assert.equal(firstFg.comm, "sleep");
+    assert.equal(firstFg.shell, false);
+
+    const initialCalls = await bridge.readPsInvocations();
+    assert.equal(initialCalls.length, 1);
+    assert.match(initialCalls[0], new RegExp(`-o pid=,comm= -p ${ready.pid}$`));
+
+    // Wait across >2 probe intervals (0.45s each) on an idle pane and confirm zero extra ps forks.
+    await new Promise((r) => setTimeout(r, 1100));
+    const afterIdleCalls = await bridge.readPsInvocations();
+    assert.equal(afterIdleCalls.length, 1);
+
+    await bridge.stop();
+  });
+
+  it("emits accurate fg frames on pgrp changes and reaps timed-out ps probes on non-/proc hosts", { timeout: 8000 }, async (t) => {
+    const syncDir = await tempDirectory(t, "pty-pgrp-sync");
+    const reclaimFlag = join(syncDir, "reclaim");
+    const controller = [
+      "import os, signal, sys, time",
+      "signal.signal(signal.SIGTTOU, signal.SIG_IGN)",
+      "print('READY', flush=True)",
+      "sys.stdin.readline()",
+      "child = os.fork()",
+      "if child == 0:",
+      "    os.setpgid(0, 0)",
+      "    os.execv('/bin/sleep', ['/bin/sleep', '30'])",
+      "try:",
+      "    os.setpgid(child, child)",
+      "except OSError:",
+      "    pass",
+      "os.tcsetpgrp(0, child)",
+      "print(f'CHILD={child}', flush=True)",
+      `while not os.path.exists(${JSON.stringify(reclaimFlag)}):`,
+      "    time.sleep(0.01)",
+      "os.kill(child, signal.SIGKILL)",
+      "os.waitpid(child, 0)",
+      "os.tcsetpgrp(0, os.getpgrp())",
+      "print('RECLAIMED', flush=True)",
+      "time.sleep(30)",
+    ].join("\n");
+
+    const bridge = await spawnNonProcBridge(t, { argv: ["python3", "-c", controller] });
+    const ready = await bridge.waitForFrame((m) => m.t === "ready");
+    const initialFg = await bridge.waitForFrame((m) => m.t === "fg" && m.pgrp === ready.pid);
+    assert.match(initialFg.comm, /^python/);
+    assert.equal(initialFg.shell, false);
+
+    let out = "";
+    await bridge.waitForFrame((m) => {
+      if (m.t === "o") out += Buffer.from(m.d, "base64").toString("utf8");
+      return out.includes("READY");
+    });
+
+    bridge.sendInput("\n");
+    await bridge.waitForFrame((m) => {
+      if (m.t === "o") out += Buffer.from(m.d, "base64").toString("utf8");
+      return /CHILD=\d+/.test(out);
+    });
+    const childPid = Number(out.match(/CHILD=(\d+)/)[1]);
+    assert.ok(childPid > 1 && childPid !== ready.pid);
+
+    const childFg = await bridge.waitForFrame((m) => m.t === "fg" && m.pgrp === childPid);
+    assert.equal(childFg.comm, "sleep");
+    assert.equal(childFg.shell, false);
+
+    const calls = await bridge.readPsInvocations();
+    assert.ok(calls.some((line) => line.includes(`-p ${childPid},${ready.pid}`)));
+
+    await writeFile(reclaimFlag, "1", "utf8");
+    const reclaimedFg = await bridge.waitForFrame(
+      (m) => m.t === "fg" && m.pgrp === ready.pid && bridge.frames.indexOf(m) > bridge.frames.indexOf(childFg),
+    );
+    assert.match(reclaimedFg.comm, /^python/);
+    await bridge.stop();
+
+    // Verify a hung ps probe (>0.15s timeout) is killed and reaped without hanging bridge shutdown.
+    const slowBridge = await spawnNonProcBridge(t, { argv: ["/bin/sleep", "30"], psDelaySeconds: 2.0, trackStarted: true });
+    while (true) {
+      try { await readFile(slowBridge.psStarted, "utf8"); break; } catch { await new Promise((r) => setTimeout(r, 10)); }
+    }
+    const slowCalls = await slowBridge.readPsInvocations();
+    const psPid = Number(slowCalls[0].split(" ")[0]);
+    assert.ok(psPid > 1);
+    await new Promise((r) => setTimeout(r, 260));
+    assert.throws(() => process.kill(psPid, 0), { code: "ESRCH" });
+    await slowBridge.stop();
+  });
+
+  it("keeps master_fd I/O non-blocking during a slow 120ms ps probe on non-/proc hosts", { timeout: 6000 }, async (t) => {
+    const echoProgram = [
+      "import os, tty",
+      "tty.setraw(0)",
+      "os.write(1, b'ECHO_READY\\n')",
+      "while True:",
+      "    b = os.read(0, 64)",
+      "    if not b: break",
+      "    os.write(1, b)",
+    ].join("\n");
+
+    const bridge = await spawnNonProcBridge(t, {
+      argv: ["python3", "-c", echoProgram],
+      psDelaySeconds: 0.12,
+      trackStarted: true,
+    });
+
+    // Wait until the 120ms ps subprocess has actually started.
+    while (true) {
+      try { await readFile(bridge.psStarted, "utf8"); break; } catch { await new Promise((r) => setTimeout(r, 5)); }
+    }
+
+    const t0 = performance.now();
+    let echoed = "";
+    const echoReceived = bridge.waitForFrame((m) => {
+      if (m.t === "o") echoed += Buffer.from(m.d, "base64").toString("utf8");
+      return echoed.includes("PING_NONBLOCK");
+    });
+    bridge.sendInput("PING_NONBLOCK");
+    await echoReceived;
+    const echoLatencyMs = performance.now() - t0;
+
+    // Must be serviced immediately without waiting for the 120ms ps call to complete.
+    assert.ok(echoLatencyMs < 80, `expected non-blocking echo latency < 80ms during 120ms ps, got ${echoLatencyMs.toFixed(1)}ms`);
+
+    const fg = await bridge.waitForFrame((m) => m.t === "fg");
+    assert.match(fg.comm, /^python/);
+    await bridge.stop();
+  });
 });
 
 function createFocusSpy(label) {
