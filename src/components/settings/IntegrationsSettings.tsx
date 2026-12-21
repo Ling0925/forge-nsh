@@ -25,7 +25,7 @@ import {
 } from "../../integrations";
 import { closeSettings } from "../../store";
 import { textClasses } from "../../theme";
-import { Badge, Button, Heading, InlineConfirm, StatusMessage } from "../../ui";
+import { Badge, Button, FormField, Heading, InlineConfirm, StatusMessage } from "../../ui";
 import { SettingsInput } from "./SettingsControls";
 
 export function IntegrationsSettings() {
@@ -101,38 +101,55 @@ export function IntegrationsSettings() {
         </View>
 
         <If when={addingMcp()}>
-          <View class="gap-2.5 rounded-(--radius-xl) border border-border bg-background p-4">
-            <View class={isRegular() ? "flex-row gap-2" : "flex-col gap-2"}>
-              <SettingsInput
-                value={mcpId()}
-                onChange={(e) => mcpId.set(e.value)}
-                placeholder="服务 ID（如 my-tools）"
-                accessibilityLabel="MCP 服务 ID"
-                class="min-w-0 flex-1 font-mono"
-              />
-              <SettingsInput
-                value={mcpLabel()}
-                onChange={(e) => mcpLabel.set(e.value)}
-                placeholder="显示名称"
-                accessibilityLabel="MCP 显示名称"
-                class="min-w-0 flex-1"
-              />
+          <View class="gap-3 rounded-(--radius-xl) border border-border bg-background p-4">
+            <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
+              <View class="min-w-0 flex-1">
+                <FormField label="MCP 服务 ID" required>
+                  <SettingsInput
+                    required
+                    value={mcpId()}
+                    onChange={(e) => mcpId.set(e.value)}
+                    placeholder="服务 ID（如 my-tools）"
+                    accessibilityLabel="MCP 服务 ID"
+                    class="font-mono"
+                  />
+                </FormField>
+              </View>
+              <View class="min-w-0 flex-1">
+                <FormField label="MCP 显示名称">
+                  <SettingsInput
+                    value={mcpLabel()}
+                    onChange={(e) => mcpLabel.set(e.value)}
+                    placeholder="显示名称"
+                    accessibilityLabel="MCP 显示名称"
+                  />
+                </FormField>
+              </View>
             </View>
-            <View class={isRegular() ? "flex-row gap-2" : "flex-col gap-2"}>
-              <SettingsInput
-                value={mcpCommand()}
-                onChange={(e) => mcpCommand.set(e.value)}
-                placeholder="启动命令（如 npx）"
-                accessibilityLabel="MCP 启动命令"
-                class="min-w-0 flex-1 font-mono"
-              />
-              <SettingsInput
-                value={mcpArgs()}
-                onChange={(e) => mcpArgs.set(e.value)}
-                placeholder="命令行参数（空格分隔）"
-                accessibilityLabel="MCP 启动参数"
-                class="min-w-0 flex-1 font-mono"
-              />
+            <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
+              <View class="min-w-0 flex-1">
+                <FormField label="MCP 启动命令" required>
+                  <SettingsInput
+                    required
+                    value={mcpCommand()}
+                    onChange={(e) => mcpCommand.set(e.value)}
+                    placeholder="启动命令（如 npx）"
+                    accessibilityLabel="MCP 启动命令"
+                    class="font-mono"
+                  />
+                </FormField>
+              </View>
+              <View class="min-w-0 flex-1">
+                <FormField label="MCP 启动参数">
+                  <SettingsInput
+                    value={mcpArgs()}
+                    onChange={(e) => mcpArgs.set(e.value)}
+                    placeholder="命令行参数（空格分隔）"
+                    accessibilityLabel="MCP 启动参数"
+                    class="font-mono"
+                  />
+                </FormField>
+              </View>
             </View>
             <View class="flex-row justify-end">
               <Button
@@ -307,27 +324,29 @@ export function IntegrationsSettings() {
               </View>
             </If>
 
-            <View class="flex-row items-center gap-2">
-              <SettingsInput
-                value={herdrCmd()}
-                onChange={(e) => herdrCmd.set(e.value)}
-                placeholder={`在 ${herdrMachine() === "local" ? "本机" : herdrMachine()} 运行命令（如 claude 或 npm test）`}
-                accessibilityLabel="Herdr 运行命令"
-                class="min-w-0 flex-1 font-mono"
-              />
-              <Button
-                variant="primary"
-                size="xs"
-                label="通过 hc 启动"
-                disabled={!herdrCmd().trim() || integrationsBusy()}
-                onPress={() => {
-                  const cmd = herdrCmd().trim();
-                  if (!cmd) return;
-                  herdrCmd.set("");
-                  void runHerdrTerminal({ command: cmd, machine: herdrMachine() });
-                }}
-              />
-            </View>
+            <FormField label="Herdr 运行命令">
+              <View class="flex-row items-center gap-2">
+                <SettingsInput
+                  value={herdrCmd()}
+                  onChange={(e) => herdrCmd.set(e.value)}
+                  placeholder={`在 ${herdrMachine() === "local" ? "本机" : herdrMachine()} 运行命令（如 claude 或 npm test）`}
+                  accessibilityLabel="Herdr 运行命令"
+                  class="min-w-0 flex-1 font-mono"
+                />
+                <Button
+                  variant="primary"
+                  size="xs"
+                  label="通过 hc 启动"
+                  disabled={!herdrCmd().trim() || integrationsBusy()}
+                  onPress={() => {
+                    const cmd = herdrCmd().trim();
+                    if (!cmd) return;
+                    herdrCmd.set("");
+                    void runHerdrTerminal({ command: cmd, machine: herdrMachine() });
+                  }}
+                />
+              </View>
+            </FormField>
 
             <If when={herdrTerminals().length > 0}>
               <View class="gap-1.5">

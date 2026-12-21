@@ -209,7 +209,7 @@ export function GeneralSettings() {
           >
             <View class="gap-2.5">
               <SegmentedControl
-                accessibilityLabel="请求超时预设"
+                accessibilityLabel="空闲请求超时 预设"
                 value={generalDraft().requestTimeoutMs}
                 options={timeoutPresets}
                 disabled={disabled()}
@@ -225,7 +225,7 @@ export function GeneralSettings() {
                     autoCorrect={false}
                     autoCapitalize="none"
                     class="font-mono tabular-nums"
-                    accessibilityLabel="请求超时毫秒数"
+                    accessibilityLabel="空闲请求超时（毫秒）"
                     onChange={(event) => updateGeneralDraft({ requestTimeoutMs: event.value })}
                   />
                 </View>
@@ -251,7 +251,7 @@ export function GeneralSettings() {
                       autoCapitalize="none"
                       placeholder="自动"
                       class="font-mono tabular-nums"
-                      accessibilityLabel="上下文 Token 预算"
+                      accessibilityLabel="上下文压缩预算 (Token)"
                       onChange={(event) => updateGeneralDraft({ contextBudgetTokens: event.value })}
                     />
                   </View>
@@ -274,7 +274,7 @@ export function GeneralSettings() {
                       autoCorrect={false}
                       autoCapitalize="none"
                       class="font-mono tabular-nums"
-                      accessibilityLabel="旧版字符预算"
+                      accessibilityLabel="字符预算回退（字符）"
                       onChange={(event) => updateGeneralDraft({ contextBudgetChars: event.value })}
                     />
                   </View>

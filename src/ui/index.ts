@@ -36,6 +36,20 @@ export {
   scheduleFocus,
 } from "./focus";
 export {
+  buildFormInputAriaProps,
+  createFormFieldIds,
+  createFormInputTestId,
+  FormField,
+  type FormFieldContext,
+  type FormFieldDensity,
+  type FormFieldIds,
+  type FormFieldProps,
+  FormInput,
+  type FormInputProps,
+  syncFormFieldDomAttributes,
+  syncFormInputDomAttributes,
+} from "./form-field";
+export {
   Heading,
   type HeadingLevel,
   type HeadingProps,
