@@ -6835,6 +6835,243 @@ describe("File search index precomputation, top-K selection, streaming git ls-fi
   });
 });
 
+describe("Version-cached allowed roots and request-scoped Git validation", () => {
+  it("caches frozen roots by rootsVersion without calling getAll on cache hits, and invalidates only on root-affecting mutations", async (t) => {
+    const dir = await tempDirectory(t, "allowed-roots-cache");
+    const runDir = join(dir, "run");
+    const launchWorkspace = join(dir, "launch");
+    const extraWs = join(dir, "extra-ws");
+    const threadWs1 = join(dir, "thread-ws-1");
+    const threadWs2 = join(dir, "thread-ws-2");
+    const threadRepo = join(dir, "thread-repo");
+    const threadWt = join(dir, "thread-wt");
+    await Promise.all([
+      mkdir(runDir, { recursive: true }),
+      mkdir(launchWorkspace, { recursive: true }),
+      mkdir(extraWs, { recursive: true }),
+      mkdir(threadWs1, { recursive: true }),
+      mkdir(threadWs2, { recursive: true }),
+    ]);
+
+    const store = createFleetStore(runDir);
+    let getAllCalls = 0;
+    const wrappedStore = {
+      ...store,
+      getAll() {
+        getAllCalls += 1;
+        return store.getAll();
+      },
+    };
+
+    const getAllowedRoots = createAllowedRoots({
+      runDir,
+      launchWorkspace,
+      fleetStore: wrappedStore,
+    });
+
+    // 1. Initial read computes once and returns a frozen array.
+    const v0 = store.getRootsVersion();
+    const r0 = getAllowedRoots();
+    assert.equal(getAllCalls, 1);
+    assert.ok(Object.isFrozen(r0), "Expected cached allowed roots array to be frozen");
+
+    // Repeated calls without mutations return the exact same cached array without calling getAll.
+    assert.strictEqual(getAllowedRoots(), r0);
+    assert.strictEqual(getAllowedRoots(), r0);
+    assert.equal(getAllCalls, 1);
+
+    // 2. patchState does NOT bump rootsVersion or invalidate cache.
+    await store.patchState({
+      settled: { "sess-a": "2026-12-21T00:00:00.000Z" },
+      snoozed: { "sess-a": Date.now() + 60_000 },
+    });
+    assert.equal(store.getRootsVersion(), v0);
+    assert.strictEqual(getAllowedRoots(), r0);
+    assert.equal(getAllCalls, 1);
+
+    // 3. addAllowedWorkspace bumps rootsVersion and invalidates cache; duplicate add is a no-op.
+    const added = await store.addAllowedWorkspace(extraWs);
+    const v1 = store.getRootsVersion();
+    assert.ok(v1 > v0);
+    const r1 = getAllowedRoots();
+    assert.equal(getAllCalls, 2);
+    assert.notStrictEqual(r1, r0);
+    assert.ok(Object.isFrozen(r1));
+    assert.ok(r1.includes(added));
+
+    await store.addAllowedWorkspace(extraWs);
+    assert.equal(store.getRootsVersion(), v1);
+    assert.strictEqual(getAllowedRoots(), r1);
+    assert.equal(getAllCalls, 2);
+
+    // 4. upsertThread with path fields bumps rootsVersion; non-path update does NOT.
+    await store.upsertThread("sess-1", { workspace: threadWs1, title: "initial" });
+    const v2 = store.getRootsVersion();
+    assert.ok(v2 > v1);
+    const r2 = getAllowedRoots();
+    assert.equal(getAllCalls, 3);
+    assert.ok(r2.includes(threadWs1));
+
+    // Unchanged path fields -> no invalidation.
+    await store.upsertThread("sess-1", { title: "renamed", workspace: threadWs1 });
+    assert.equal(store.getRootsVersion(), v2);
+    assert.strictEqual(getAllowedRoots(), r2);
+    assert.equal(getAllCalls, 3);
+
+    // New thread without path fields -> no invalidation.
+    await store.upsertThread("sess-nopath", { title: "no-paths" });
+    assert.equal(store.getRootsVersion(), v2);
+    assert.strictEqual(getAllowedRoots(), r2);
+    assert.equal(getAllCalls, 3);
+
+    // Changing workspace / repoRoot / worktreePath invalidates cache.
+    await store.upsertThread("sess-1", { workspace: threadWs2 });
+    const v3 = store.getRootsVersion();
+    assert.ok(v3 > v2);
+    const r3 = getAllowedRoots();
+    assert.equal(getAllCalls, 4);
+    assert.ok(r3.includes(threadWs2));
+    assert.ok(!r3.includes(threadWs1));
+
+    await store.upsertThread("sess-1", { repoRoot: threadRepo });
+    const v4 = store.getRootsVersion();
+    assert.ok(v4 > v3);
+    const r4 = getAllowedRoots();
+    assert.equal(getAllCalls, 5);
+    assert.ok(r4.includes(threadRepo));
+
+    await store.upsertThread("sess-1", { worktreePath: threadWt });
+    const v5 = store.getRootsVersion();
+    assert.ok(v5 > v4);
+    const r5 = getAllowedRoots();
+    assert.equal(getAllCalls, 6);
+    assert.ok(r5.includes(threadWt));
+
+    // 5. deleteThread without path fields or missing sessionId does NOT invalidate; deleting a thread with path fields DOES.
+    await store.deleteThread("missing-session");
+    assert.equal(store.getRootsVersion(), v5);
+    await store.deleteThread("sess-nopath");
+    assert.equal(store.getRootsVersion(), v5);
+    assert.strictEqual(getAllowedRoots(), r5);
+    assert.equal(getAllCalls, 6);
+
+    await store.deleteThread("sess-1");
+    const v6 = store.getRootsVersion();
+    assert.ok(v6 > v5);
+    const r6 = getAllowedRoots();
+    assert.equal(getAllCalls, 7);
+    assert.ok(!r6.includes(threadWs2));
+    assert.ok(!r6.includes(threadRepo));
+    assert.ok(!r6.includes(threadWt));
+
+    // 6. load() bumps rootsVersion and invalidates cache.
+    const diskWs = join(dir, "from-disk");
+    await writeFile(join(runDir, "fleet-meta.json"), JSON.stringify({
+      version: 1,
+      threads: { "disk-1": { sessionId: "disk-1", workspace: diskWs } },
+      settled: {},
+      snoozed: {},
+      allowedWorkspaces: [added],
+    }));
+    await store.load();
+    const v7 = store.getRootsVersion();
+    assert.ok(v7 > v6);
+    const r7 = getAllowedRoots();
+    assert.equal(getAllCalls, 8);
+    assert.ok(r7.includes(diskWs));
+  });
+
+  it("falls back to full recomputation when fleetStore lacks getRootsVersion", async (t) => {
+    const dir = await tempDirectory(t, "allowed-roots-fallback");
+    const launchWorkspace = join(dir, "launch");
+    const dynamicWs = join(dir, "dynamic");
+    await mkdir(launchWorkspace, { recursive: true });
+
+    let threads = {};
+    let getAllCalls = 0;
+    const mockStore = {
+      getAll() {
+        getAllCalls += 1;
+        return threads;
+      },
+      getAllowedWorkspaces() {
+        return [];
+      },
+    };
+
+    const getAllowedRoots = createAllowedRoots({
+      runDir: join(dir, "run"),
+      launchWorkspace,
+      fleetStore: mockStore,
+    });
+
+    const first = getAllowedRoots();
+    assert.equal(getAllCalls, 1);
+    assert.ok(Object.isFrozen(first));
+    assert.ok(!first.includes(dynamicWs));
+
+    threads = { t1: { workspace: dynamicWs } };
+    const second = getAllowedRoots();
+    assert.equal(getAllCalls, 2);
+    assert.ok(Object.isFrozen(second));
+    assert.ok(second.includes(dynamicWs));
+  });
+
+  it("reads getAllowedRoots once per status, searchFiles, and 16-repo summaryBatch request", async (t) => {
+    const dir = await tempDirectory(t, "git-request-scoped-roots");
+    const runDir = join(dir, "run");
+    const root = join(dir, "repos");
+    await Promise.all([mkdir(runDir, { recursive: true }), mkdir(root, { recursive: true })]);
+
+    const repoPaths = [];
+    for (let i = 0; i < 16; i += 1) {
+      const repoDir = join(root, `repo-${i}`);
+      await mkdir(repoDir, { recursive: true });
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+      await writeFile(join(repoDir, `file-${i}.txt`), `repo ${i}\n`, "utf8");
+      execFileSync("git", ["add", "."], { cwd: repoDir });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+      repoPaths.push(repoDir);
+    }
+
+    const fleetStore = createFleetStore(runDir);
+    const baseGetAllowedRoots = createAllowedRoots({ runDir, launchWorkspace: root, fleetStore });
+    let rootCalls = 0;
+    const instrumentedGetAllowedRoots = () => {
+      rootCalls += 1;
+      return baseGetAllowedRoots();
+    };
+
+    const service = createGitService({
+      runDir,
+      launchWorkspace: root,
+      fleetStore,
+      getAllowedRoots: instrumentedGetAllowedRoots,
+      cacheTtlMs: 0,
+    });
+
+    // 1. status() -> 1 getAllowedRoots call
+    rootCalls = 0;
+    const st = await service.status(repoPaths[0]);
+    assert.equal(st.isGitRepo, true);
+    assert.equal(rootCalls, 1, `Expected 1 getAllowedRoots call for status, got ${rootCalls}`);
+
+    // 2. searchFiles() -> 1 getAllowedRoots call (cold file search index + detectRepoRoot(fileSearch: true))
+    rootCalls = 0;
+    const searchRes = await service.searchFiles({ rootPath: repoPaths[0], query: "file-0" });
+    assert.deepEqual(searchRes.files, ["file-0.txt"]);
+    assert.equal(rootCalls, 1, `Expected 1 getAllowedRoots call for searchFiles, got ${rootCalls}`);
+
+    // 3. 16-repo summaryBatch() -> 1 getAllowedRoots call
+    rootCalls = 0;
+    const batchRes = await service.summaryBatch({ paths: repoPaths });
+    assert.equal(Object.keys(batchRes.summaries).length, 16);
+    assert.equal(rootCalls, 1, `Expected 1 getAllowedRoots call for 16-repo summaryBatch, got ${rootCalls}`);
+  });
+});
+
 describe("Super Agent settings validation, draft cleanup, and offline guards", () => {
   let superAgentModPromise;
   let mockStoreState;
