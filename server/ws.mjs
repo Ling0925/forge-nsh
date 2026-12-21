@@ -8,25 +8,55 @@ const MAX_WRITE_QUEUE = 4 * 1024 * 1024;
 const PING_INTERVAL_MS = 15000;
 const EMPTY = Buffer.alloc(0);
 
+function frameHeaderLength(len) {
+  return len < 126 ? 2 : len < 65536 ? 4 : 10;
+}
+
+function writeFrameHeader(buf, opcode, len) {
+  buf[0] = 0x80 | opcode;
+  if (len < 126) {
+    buf[1] = len;
+    return 2;
+  }
+  if (len < 65536) {
+    buf[1] = 126;
+    buf.writeUInt16BE(len, 2);
+    return 4;
+  }
+  buf[1] = 127;
+  buf.writeBigUInt64BE(BigInt(len), 2);
+  return 10;
+}
+
+/**
+ * Pre-encodes a UTF-8 string into an immutable RFC 6455 unmasked text frame
+ * in a single Buffer allocation (no intermediate UTF-8 buffer or Buffer.concat).
+ */
+export function encodeTextFrame(text) {
+  const str = String(text);
+  const payloadLen = Buffer.byteLength(str, "utf8");
+  const headerLen = frameHeaderLength(payloadLen);
+  const frame = Buffer.allocUnsafe(headerLen + payloadLen);
+  writeFrameHeader(frame, 0x1, payloadLen);
+  frame.write(str, headerLen, payloadLen, "utf8");
+  return frame;
+}
+
+/**
+ * Pre-encodes a JSON-serializable value into an immutable RFC 6455 text frame
+ * suitable for shared multi-client fan-out via client.sendFrame().
+ */
+export function encodeJsonFrame(value) {
+  return encodeTextFrame(JSON.stringify(value));
+}
+
 function encodeFrame(opcode, payloadBuf) {
   const len = payloadBuf.length;
-  let header;
-  if (len < 126) {
-    header = Buffer.alloc(2);
-    header[0] = 0x80 | opcode;
-    header[1] = len;
-  } else if (len < 65536) {
-    header = Buffer.alloc(4);
-    header[0] = 0x80 | opcode;
-    header[1] = 126;
-    header.writeUInt16BE(len, 2);
-  } else {
-    header = Buffer.alloc(10);
-    header[0] = 0x80 | opcode;
-    header[1] = 127;
-    header.writeBigUInt64BE(BigInt(len), 2);
-  }
-  return Buffer.concat([header, payloadBuf]);
+  const headerLen = frameHeaderLength(len);
+  const frame = Buffer.allocUnsafe(headerLen + len);
+  writeFrameHeader(frame, opcode, len);
+  if (len > 0) payloadBuf.copy(frame, headerLen);
+  return frame;
 }
 
 /**
@@ -74,14 +104,14 @@ export function acceptWebSocket(request, socket, head) {
     cleanup();
   };
 
-  const sendRaw = (opcode, payload) => {
+  const sendFrame = (frame) => {
     if (closed || socket.destroyed || !socket.writable) return false;
-    if (socket.writableLength + payload.length + 10 > MAX_WRITE_QUEUE) {
+    if (socket.writableLength + frame.length > MAX_WRITE_QUEUE) {
       terminate();
       return false;
     }
     try {
-      socket.write(encodeFrame(opcode, payload));
+      socket.write(frame);
       return true;
     } catch {
       terminate();
@@ -89,8 +119,32 @@ export function acceptWebSocket(request, socket, head) {
     }
   };
 
-  const sendText = (text) => sendRaw(0x1, Buffer.from(String(text), "utf8"));
-  const sendJson = (value) => sendText(JSON.stringify(value));
+  const sendRaw = (opcode, payload) => {
+    if (closed || socket.destroyed || !socket.writable) return false;
+    const frameLen = frameHeaderLength(payload.length) + payload.length;
+    if (socket.writableLength + frameLen > MAX_WRITE_QUEUE) {
+      terminate();
+      return false;
+    }
+    return sendFrame(encodeFrame(opcode, payload));
+  };
+
+  const sendText = (text) => {
+    if (closed || socket.destroyed || !socket.writable) return false;
+    if (socket.writableLength >= MAX_WRITE_QUEUE) {
+      terminate();
+      return false;
+    }
+    return sendFrame(encodeTextFrame(text));
+  };
+  const sendJson = (value) => {
+    if (closed || socket.destroyed || !socket.writable) return false;
+    if (socket.writableLength >= MAX_WRITE_QUEUE) {
+      terminate();
+      return false;
+    }
+    return sendFrame(encodeJsonFrame(value));
+  };
   const finish = (payload) => {
     if (sendRaw(0x8, payload)) {
       // Flush the close frame, then release the socket even if the peer never ends its side.
@@ -237,6 +291,7 @@ export function acceptWebSocket(request, socket, head) {
   if (head?.length) queueMicrotask(() => receive(head));
 
   return {
+    sendFrame,
     sendText,
     sendJson,
     close,

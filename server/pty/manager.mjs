@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { createAllowedRoots, isInside } from "../fleet-store.mjs";
+import { encodeJsonFrame } from "../ws.mjs";
 import { findBinary } from "./find-binary.mjs";
 import { createPaneDetector, stripAnsiForTail } from "./detector.mjs";
 
@@ -118,11 +119,22 @@ export function createPtyManager({
     }
   }
 
+  function broadcastPaneJson(pane, payload) {
+    if (pane.clients.size === 0) return;
+    let frame;
+    for (const client of pane.clients) {
+      if (typeof client.sendFrame === "function") {
+        frame ??= encodeJsonFrame(payload);
+        client.sendFrame(frame);
+      } else {
+        client.sendJson(payload);
+      }
+    }
+  }
+
   function broadcastPaneState(pane) {
     const summary = summarizePane(pane);
-    for (const client of pane.clients) {
-      client.sendJson({ type: "state", pane: summary });
-    }
+    broadcastPaneJson(pane, { type: "state", pane: summary });
     publishPaneEvent({ type: "pane_updated", pane: summary });
   }
 
@@ -230,10 +242,8 @@ export function createPtyManager({
     if (!pane.pendingOut) return;
     const text = pane.pendingOut;
     pane.pendingOut = "";
-    const offset = pane.ringOffset;
-    for (const client of pane.clients) {
-      client.sendJson({ type: "data", data: text, offset });
-    }
+    if (pane.clients.size === 0) return;
+    broadcastPaneJson(pane, { type: "data", data: text, offset: pane.ringOffset });
   }
 
   async function spawnPane({
@@ -339,7 +349,7 @@ export function createPtyManager({
       : pane.detector.evaluate();
     pane.updatedAt = new Date().toISOString();
     const summary = summarizePane(pane);
-    for (const client of pane.clients) client.sendJson({ type: "exit", code, pane: summary });
+    broadcastPaneJson(pane, { type: "exit", code, pane: summary });
     publishPaneEvent({ type: "pane_updated", pane: summary });
   }
 
@@ -486,7 +496,7 @@ export function createPtyManager({
       const banner = "\r\n\x1b[90m─── Restarted ───\x1b[0m\r\n";
       flushPaneOutput(pane);
       appendRingBuffer(pane, Buffer.from(banner, "utf8"));
-      for (const client of pane.clients) client.sendJson({ type: "data", data: banner, offset: pane.ringOffset });
+      broadcastPaneJson(pane, { type: "data", data: banner, offset: pane.ringOffset });
       broadcastPaneState(pane);
       return summarizePane(pane);
     } finally {
