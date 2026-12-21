@@ -2,6 +2,9 @@ import { batch, computed, signal } from "nsh";
 import { errorText } from "../format";
 import type { AgentProfile, PermissionPreference, PublicSettings } from "../protocol";
 import { coreSettings, saveSettings, settingsWritable, workspace } from "../store";
+import { idleStatus, parseIntegerOption, type SaveStatus } from "./common";
+
+const ROLE_ID_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 
 export interface SuperAgentDraft {
   enabled: boolean;
@@ -20,6 +23,13 @@ export interface SuperAgentDraft {
   boardToken: string;
 }
 
+export interface SuperAgentFieldErrors {
+  routerProfileId?: string;
+  workerProfileId?: string;
+  maxWorkers?: string;
+  webhookPort?: string;
+}
+
 export interface AgentProfileDraftFields {
   id: string;
   name: string;
@@ -27,6 +37,10 @@ export interface AgentProfileDraftFields {
   instructions: string;
   isolation: "shared" | "worktree";
   permission: PermissionPreference;
+}
+
+export interface AgentProfileFieldErrors {
+  id?: string;
 }
 
 export interface AgentProfileDraft extends AgentProfileDraftFields {
@@ -70,8 +84,73 @@ const agentProfileBaseline = signal<AgentProfileDraftFields | undefined>();
 export const superAgentDraft = signal<SuperAgentDraft>({ ...EMPTY_SUPER_AGENT });
 export const agentProfileDraft = signal<AgentProfileDraft>({ ...EMPTY_AGENT_PROFILE });
 export const superAgentBusy = signal(false);
-export const superAgentError = signal<string | undefined>();
-export const superAgentNotice = signal<string | undefined>();
+export const superAgentConfigStatus = signal<SaveStatus>(idleStatus);
+export const agentProfileStatus = signal<SaveStatus>(idleStatus);
+export const superAgentValidation = signal<readonly string[]>([]);
+export const superAgentFieldErrors = signal<SuperAgentFieldErrors>({});
+export const agentProfileFieldErrors = signal<AgentProfileFieldErrors>({});
+
+let configSavedTimer: ReturnType<typeof setTimeout> | undefined;
+let profileSavedTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearConfigSavedTimer(): void {
+  if (configSavedTimer !== undefined) {
+    clearTimeout(configSavedTimer);
+    configSavedTimer = undefined;
+  }
+}
+
+function clearProfileSavedTimer(): void {
+  if (profileSavedTimer !== undefined) {
+    clearTimeout(profileSavedTimer);
+    profileSavedTimer = undefined;
+  }
+}
+
+function markConfigSaved(): void {
+  clearConfigSavedTimer();
+  configSavedTimer = setTimeout(() => {
+    configSavedTimer = undefined;
+    if (superAgentConfigStatus().state === "saved") superAgentConfigStatus.set(idleStatus);
+  }, 2600);
+  if (typeof configSavedTimer === "object" && configSavedTimer !== null && "unref" in configSavedTimer) {
+    (configSavedTimer as { unref?: () => void }).unref?.();
+  }
+}
+
+function markProfileSaved(): void {
+  clearProfileSavedTimer();
+  profileSavedTimer = setTimeout(() => {
+    profileSavedTimer = undefined;
+    if (agentProfileStatus().state === "saved") agentProfileStatus.set(idleStatus);
+  }, 2600);
+  if (typeof profileSavedTimer === "object" && profileSavedTimer !== null && "unref" in profileSavedTimer) {
+    (profileSavedTimer as { unref?: () => void }).unref?.();
+  }
+}
+
+function validateSuperAgentDraft(draft: SuperAgentDraft) {
+  const routerId = draft.routerProfileId.trim().toLowerCase();
+  const workerId = draft.workerProfileId.trim().toLowerCase();
+  const routerError = routerId && !ROLE_ID_PATTERN.test(routerId)
+    ? "Router 角色 ID 必须以小写字母开头，仅允许小写字母、数字、下划线或连字符（最多 64 个字符）。"
+    : undefined;
+  const workerError = workerId && !ROLE_ID_PATTERN.test(workerId)
+    ? "Worker 角色 ID 必须以小写字母开头，仅允许小写字母、数字、下划线或连字符（最多 64 个字符）。"
+    : undefined;
+  const maxWorkers = parseIntegerOption(draft.maxWorkers, "最大并发数", 1, 64);
+  const webhookPort = parseIntegerOption(draft.webhookPort, "Webhook 端口", 1, 65535);
+  const fieldErrors: SuperAgentFieldErrors = {
+    ...(routerError ? { routerProfileId: routerError } : {}),
+    ...(workerError ? { workerProfileId: workerError } : {}),
+    ...(maxWorkers.error ? { maxWorkers: maxWorkers.error } : {}),
+    ...(webhookPort.error ? { webhookPort: webhookPort.error } : {}),
+  };
+  const errors = [routerError, workerError, maxWorkers.error, webhookPort.error].filter(
+    (error): error is string => !!error,
+  );
+  return { routerId, workerId, maxWorkers, webhookPort, fieldErrors, errors };
+}
 
 function draftFrom(settings: PublicSettings): SuperAgentDraft {
   const sa = settings.superAgent;
@@ -146,39 +225,69 @@ export function adoptSuperAgentSettings(settings: PublicSettings, force = false)
   batch(() => {
     baseline.set(next);
     superAgentDraft.set({ ...next });
+    superAgentValidation.set([]);
+    superAgentFieldErrors.set({});
   });
   return true;
 }
 
 export function updateSuperAgentDraft(patch: Partial<SuperAgentDraft>): void {
-  if (!baseline()) {
-    const current = coreSettings();
-    if (current) {
-      const seeded = draftFrom(current);
-      batch(() => {
+  batch(() => {
+    if (!baseline()) {
+      const current = coreSettings();
+      if (current) {
+        const seeded = draftFrom(current);
         baseline.set(seeded);
         superAgentDraft.set({ ...seeded, ...patch });
-      });
-      return;
+      } else {
+        superAgentDraft.set({ ...superAgentDraft(), ...patch });
+      }
+    } else {
+      superAgentDraft.set({ ...superAgentDraft(), ...patch });
     }
-  }
-  superAgentDraft.set({ ...superAgentDraft(), ...patch });
+    superAgentValidation.set([]);
+    superAgentFieldErrors.set({});
+    if (superAgentConfigStatus().state === "error") superAgentConfigStatus.set(idleStatus);
+  });
 }
 
-export function resetSuperAgentDraft(): void {
+/** Reset only the super-agent configuration draft without clearing an open role draft. */
+export function resetSuperAgentConfigDraft(): void {
+  clearConfigSavedTimer();
   const base = baseline();
   batch(() => {
     superAgentDraft.set(base ? { ...base, webhookSecret: "", boardToken: "" } : { ...EMPTY_SUPER_AGENT });
+    superAgentValidation.set([]);
+    superAgentFieldErrors.set({});
+    superAgentConfigStatus.set(idleStatus);
+  });
+}
+
+/** Reset both super-agent configuration and role drafts (used on settings close). */
+export function resetSuperAgentDraft(): void {
+  clearConfigSavedTimer();
+  clearProfileSavedTimer();
+  const base = baseline();
+  batch(() => {
+    superAgentDraft.set(base ? { ...base, webhookSecret: "", boardToken: "" } : { ...EMPTY_SUPER_AGENT });
+    superAgentValidation.set([]);
+    superAgentFieldErrors.set({});
+    superAgentConfigStatus.set(idleStatus);
     agentProfileBaseline.set(undefined);
     agentProfileDraft.set({ ...EMPTY_AGENT_PROFILE });
-    superAgentError.set(undefined);
-    superAgentNotice.set(undefined);
+    agentProfileFieldErrors.set({});
+    agentProfileStatus.set(idleStatus);
   });
 }
 
 export function toggleAgentProfileDraft(): void {
   const current = agentProfileDraft();
-  agentProfileDraft.set({ ...current, open: !current.open });
+  if (current.open) {
+    resetAgentProfileDraft();
+    if (agentProfileStatus().state === "error") agentProfileStatus.set(idleStatus);
+    return;
+  }
+  agentProfileDraft.set({ ...current, open: true });
 }
 
 export function startEditingAgentProfile(profile: AgentProfile): void {
@@ -193,17 +302,24 @@ export function startEditingAgentProfile(profile: AgentProfile): void {
   batch(() => {
     agentProfileBaseline.set(fields);
     agentProfileDraft.set({ open: true, ...fields });
+    agentProfileFieldErrors.set({});
+    if (agentProfileStatus().state === "error") agentProfileStatus.set(idleStatus);
   });
 }
 
 export function updateAgentProfileDraft(patch: Partial<AgentProfileDraftFields>): void {
-  agentProfileDraft.set({ ...agentProfileDraft(), ...patch });
+  batch(() => {
+    agentProfileDraft.set({ ...agentProfileDraft(), ...patch });
+    agentProfileFieldErrors.set({});
+    if (agentProfileStatus().state === "error") agentProfileStatus.set(idleStatus);
+  });
 }
 
 export function resetAgentProfileDraft(): void {
   batch(() => {
     agentProfileBaseline.set(undefined);
     agentProfileDraft.set({ ...EMPTY_AGENT_PROFILE });
+    agentProfileFieldErrors.set({});
   });
 }
 
@@ -218,13 +334,20 @@ export async function saveAgentProfile(input: {
 }): Promise<boolean> {
   if (!settingsWritable() || superAgentBusy()) return false;
   const normalizedId = input.id.trim().toLowerCase();
-  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(normalizedId)) {
-    superAgentError.set("角色 ID 必须以小写字母开头，仅允许小写字母、数字、下划线或连字符（最多 64 个字符）。");
+  if (!ROLE_ID_PATTERN.test(normalizedId)) {
+    const message = "角色 ID 必须以小写字母开头，仅允许小写字母、数字、下划线或连字符（最多 64 个字符）。";
+    batch(() => {
+      agentProfileFieldErrors.set({ id: message });
+      agentProfileStatus.set({ state: "error", message });
+    });
     return false;
   }
-  superAgentBusy.set(true);
-  superAgentError.set(undefined);
-  superAgentNotice.set(undefined);
+  clearProfileSavedTimer();
+  batch(() => {
+    superAgentBusy.set(true);
+    agentProfileFieldErrors.set({});
+    agentProfileStatus.set({ state: "saving" });
+  });
   try {
     const existing = (coreSettings()?.agentProfiles ?? []).find((p) => p.id === normalizedId);
     const updated = await saveSettings({
@@ -247,13 +370,15 @@ export async function saveAgentProfile(input: {
     });
     adoptSuperAgentSettings(updated);
     batch(() => {
-      superAgentNotice.set(`已保存角色「${input.name.trim()}」`);
+      agentProfileStatus.set({ state: "saved", message: `已保存角色「${input.name.trim()}」` });
       agentProfileBaseline.set(undefined);
       agentProfileDraft.set({ ...EMPTY_AGENT_PROFILE });
+      agentProfileFieldErrors.set({});
     });
+    markProfileSaved();
     return true;
   } catch (err) {
-    superAgentError.set(errorText(err));
+    agentProfileStatus.set({ state: "error", message: errorText(err) });
     return false;
   } finally {
     superAgentBusy.set(false);
@@ -264,9 +389,11 @@ export async function removeAgentProfile(id: string): Promise<boolean> {
   if (!settingsWritable() || superAgentBusy()) return false;
   const existing = (coreSettings()?.agentProfiles ?? []).find((p) => p.id === id);
   if (!existing) return false;
-  superAgentBusy.set(true);
-  superAgentError.set(undefined);
-  superAgentNotice.set(undefined);
+  clearProfileSavedTimer();
+  batch(() => {
+    superAgentBusy.set(true);
+    agentProfileStatus.set({ state: "saving" });
+  });
   try {
     const updated = await saveSettings({
       agent: {
@@ -276,10 +403,11 @@ export async function removeAgentProfile(id: string): Promise<boolean> {
       },
     });
     adoptSuperAgentSettings(updated);
-    superAgentNotice.set(`已删除角色「${existing.name}」`);
+    agentProfileStatus.set({ state: "saved", message: `已删除角色「${existing.name}」` });
+    markProfileSaved();
     return true;
   } catch (err) {
-    superAgentError.set(errorText(err));
+    agentProfileStatus.set({ state: "error", message: errorText(err) });
     return false;
   } finally {
     superAgentBusy.set(false);
@@ -311,37 +439,40 @@ export async function bootstrapDefaultAgentProfiles(): Promise<boolean> {
     routerProfileId: "sa-router",
     workerProfileId: "sa-worker",
   });
-  superAgentNotice.set("已创建 sa-router 与 sa-worker 默认角色");
+  agentProfileStatus.set({ state: "saved", message: "已创建 sa-router 与 sa-worker 默认角色" });
+  markProfileSaved();
   return true;
 }
 
 export async function saveSuperAgentConfig(): Promise<boolean> {
   if (!settingsWritable() || superAgentBusy()) return false;
   const draft = superAgentDraft();
-  superAgentBusy.set(true);
-  superAgentError.set(undefined);
-  superAgentNotice.set(undefined);
+  const { routerId, workerId, maxWorkers, webhookPort, fieldErrors, errors } = validateSuperAgentDraft(draft);
+  if (errors.length) {
+    clearConfigSavedTimer();
+    batch(() => {
+      superAgentValidation.set(errors);
+      superAgentFieldErrors.set(fieldErrors);
+      superAgentConfigStatus.set({ state: "error", message: "请检查高亮标记的参数值。" });
+    });
+    return false;
+  }
+  clearConfigSavedTimer();
+  batch(() => {
+    superAgentBusy.set(true);
+    superAgentValidation.set([]);
+    superAgentFieldErrors.set({});
+    superAgentConfigStatus.set({ state: "saving" });
+  });
   try {
     const repos = draft.githubRepos
       .split(/[,\n]/)
       .map((s) => s.trim())
       .filter(Boolean);
-    const portNum = Number(draft.webhookPort);
-    const workersNum = Number(draft.maxWorkers);
-    const routerId = draft.routerProfileId.trim().toLowerCase();
-    const workerId = draft.workerProfileId.trim().toLowerCase();
-    if (routerId && !/^[a-z][a-z0-9_-]{0,63}$/.test(routerId)) {
-      superAgentError.set("Router 角色 ID 必须符合 ^[a-z][a-z0-9_-]{0,63}$ 格式。");
-      return false;
-    }
-    if (workerId && !/^[a-z][a-z0-9_-]{0,63}$/.test(workerId)) {
-      superAgentError.set("Worker 角色 ID 必须符合 ^[a-z][a-z0-9_-]{0,63}$ 格式。");
-      return false;
-    }
     const githubConfig = {
       ...(draft.githubLogin.trim() ? { login: draft.githubLogin.trim() } : {}),
       ...(repos.length ? { repos } : {}),
-      ...(Number.isInteger(portNum) && portNum > 0 ? { webhook: { port: portNum } } : {}),
+      webhook: { port: webhookPort.value! },
       ...(draft.webhookSecret.trim() ? { webhookSecret: draft.webhookSecret.trim() } : {}),
     };
     const boardConfig = {
@@ -357,7 +488,7 @@ export async function saveSuperAgentConfig(): Promise<boolean> {
           ...(draft.workspace.trim() ? { workspace: draft.workspace.trim() } : {}),
           ...(routerId ? { routerProfileId: routerId } : {}),
           ...(workerId ? { workerProfileId: workerId } : {}),
-          ...(Number.isInteger(workersNum) && workersNum > 0 ? { maxWorkers: workersNum } : {}),
+          maxWorkers: maxWorkers.value!,
           workItems: { backend: draft.backend },
           ...(Object.keys(githubConfig).length > 0 ? { github: githubConfig } : {}),
           ...(draft.backend === "board" && Object.keys(boardConfig).length > 0 ? { board: boardConfig } : {}),
@@ -365,10 +496,14 @@ export async function saveSuperAgentConfig(): Promise<boolean> {
       },
     });
     adoptSuperAgentSettings(updated, true);
-    superAgentNotice.set("超级代理配置已保存（重启服务后生效）。");
+    superAgentConfigStatus.set({ state: "saved", message: "超级代理配置已保存（重启服务后生效）。" });
+    markConfigSaved();
     return true;
   } catch (err) {
-    superAgentError.set(errorText(err));
+    superAgentConfigStatus.set({
+      state: "error",
+      message: `保存失败，当前修改仍保留：${errorText(err)}`,
+    });
     return false;
   } finally {
     superAgentBusy.set(false);
