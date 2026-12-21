@@ -78,6 +78,8 @@ import {
   sidebarWidth,
   stepAdjacentThread,
   threadMetaFor,
+  toggleInspectorDrawer,
+  toggleSidebarDrawer,
   transcriptSearchOpen,
   viewportWidth,
   visibleSessions,
@@ -225,6 +227,12 @@ function Workbench() {
 
   effect(() => {
     if (dockSidebar()) sidebarOpen.set(false);
+  });
+
+  effect(() => {
+    if (!dockSidebar() && sidebarOpen() && inspectorOpen()) {
+      sidebarOpen.set(false);
+    }
   });
 
   const currentCwd = () =>
@@ -385,11 +393,8 @@ function Workbench() {
       closeAllModals("newThread");
       openNewThreadDialog();
     },
-    "mod+b": () => {
-      if (dockSidebar()) sidebarCollapsed.update((v) => !v);
-      else sidebarOpen.update((v) => !v);
-    },
-    "mod+shift+r": () => inspectorOpen.update((v) => !v),
+    "mod+b": () => toggleSidebarDrawer(),
+    "mod+shift+r": () => toggleInspectorDrawer(),
     "mod+enter": () => {
       void backgroundSubmitAndNew();
     },
@@ -626,6 +631,8 @@ function App() {
     return "Forge NSH";
   };
 
+  const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
+
   const inAuthenticatedShell = () =>
     authPhase() !== "checking" && authPhase() !== "error" && !needsPairing();
 
@@ -635,6 +642,9 @@ function App() {
       connectionState: connectionState(),
       needsPairing: needsPairing(),
     });
+
+  const blockedBannerVisible = () =>
+    inAuthenticatedShell() && !settingsOpen() && !layout().dockSidebar && fleetCounts().blocked > 0;
 
   return (
     <View
@@ -673,6 +683,7 @@ function App() {
       </If>
       <ToastHost
         bannerVisible={bannerVisible()}
+        blockedBannerVisible={blockedBannerVisible()}
         settingsOpen={inAuthenticatedShell() && settingsOpen()}
       />
     </View>

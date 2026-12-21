@@ -66,7 +66,9 @@ import {
   shortcutsDialogOpen,
   sidebarCollapsed,
   themePreset,
+  toggleInspectorDrawer,
   togglePinSession,
+  toggleSidebarDrawer,
   transcriptSearchOpen,
   viewportHeight,
   visibleSessions,
@@ -621,11 +623,11 @@ export function CommandPalette() {
       const presetId = id.slice("pty-preset:".length);
       const cwd = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || workspace();
       void spawnThreadPane({ threadId: activeSessionId(), workspace: activeThreadMeta()?.repoRoot || cwd, cwd, preset: presetId, openMode: "split" });
-    } else if (id === "action:toggle-review") inspectorOpen.update((v) => !v);
+    } else if (id === "action:toggle-review") toggleInspectorDrawer();
     else if (id === "action:open-changes") openReview("changes");
     else if (id === "action:open-files") openReview("files");
     else if (id === "action:open-agents") openReview("agents");
-    else if (id === "action:toggle-sidebar") sidebarCollapsed.update((v) => !v);
+    else if (id === "action:toggle-sidebar") toggleSidebarDrawer();
     else if (id === "action:settings") openSettings();
     else if (id === "settings:superagent") openSettings("superagent");
     else if (id === "settings:integrations") openSettings("integrations");
