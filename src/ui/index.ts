@@ -17,6 +17,31 @@ export { Badge, type BadgeProps, type BadgeTone } from "./badge";
 export { Button, type ButtonSize, type ButtonVariant, type UiButtonProps } from "./button";
 export { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, type CardProps } from "./card";
 export { Checkbox, type UiCheckboxProps } from "./checkbox";
+export {
+  buildComboboxInputAriaProps,
+  buildComboboxListboxAriaProps,
+  buildComboboxOptionAriaProps,
+  createCombobox,
+  createComboboxId,
+  createComboboxIds,
+  createComboboxOptionId,
+  resolveActiveComboboxPopup,
+  scheduleMultiTrayComboboxSync,
+  syncComboboxDom,
+  syncDomAttributes,
+  syncMenuPanelItemsDom,
+  syncMenuTriggerDom,
+  type ComboboxAutocomplete,
+  type ComboboxController,
+  type ComboboxIds,
+  type ComboboxInputAriaProps,
+  type ComboboxListboxAriaProps,
+  type ComboboxOptionAriaProps,
+  type ComboboxOptionDescriptor,
+  type ComboboxPopupState,
+  type ComboboxSyncRequest,
+  type ResolvedActiveCombobox,
+} from "./combobox";
 export { RowContextMenu, type RowContextMenuProps } from "./context-menu";
 export { ModalDialog, type ModalDialogProps } from "./dialog";
 export { Disclosure, type DisclosureProps } from "./disclosure";

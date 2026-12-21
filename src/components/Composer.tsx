@@ -93,7 +93,20 @@ import {
 import { cardShadow, composerShadow, elevatedShadow, focusRingClass, motionClasses, subtleShadow } from "../theme";
 import { showToast } from "../toast";
 import { isExpandableApprovalCommand } from "../transcript-actions";
-import { Button, createStatusAnnouncer, Icon, type IconName, Kbd, ProgressBar, SegmentedControl, StatusMessage, Surface } from "../ui";
+import {
+  Button,
+  createCombobox,
+  createComboboxId,
+  createStatusAnnouncer,
+  Icon,
+  type IconName,
+  Kbd,
+  ProgressBar,
+  scheduleMultiTrayComboboxSync,
+  SegmentedControl,
+  StatusMessage,
+  Surface,
+} from "../ui";
 
 const PERMISSION_MODES: readonly {
   value: PermissionPreference;
@@ -760,6 +773,7 @@ function StatusLine() {
 }
 
 function SlashCommandTray(props: {
+  listboxHostId: string;
   matches: () => readonly SlashCommandSpec[];
   activeIndex: () => number;
   onHighlight: (index: number) => void;
@@ -768,11 +782,21 @@ function SlashCommandTray(props: {
   const isRegular = () => horizontalSizeClass() === "regular";
   return (
     <If when={props.matches().length > 0}>
-      <View class="mx-auto mb-2 w-full max-w-[780px] rounded-(--radius-xl) border border-border bg-surface-overlay p-1.5" style={{ boxShadow: elevatedShadow() }}>
-        <Scroll style={{ maxHeight: 240 }} contentClass="gap-1">
+      <View
+        testID={props.listboxHostId}
+        class="mx-auto mb-2 w-full max-w-[780px] rounded-(--radius-xl) border border-border bg-surface-overlay p-1.5"
+        style={{ boxShadow: elevatedShadow() }}
+      >
+        <Scroll
+          role="listbox"
+          accessibilityLabel="斜杠命令建议"
+          style={{ maxHeight: 240 }}
+          contentClass="gap-1"
+        >
           <Each of={props.matches()} key={(item) => item.cmd}>
             {(item, index) => (
               <BaseButton
+                role="option"
                 onMouseEnter={() => props.onHighlight(index())}
                 onPress={() => props.onPick(item())}
                 selected={props.activeIndex() === index()}
@@ -800,6 +824,7 @@ function SlashCommandTray(props: {
 }
 
 function FileMentionTray(props: {
+  listboxHostId: string;
   results: () => readonly string[];
   activeIndex: () => number;
   onHighlight: (index: number) => void;
@@ -808,10 +833,17 @@ function FileMentionTray(props: {
   const isRegular = () => horizontalSizeClass() === "regular";
   return (
     <If when={props.results().length > 0}>
-      <View class="mx-auto mb-2 w-full max-w-[780px] gap-1 rounded-(--radius-xl) border border-border bg-surface-overlay p-1.5" style={{ boxShadow: elevatedShadow() }}>
+      <View
+        testID={props.listboxHostId}
+        role="listbox"
+        accessibilityLabel="引用工作区文件"
+        class="mx-auto mb-2 w-full max-w-[780px] gap-1 rounded-(--radius-xl) border border-border bg-surface-overlay p-1.5"
+        style={{ boxShadow: elevatedShadow() }}
+      >
         <Each of={props.results()} key={(rel) => rel}>
           {(rel, index) => (
             <BaseButton
+              role="option"
               onMouseEnter={() => props.onHighlight(index())}
               onPress={() => props.onPick(rel())}
               selected={props.activeIndex() === index()}
@@ -833,6 +865,9 @@ function FileMentionTray(props: {
 }
 
 export function Composer() {
+  const composerInputHostId = `${createComboboxId("composer")}-input-host`;
+  const slashCombobox = createCombobox("composer-slash");
+  const mentionCombobox = createCombobox("composer-mention");
   const isRegular = () => horizontalSizeClass() === "regular";
   const draggingFiles = signal(false);
   const historyOpen = signal(false);
@@ -930,6 +965,41 @@ export function Composer() {
 
   const activeMentionResults = () => (isTrayDismissed() ? [] : mentionResults());
   const hasActiveTray = () => activeMentionResults().length > 0 || slashMatches().length > 0;
+
+  effect(() => {
+    const mentions = activeMentionResults();
+    const mIdx = mentions.length > 0 && mentionIndex() >= 0 && mentionIndex() < mentions.length ? mentionIndex() : 0;
+    const activeMention = mentions.length > 0 ? mentions[mIdx] : undefined;
+
+    const slashes = slashMatches();
+    const sIdx = slashes.length > 0 && slashIndex() >= 0 && slashIndex() < slashes.length ? slashIndex() : 0;
+    const activeSlash = slashes.length > 0 ? slashes[sIdx] : undefined;
+
+    return scheduleMultiTrayComboboxSync({
+      inputHostId: composerInputHostId,
+      inputRef,
+      popups: [
+        mentionCombobox.buildPopupState({
+          open: mentions.length > 0,
+          activeKey: activeMention,
+          listboxLabel: "引用工作区文件",
+          items: mentions.map((rel, i) => ({
+            key: rel,
+            selected: i === mIdx,
+          })),
+        }),
+        slashCombobox.buildPopupState({
+          open: slashes.length > 0,
+          activeKey: activeSlash?.cmd,
+          listboxLabel: "斜杠命令建议",
+          items: slashes.map((spec, i) => ({
+            key: spec.cmd,
+            selected: i === sIdx,
+          })),
+        }),
+      ],
+    });
+  });
 
   const requestOpenConfig = (openModels = false) => {
     configOpenRequest.update((prev) => ({ tick: prev.tick + 1, openModels }));
@@ -1423,12 +1493,14 @@ export function Composer() {
         </View>
       </If>
       <SlashCommandTray
+        listboxHostId={slashCombobox.listboxHostId}
         matches={slashMatches}
         activeIndex={slashIndex}
         onHighlight={(idx) => slashIndex.set(idx)}
         onPick={pickSlashCommand}
       />
       <FileMentionTray
+        listboxHostId={mentionCombobox.listboxHostId}
         results={activeMentionResults}
         activeIndex={mentionIndex}
         onHighlight={(idx) => mentionIndex.set(idx)}
@@ -1446,6 +1518,7 @@ export function Composer() {
           onFileDrop={(e) => void handleFileDrop(e)}
         >
           <View
+            testID={composerInputHostId}
             class={`gap-2.5 rounded-(--radius-2xl) border bg-surface-composer px-4 pt-3.5 pb-3 ${motionClasses.color} ${
               draggingFiles() ? "border-border-strong" : "border-border"
             }`}

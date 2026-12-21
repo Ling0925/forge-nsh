@@ -655,6 +655,160 @@ describe("UI primitives sizing, focus rings, and keyboard handling", () => {
     );
   });
 
+  it("CascadeMenu exposes menu ARIA state, preserves keyboard index on pointer leave, syncs onFocus, and gates hover submenu autofocus", async () => {
+    const [menuModel, comboboxModel, menuSrc] = await Promise.all([
+      import("../src/ui/menu-model.ts"),
+      import("../src/ui/combobox-model.ts"),
+      readFile(join(REPO_ROOT, "src/ui/menu.tsx"), "utf8"),
+    ]);
+
+    // 1. Pure ARIA prop builders for root trigger and submenu parent rows.
+    assert.deepEqual(menuModel.buildMenuTriggerAriaProps(false), {
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+    });
+    assert.deepEqual(menuModel.buildMenuTriggerAriaProps(true), {
+      "aria-haspopup": "menu",
+      "aria-expanded": "true",
+    });
+    assert.deepEqual(menuModel.buildMenuItemAriaProps(false, false), {
+      role: "menuitem",
+    });
+    assert.deepEqual(menuModel.buildMenuItemAriaProps(true, false), {
+      role: "menuitem",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+    });
+    assert.deepEqual(menuModel.buildMenuItemAriaProps(true, true), {
+      role: "menuitem",
+      "aria-haspopup": "menu",
+      "aria-expanded": "true",
+    });
+
+    // 2. Pointer leave clears pointerIndex without resetting keyboard activeIndex; onFocus updates activeIndex.
+    const items = [
+      { id: "a" },
+      { id: "b", disabled: true },
+      { id: "c", children: [{ id: "c-1" }] },
+      { id: "d" },
+    ];
+    const state = menuModel.createMenuPanelFocusState();
+    menuModel.applyMenuRowFocus(state, 0);
+    assert.equal(state.activeIndex, 0);
+    menuModel.applyMenuRowEnter(state, 2);
+    assert.equal(state.pointerIndex, 2);
+    assert.equal(state.activeIndex, 2);
+    menuModel.applyMenuRowLeave(state, 2);
+    assert.equal(state.pointerIndex, null);
+    assert.equal(state.activeIndex, 2);
+    assert.equal(menuModel.resolveMenuArrowTarget(items, state.activeIndex, "ArrowDown"), 3);
+
+    // 3. Hover open keeps submenuFocusOnOpen=false, keyboard open sets submenuFocusOnOpen=true.
+    menuModel.applyMenuOpenSubmenu(state, 2, false);
+    assert.equal(state.openIndex, 2);
+    assert.equal(state.submenuFocusOnOpen, false);
+    menuModel.applyMenuOpenSubmenu(state, 2, true);
+    assert.equal(state.submenuFocusOnOpen, true);
+    assert.equal(menuModel.applyMenuCloseSubmenu(state), 2);
+    assert.equal(state.openIndex, null);
+    assert.equal(state.submenuFocusOnOpen, false);
+
+    // 4. DOM bridge syncs aria-haspopup/aria-expanded on trigger and direct submenu items only.
+    const makeEl = (tag, initAttrs = {}) => {
+      const attrs = new Map(Object.entries(initAttrs));
+      return {
+        tagName: tag,
+        attrs,
+        getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+        setAttribute(name, value) { attrs.set(name, String(value)); },
+        removeAttribute(name) { attrs.delete(name); },
+      };
+    };
+    const triggerBtn = makeEl("BUTTON");
+    const item0 = makeEl("BUTTON", { role: "menuitem" });
+    const item1 = makeEl("BUTTON", { role: "menuitem" });
+    const nestedChild = makeEl("BUTTON", { role: "menuitem" });
+    const nestedMenu = makeEl("DIV", { role: "menu" });
+    const panelEl = {
+      ...makeEl("DIV", { role: "menu" }),
+      querySelectorAll(sel) {
+        return sel === '[role="menuitem"]' ? [item0, item1, nestedChild] : [];
+      },
+    };
+    item0.closest = () => panelEl;
+    item1.closest = () => panelEl;
+    nestedChild.closest = () => nestedMenu;
+    const mockDoc = {
+      querySelector(sel) {
+        if (sel === '[data-testid="menu-trigger-host"]') return { querySelector: () => triggerBtn };
+        if (sel === '[data-testid="menu-panel-host"]') return panelEl;
+        return null;
+      },
+    };
+
+    assert.equal(
+      comboboxModel.syncMenuTriggerDom({ triggerHostId: "menu-trigger-host", open: false, globals: { document: mockDoc } }),
+      true,
+    );
+    assert.equal(triggerBtn.getAttribute("aria-haspopup"), "menu");
+    assert.equal(triggerBtn.getAttribute("aria-expanded"), "false");
+
+    assert.equal(
+      comboboxModel.syncMenuTriggerDom({ triggerHostId: "menu-trigger-host", open: true, globals: { document: mockDoc } }),
+      true,
+    );
+    assert.equal(triggerBtn.getAttribute("aria-expanded"), "true");
+
+    const syncedCount = comboboxModel.syncMenuPanelItemsDom({
+      panelTestId: "menu-panel-host",
+      items: [
+        { hasChildren: false, isOpen: false },
+        { hasChildren: true, isOpen: true },
+      ],
+      globals: { document: mockDoc },
+    });
+    assert.equal(syncedCount, 2);
+    assert.equal(item0.getAttribute("aria-haspopup"), null);
+    assert.equal(item1.getAttribute("aria-haspopup"), "menu");
+    assert.equal(item1.getAttribute("aria-expanded"), "true");
+    assert.equal(nestedChild.getAttribute("aria-haspopup"), null);
+
+    // 5. Source wiring checks in src/ui/menu.tsx.
+    assert.match(menuSrc, /syncMenuTriggerDom\(/);
+    assert.match(menuSrc, /syncMenuPanelItemsDom\(/);
+    assert.match(menuSrc, /onFocus=\{\(\) => handleRowFocus\(index\(\)\)\}/);
+    assert.match(menuSrc, /autoFocusFirst=\{submenuFocusOnOpen\(\)\}/);
+    assert.match(menuSrc, /openSubmenu\(index, false\)/);
+    assert.match(menuSrc, /openSubmenu\(idx, true\)/);
+    assert.doesNotMatch(menuSrc, /hoveredIndex\.set\(null\)/);
+  });
+
+  it("shared combobox primitive is exported and adopted by CommandPalette, QuickOpenDialog, and Composer", async () => {
+    const [uiIndexSrc, paletteSrc, quickOpenSrc, composerSrc] = await Promise.all([
+      readFile(join(REPO_ROOT, "src/ui/index.ts"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/QuickOpenDialog.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8"),
+    ]);
+
+    assert.match(uiIndexSrc, /export\s*\{[\s\S]*\bcreateCombobox\b[\s\S]*\}\s*from\s*"\.\/combobox"/);
+    assert.match(paletteSrc, /createCombobox\("command-palette"\)/);
+    assert.match(paletteSrc, /testID=\{combobox\.inputHostId\}/);
+    assert.match(paletteSrc, /testID=\{combobox\.listboxHostId\}/);
+
+    assert.match(quickOpenSrc, /createCombobox\("quick-open"\)/);
+    assert.match(quickOpenSrc, /role="listbox"/);
+    assert.match(quickOpenSrc, /<BaseButton[\s\S]*?role="option"/);
+    // Secondary "@ 引用" button must stay outside the role="option" BaseButton.
+    const optionEnd = quickOpenSrc.indexOf("</BaseButton>", quickOpenSrc.indexOf('role="option"'));
+    const citeIdx = quickOpenSrc.indexOf('label="@ 引用"');
+    assert.ok(optionEnd > 0 && citeIdx > optionEnd, 'QuickOpenDialog "@ 引用" button must remain outside role="option"');
+
+    assert.match(composerSrc, /createCombobox\("composer-slash"\)/);
+    assert.match(composerSrc, /createCombobox\("composer-mention"\)/);
+    assert.match(composerSrc, /scheduleMultiTrayComboboxSync\(/);
+  });
+
   it("Checkbox uses rounded-[4px] square indicator without altering global radius-sm token", async () => {
     const checkboxSrc = await readFile(join(REPO_ROOT, "src/ui/checkbox.tsx"), "utf8");
     assert.match(checkboxSrc, /indicatorClass="size-4 items-center justify-center rounded-\[4px\]/);

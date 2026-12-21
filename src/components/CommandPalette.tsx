@@ -1,6 +1,7 @@
 import {
   Clipboard,
   colorScheme,
+  effect,
   horizontalSizeClass,
   type InputRef,
   type KeyEvent,
@@ -80,9 +81,10 @@ import {
   resolveThemeToggleTarget,
   selectRecentThreadIds,
 } from "../triage-model";
-import { Button, Icon, isImeComposingEvent, Kbd, ModalDialog } from "../ui";
+import { Button, createCombobox, Icon, isImeComposingEvent, Kbd, ModalDialog } from "../ui";
 
 export function CommandPalette() {
+  const combobox = createCombobox("command-palette");
   const isRegular = () => horizontalSizeClass() === "regular";
   const tight = () => !isRegular() || viewportHeight() < 760;
   const query = signal("");
@@ -524,6 +526,24 @@ export function CommandPalette() {
     return enabled[0];
   };
 
+  effect(() => {
+    const open = commandPaletteOpen();
+    const sections = filtered().sections;
+    const activeId = activeHighlightId();
+    const items = sections.flatMap((section) => section.items);
+    return combobox.scheduleSync({
+      open,
+      inputRef: searchInputRef,
+      listboxLabel: ARIA_LABELS.commandPalette,
+      activeOptionId: open && activeId ? combobox.optionId(activeId) : undefined,
+      options: items.map((item) => ({
+        id: combobox.optionId(item.id),
+        selected: !item.disabled && activeId === item.id,
+        disabled: item.disabled,
+      })),
+    });
+  });
+
   const handleSelect = (id: string) => {
     close();
     if (id === "action:open-pending-board") openPendingBoard();
@@ -743,7 +763,7 @@ export function CommandPalette() {
         class="w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
         style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
-        <View class="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
+        <View testID={combobox.inputHostId} class="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
           <Icon name="search" size="sm" tone="muted" />
           <Input
             ref={(el) => { searchInputRef = el; }}
@@ -774,7 +794,7 @@ export function CommandPalette() {
           </Button>
         </View>
 
-        <View class="p-2">
+        <View testID={combobox.listboxHostId} class="p-2">
           <Scroll
             ref={(ref) => { scrollRef = ref; }}
             role="listbox"
