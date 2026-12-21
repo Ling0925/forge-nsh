@@ -20,7 +20,13 @@ import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
 import { createControlSocket } from "../server/control-socket.mjs";
 import { createAllowedRoots, createFleetStore } from "../server/fleet-store.mjs";
-import { createGitService, parseSafeHttpUrl } from "../server/git/service.mjs";
+import {
+  createGitService,
+  createNulPathDecoder,
+  parseSafeHttpUrl,
+  selectTopSearchMatches,
+  toSearchEntry,
+} from "../server/git/service.mjs";
 import { createPaneDetector, stripAnsiForTail } from "../server/pty/detector.mjs";
 import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
 import { createPtyManager } from "../server/pty/manager.mjs";
@@ -2306,6 +2312,253 @@ describe("PTY bridge lifecycle and terminal bytes", () => {
     assert.equal(staleClient.messages[0].type, "snapshot");
     assert.ok(staleClient.messages[0].offset > afterDeltaOffset + 256 * 1024);
   });
+
+  async function spawnNonProcBridge(t, { argv, psDelaySeconds = 0, trackStarted = false }) {
+    const dir = await tempDirectory(t, "pty-nonproc");
+    const psLog = join(dir, "ps.log");
+    const psStarted = join(dir, "ps.started");
+    const fakePs = join(dir, "ps");
+    await writeFile(fakePs, [
+      "#!/usr/bin/env python3",
+      "import os, sys, time",
+      'with open(os.environ["PS_LOG"], "a", encoding="utf-8") as f:',
+      '    f.write(f"{os.getpid()} " + " ".join(sys.argv[1:]) + "\\n")',
+      'if os.environ.get("PS_STARTED"):',
+      '    with open(os.environ["PS_STARTED"], "w", encoding="utf-8") as f:',
+      '        f.write("1")',
+      'delay = float(os.environ.get("PS_DELAY_S", "0"))',
+      "if delay > 0:",
+      "    time.sleep(delay)",
+      "args = sys.argv[1:]",
+      'pids = [int(x) for x in args[args.index("-p") + 1].split(",") if x]',
+      'fmt = args[args.index("-o") + 1]',
+      "for pid in pids:",
+      "    try:",
+      '        comm = open(f"/proc/{pid}/comm", encoding="utf-8").read().strip()',
+      "    except OSError:",
+      "        continue",
+      '    print(f"{pid} {comm}" if "pid=" in fmt else comm)',
+    ].join("\n"), "utf8");
+    await chmod(fakePs, 0o755);
+
+    const ptyDir = join(dirname(fileURLToPath(import.meta.url)), "..", "server", "pty");
+    const wrapper = [
+      "import sys",
+      `sys.path.insert(0, ${JSON.stringify(ptyDir)})`,
+      "import pty_bridge",
+      "pty_bridge.has_proc_fs = lambda: False",
+      "pty_bridge.main()",
+    ].join("\n");
+    const cfg = JSON.stringify({ argv, cwd: dir, cols: 80, rows: 24 });
+    const env = {
+      ...process.env,
+      PATH: `${dir}:${process.env.PATH ?? ""}`,
+      PS_LOG: psLog,
+      PS_DELAY_S: String(psDelaySeconds),
+      ...(trackStarted ? { PS_STARTED: psStarted } : {}),
+    };
+    const child = spawn("python3", ["-B", "-u", "-c", wrapper, cfg], { env, stdio: ["pipe", "pipe", "pipe"] });
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.stdin.write('{"t":"k"}\n'); } catch {}
+        child.kill("SIGKILL");
+        await once(child, "exit").catch(() => {});
+      }
+    });
+
+    const frames = [];
+    const waiters = [];
+    let buf = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      buf += chunk;
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        frames.push(msg);
+        for (let i = waiters.length - 1; i >= 0; i -= 1) {
+          if (waiters[i].pred(msg)) {
+            const [w] = waiters.splice(i, 1);
+            clearTimeout(w.timer);
+            w.resolve(msg);
+          }
+        }
+      }
+    });
+
+    function waitForFrame(pred, timeoutMs = 4000) {
+      const existing = frames.find(pred);
+      if (existing) return Promise.resolve(existing);
+      return new Promise((resolve, reject) => {
+        const entry = {
+          pred,
+          resolve,
+          timer: setTimeout(() => {
+            const idx = waiters.indexOf(entry);
+            if (idx >= 0) waiters.splice(idx, 1);
+            reject(new Error(`Timed out waiting for bridge frame after ${timeoutMs}ms`));
+          }, timeoutMs),
+        };
+        waiters.push(entry);
+      });
+    }
+
+    async function readPsInvocations() {
+      try {
+        const text = await readFile(psLog, "utf8");
+        return text.trim().split("\n").filter(Boolean);
+      } catch {
+        return [];
+      }
+    }
+
+    function sendInput(text) {
+      child.stdin.write(`${JSON.stringify({ t: "i", d: Buffer.from(text, "utf8").toString("base64") })}\n`);
+    }
+
+    async function stop() {
+      child.stdin.write('{"t":"k"}\n');
+      await once(child, "exit");
+    }
+
+    return { child, frames, waitForFrame, readPsInvocations, sendInput, stop, psStarted };
+  }
+
+  it("skips redundant ps forks on idle ticks on non-/proc hosts", { timeout: 6000 }, async (t) => {
+    const bridge = await spawnNonProcBridge(t, { argv: ["/bin/sleep", "30"] });
+    const ready = await bridge.waitForFrame((m) => m.t === "ready");
+    const firstFg = await bridge.waitForFrame((m) => m.t === "fg");
+    assert.equal(firstFg.pgrp, ready.pid);
+    assert.equal(firstFg.comm, "sleep");
+    assert.equal(firstFg.shell, false);
+
+    const initialCalls = await bridge.readPsInvocations();
+    assert.equal(initialCalls.length, 1);
+    assert.match(initialCalls[0], new RegExp(`-o pid=,comm= -p ${ready.pid}$`));
+
+    // Wait across >2 probe intervals (0.45s each) on an idle pane and confirm zero extra ps forks.
+    await new Promise((r) => setTimeout(r, 1100));
+    const afterIdleCalls = await bridge.readPsInvocations();
+    assert.equal(afterIdleCalls.length, 1);
+
+    await bridge.stop();
+  });
+
+  it("emits accurate fg frames on pgrp changes and reaps timed-out ps probes on non-/proc hosts", { timeout: 8000 }, async (t) => {
+    const syncDir = await tempDirectory(t, "pty-pgrp-sync");
+    const reclaimFlag = join(syncDir, "reclaim");
+    const controller = [
+      "import os, signal, sys, time",
+      "signal.signal(signal.SIGTTOU, signal.SIG_IGN)",
+      "print('READY', flush=True)",
+      "sys.stdin.readline()",
+      "child = os.fork()",
+      "if child == 0:",
+      "    os.setpgid(0, 0)",
+      "    os.execv('/bin/sleep', ['/bin/sleep', '30'])",
+      "try:",
+      "    os.setpgid(child, child)",
+      "except OSError:",
+      "    pass",
+      "os.tcsetpgrp(0, child)",
+      "print(f'CHILD={child}', flush=True)",
+      `while not os.path.exists(${JSON.stringify(reclaimFlag)}):`,
+      "    time.sleep(0.01)",
+      "os.kill(child, signal.SIGKILL)",
+      "os.waitpid(child, 0)",
+      "os.tcsetpgrp(0, os.getpgrp())",
+      "print('RECLAIMED', flush=True)",
+      "time.sleep(30)",
+    ].join("\n");
+
+    const bridge = await spawnNonProcBridge(t, { argv: ["python3", "-c", controller] });
+    const ready = await bridge.waitForFrame((m) => m.t === "ready");
+    const initialFg = await bridge.waitForFrame((m) => m.t === "fg" && m.pgrp === ready.pid);
+    assert.match(initialFg.comm, /^python/);
+    assert.equal(initialFg.shell, false);
+
+    let out = "";
+    await bridge.waitForFrame((m) => {
+      if (m.t === "o") out += Buffer.from(m.d, "base64").toString("utf8");
+      return out.includes("READY");
+    });
+
+    bridge.sendInput("\n");
+    await bridge.waitForFrame((m) => {
+      if (m.t === "o") out += Buffer.from(m.d, "base64").toString("utf8");
+      return /CHILD=\d+/.test(out);
+    });
+    const childPid = Number(out.match(/CHILD=(\d+)/)[1]);
+    assert.ok(childPid > 1 && childPid !== ready.pid);
+
+    const childFg = await bridge.waitForFrame((m) => m.t === "fg" && m.pgrp === childPid);
+    assert.equal(childFg.comm, "sleep");
+    assert.equal(childFg.shell, false);
+
+    const calls = await bridge.readPsInvocations();
+    assert.ok(calls.some((line) => line.includes(`-p ${childPid},${ready.pid}`)));
+
+    await writeFile(reclaimFlag, "1", "utf8");
+    const reclaimedFg = await bridge.waitForFrame(
+      (m) => m.t === "fg" && m.pgrp === ready.pid && bridge.frames.indexOf(m) > bridge.frames.indexOf(childFg),
+    );
+    assert.match(reclaimedFg.comm, /^python/);
+    await bridge.stop();
+
+    // Verify a hung ps probe (>0.15s timeout) is killed and reaped without hanging bridge shutdown.
+    const slowBridge = await spawnNonProcBridge(t, { argv: ["/bin/sleep", "30"], psDelaySeconds: 2.0, trackStarted: true });
+    while (true) {
+      try { await readFile(slowBridge.psStarted, "utf8"); break; } catch { await new Promise((r) => setTimeout(r, 10)); }
+    }
+    const slowCalls = await slowBridge.readPsInvocations();
+    const psPid = Number(slowCalls[0].split(" ")[0]);
+    assert.ok(psPid > 1);
+    await new Promise((r) => setTimeout(r, 260));
+    assert.throws(() => process.kill(psPid, 0), { code: "ESRCH" });
+    await slowBridge.stop();
+  });
+
+  it("keeps master_fd I/O non-blocking during a slow 120ms ps probe on non-/proc hosts", { timeout: 6000 }, async (t) => {
+    const echoProgram = [
+      "import os, tty",
+      "tty.setraw(0)",
+      "os.write(1, b'ECHO_READY\\n')",
+      "while True:",
+      "    b = os.read(0, 64)",
+      "    if not b: break",
+      "    os.write(1, b)",
+    ].join("\n");
+
+    const bridge = await spawnNonProcBridge(t, {
+      argv: ["python3", "-c", echoProgram],
+      psDelaySeconds: 0.12,
+      trackStarted: true,
+    });
+
+    // Wait until the 120ms ps subprocess has actually started.
+    while (true) {
+      try { await readFile(bridge.psStarted, "utf8"); break; } catch { await new Promise((r) => setTimeout(r, 5)); }
+    }
+
+    const t0 = performance.now();
+    let echoed = "";
+    const echoReceived = bridge.waitForFrame((m) => {
+      if (m.t === "o") echoed += Buffer.from(m.d, "base64").toString("utf8");
+      return echoed.includes("PING_NONBLOCK");
+    });
+    bridge.sendInput("PING_NONBLOCK");
+    await echoReceived;
+    const echoLatencyMs = performance.now() - t0;
+
+    // Must be serviced immediately without waiting for the 120ms ps call to complete.
+    assert.ok(echoLatencyMs < 80, `expected non-blocking echo latency < 80ms during 120ms ps, got ${echoLatencyMs.toFixed(1)}ms`);
+
+    const fg = await bridge.waitForFrame((m) => m.t === "fg");
+    assert.match(fg.comm, /^python/);
+    await bridge.stop();
+  });
 });
 
 function createFocusSpy(label) {
@@ -3415,6 +3668,272 @@ describe("Theme token WCAG 2.2 AA contrast", () => {
   });
 });
 
+describe("standardized tab, disclosure, radio, and toggle primitives (WCAG 2.2 SC 4.1.2 / 1.3.1 / 2.1.1)", () => {
+  it("resolves horizontal/vertical arrow keys, Home/End, wrap-around, disabled skipping, and IME guards in src/ui/aria.ts", async () => {
+    const aria = await import(new URL("../src/ui/aria.ts", import.meta.url));
+    const items = [
+      { id: "first" },
+      { id: "second", disabled: true },
+      { id: "third" },
+      { id: "fourth" },
+    ];
+
+    // Horizontal navigation
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowRight", orientation: "horizontal", currentIndex: 0, items }),
+      2,
+      "skips disabled tab when moving right",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowLeft", orientation: "horizontal", currentIndex: 0, items }),
+      3,
+      "wraps from first tab to last enabled tab",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowRight", orientation: "horizontal", currentIndex: 3, items }),
+      0,
+      "wraps from last tab to first enabled tab",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowDown", orientation: "horizontal", currentIndex: 0, items }),
+      null,
+      "ignores vertical arrows in horizontal orientation",
+    );
+
+    // Vertical navigation
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowDown", orientation: "vertical", currentIndex: 0, items }),
+      2,
+      "skips disabled tab when moving down",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowUp", orientation: "vertical", currentIndex: 2, items }),
+      0,
+      "skips disabled tab when moving up",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowRight", orientation: "vertical", currentIndex: 0, items }),
+      null,
+      "ignores horizontal arrows in vertical orientation",
+    );
+
+    // Home and End in both orientations
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "Home", orientation: "horizontal", currentIndex: 3, items }),
+      0,
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "End", orientation: "vertical", currentIndex: 0, items }),
+      3,
+    );
+
+    // All disabled returns null
+    assert.equal(
+      aria.resolveTabKeyIndex({
+        key: "ArrowRight",
+        orientation: "horizontal",
+        currentIndex: 0,
+        items: [{ id: "a", disabled: true }, { id: "b", disabled: true }],
+      }),
+      null,
+    );
+
+    // IME composition guard
+    assert.equal(
+      aria.resolveTabKeyIndex({
+        key: "ArrowRight",
+        orientation: "horizontal",
+        currentIndex: 0,
+        items,
+        isComposing: true,
+      }),
+      null,
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({
+        key: "ArrowRight",
+        orientation: "horizontal",
+        currentIndex: 0,
+        items,
+        keyCode: 229,
+      }),
+      null,
+    );
+
+    // Split pane focus cycling
+    assert.equal(aria.resolveSplitPaneFocusSide("primary", "toggle"), "secondary");
+    assert.equal(aria.resolveSplitPaneFocusSide("secondary", "toggle"), "primary");
+    assert.equal(aria.resolveSplitPaneFocusSide("primary", "secondary"), "secondary");
+    assert.equal(aria.resolveSplitPaneFocusSide("secondary", "primary"), "primary");
+  });
+
+  it("synchronizes DOM ARIA attributes safely via syncAriaAttributes", async () => {
+    const aria = await import(new URL("../src/ui/aria.ts", import.meta.url));
+    aria.resetAriaIdCounterForTests();
+    assert.equal(aria.createAriaId("tab"), "nsh-tab-1");
+    assert.equal(aria.createAriaId("tab"), "nsh-tab-2");
+
+    const attrs = new Map();
+    const mockDoc = {
+      querySelector(selector) {
+        if (selector !== '[data-testid="test-trigger"]') return null;
+        return {
+          setAttribute(name, value) {
+            attrs.set(name, value);
+          },
+          removeAttribute(name) {
+            attrs.delete(name);
+          },
+        };
+      },
+    };
+
+    assert.equal(
+      aria.syncAriaAttributes(
+        "test-trigger",
+        {
+          id: "settings-tab-general",
+          "aria-expanded": true,
+          "aria-pressed": false,
+          "aria-controls": "settings-panel-general",
+          "aria-labelledby": "settings-heading",
+        },
+        mockDoc,
+      ),
+      true,
+    );
+    assert.equal(attrs.get("id"), "settings-tab-general");
+    assert.equal(attrs.get("aria-expanded"), "true");
+    assert.equal(attrs.get("aria-pressed"), "false");
+    assert.equal(attrs.get("aria-controls"), "settings-panel-general");
+    assert.equal(attrs.get("aria-labelledby"), "settings-heading");
+
+    // Gracefully no-ops when element or document is missing
+    assert.equal(aria.syncAriaAttributes("missing-id", { "aria-expanded": false }, mockDoc), false);
+    assert.equal(aria.syncAriaAttributes("test-trigger", { "aria-expanded": false }, null), false);
+    assert.equal(aria.syncAriaAttributes(undefined, { "aria-expanded": false }, mockDoc), false);
+  });
+
+  it("verifies shared primitives and all migrated components expose required ARIA roles and states", async () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const read = (rel) => readFile(join(repoRoot, rel), "utf8");
+    const [
+      tabsSrc,
+      disclosureSrc,
+      segmentedSrc,
+      buttonSrc,
+      uiIndexSrc,
+      settingsSrc,
+      inspectorSrc,
+      sidebarSrc,
+      appSrc,
+      terminalDockSrc,
+      terminalPaneSrc,
+      transcriptSrc,
+      botCardsSrc,
+      centerHeaderSrc,
+      newThreadSrc,
+      generalSettingsSrc,
+    ] = await Promise.all([
+      read("src/ui/tabs.tsx"),
+      read("src/ui/disclosure.tsx"),
+      read("src/ui/segmented-control.tsx"),
+      read("src/ui/button.tsx"),
+      read("src/ui/index.ts"),
+      read("src/components/Settings.tsx"),
+      read("src/components/Inspector.tsx"),
+      read("src/components/Sidebar.tsx"),
+      read("App.tsx"),
+      read("src/components/terminal/TerminalDock.tsx"),
+      read("src/components/terminal/TerminalPane.tsx"),
+      read("src/components/Transcript.tsx"),
+      read("src/components/transcript/BotCards.tsx"),
+      read("src/components/CenterHeader.tsx"),
+      read("src/components/NewThreadDialog.tsx"),
+      read("src/components/settings/GeneralSettings.tsx"),
+    ]);
+
+    // Shared primitives
+    assert.match(tabsSrc, /Tab as BaseTab, Tabs as BaseTabs/);
+    assert.match(tabsSrc, /resolveTabKeyIndex/);
+    assert.match(tabsSrc, /role="tabpanel"/);
+    assert.match(tabsSrc, /"aria-controls"/);
+    assert.match(tabsSrc, /"aria-labelledby"/);
+
+    assert.match(disclosureSrc, /Collapsible/);
+    assert.match(disclosureSrc, /"aria-expanded"/);
+    assert.match(disclosureSrc, /"aria-controls"/);
+
+    assert.match(segmentedSrc, /<ToggleGroup[\s\S]{0,120}accessibilityLabel=\{props\.accessibilityLabel\}/);
+
+    assert.match(buttonSrc, /expanded\?: boolean/);
+    assert.match(buttonSrc, /pressed\?: boolean/);
+    assert.match(buttonSrc, /"aria-expanded": own\.expanded/);
+    assert.match(buttonSrc, /"aria-pressed": own\.pressed/);
+
+    assert.match(uiIndexSrc, /export \{ Disclosure, type DisclosureProps \} from "\.\/disclosure"/);
+    assert.match(uiIndexSrc, /export \{ Tab, TabPanel, type TabPanelProps, type TabProps, Tabs, type TabsProps \} from "\.\/tabs"/);
+
+    // Settings.tsx: direct Tabs -> Tab ownership in regular & compact views + TabPanel
+    assert.doesNotMatch(settingsSrc, /role="tablist"/);
+    assert.doesNotMatch(settingsSrc, /role="tab"/);
+    assert.match(settingsSrc, /<Tabs[\s\S]{0,200}orientation="vertical"/);
+    assert.match(settingsSrc, /<Tabs[\s\S]{0,200}orientation="horizontal"/);
+    assert.match(settingsSrc, /<TabPanel/);
+
+    // Inspector.tsx: shared Tabs/Tab/TabPanel
+    assert.match(inspectorSrc, /from "\.\.\/ui\/tabs"/);
+    assert.match(inspectorSrc, /<TabPanel/);
+
+    // Sidebar.tsx + App.tsx: shared SegmentedControl (ToggleGroup/Toggle) for stage & filter, older Disclosure, main TabPanel
+    assert.doesNotMatch(sidebarSrc, /role="tablist"/);
+    assert.doesNotMatch(sidebarSrc, /role="tab"/);
+    assert.match(sidebarSrc, /<SegmentedControl[\s\S]{0,160}accessibilityLabel="主舞台模式切换"/);
+    assert.match(sidebarSrc, /<SegmentedControl[\s\S]{0,160}accessibilityLabel="线程快速筛选"/);
+    assert.match(sidebarSrc, /<Disclosure[\s\S]{0,200}切换以往的对话/);
+    assert.match(appSrc, /<TabPanel[\s\S]{0,160}panelId="main-stage-panel"/);
+
+    // TerminalDock.tsx + TerminalPane.tsx: Tabs/Tab/TabPanel + keyboard split pane focus, zero View onPress
+    assert.match(terminalDockSrc, /<Tabs[\s\S]{0,240}accessibilityLabel="终端标签页"/);
+    assert.match(terminalDockSrc, /<TabPanel/);
+    assert.doesNotMatch(terminalDockSrc, /<View[^>]*onPress=/);
+    assert.match(terminalDockSrc, /keymap\.bind\("mod\+alt\+\["/);
+    assert.match(terminalDockSrc, /keymap\.bind\("mod\+alt\+\]"/);
+    assert.match(terminalDockSrc, /<ToggleGroup accessibilityLabel="分屏窗格焦点"/);
+    assert.match(terminalPaneSrc, /<Toggle[\s\S]{0,180}pressed=\{props\.isFocusedSide === true\}/);
+
+    // Disclosures in Transcript.tsx and BotCards.tsx
+    assert.match(transcriptSrc, /<Disclosure[\s\S]{0,180}展开或收起任务计划/);
+    assert.match(botCardsSrc, /<Disclosure[\s\S]{0,180}ARIA_LABELS\.toggleManagedSessions/);
+
+    // CenterHeader.tsx drawer expanded & terminal pressed states
+    assert.match(centerHeaderSrc, /expanded=\{dockSidebar\(\) \? !sidebarCollapsed\(\) : sidebarOpen\(\)\}/);
+    assert.match(centerHeaderSrc, /expanded=\{inspectorOpen\(\) && reviewTab\(\) === "changes"\}/);
+    assert.match(centerHeaderSrc, /pressed=\{terminalActive\(\)\}/);
+    assert.match(centerHeaderSrc, /expanded=\{inspectorOpen\(\) && reviewTab\(\) === "files"\}/);
+    assert.match(centerHeaderSrc, /expanded=\{inspectorOpen\(\)\}/);
+
+    // NewThreadDialog.tsx ToggleGroup / Toggle for presets, machines, models
+    assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="终端预设"/);
+    assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="目标主机"/);
+    assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="选择参与模型"/);
+
+    // GeneralSettings.tsx RadioGroup / Radio for theme presets
+    assert.doesNotMatch(generalSettingsSrc, /role="radiogroup"/);
+    assert.doesNotMatch(generalSettingsSrc, /role="radio"/);
+    assert.match(generalSettingsSrc, /<RadioGroup class="flex-row flex-wrap gap-2\.5" accessibilityLabel="配色方案">/);
+
+    // Monochrome guardrail across new UI modules
+    for (const [name, src] of [
+      ["src/ui/aria.ts", await read("src/ui/aria.ts")],
+      ["src/ui/tabs.tsx", tabsSrc],
+      ["src/ui/disclosure.tsx", disclosureSrc],
+    ]) {
+      assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false, `${name} must not use bare text-primary`);
+    }
+  });
+});
+
 describe("Transcript grouping, history metadata index, search memoization, and benchmark", () => {
   function createReactiveRuntime() {
     let activeComputed = null;
@@ -3805,6 +4324,148 @@ describe("Transcript grouping, history metadata index, search memoization, and b
       streamOptimizedMs < streamBaselineMs,
       `Expected faster streaming flushes: baseline=${streamBaselineMs.toFixed(2)}ms, optimized=${streamOptimizedMs.toFixed(2)}ms`,
     );
+  });
+});
+
+describe("herdr-bridge: version caching & in-flight list coalescing", () => {
+  async function withFakeHc(t) {
+    const dir = await tempDirectory(t, "fake-hc");
+    const logPath = join(dir, "invocations.log");
+    const hcPath = join(dir, "hc");
+    const script = [
+      `#!${process.execPath}`,
+      `import { appendFileSync } from "node:fs";`,
+      `const args = process.argv.slice(2);`,
+      `appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + "\\n");`,
+      `const sleep = (ms) => new Promise((r) => setTimeout(r, ms));`,
+      `if (args[0] === "--version") {`,
+      `  await sleep(30);`,
+      `  process.stdout.write("hc 0.9.42\\n");`,
+      `} else if (args[0] === "ls") {`,
+      `  await sleep(60);`,
+      `  process.stdout.write(JSON.stringify([{ id: "t1", name: "dev", machine: "local", state: "idle", command: "bash" }]));`,
+      `} else if (args[0] === "machine" && args[1] === "ls") {`,
+      `  await sleep(60);`,
+      `  process.stdout.write(JSON.stringify([{ name: "m1", target: "ssh://box", status: "ready" }]));`,
+      `} else {`,
+      `  process.stdout.write("{}");`,
+      `}`,
+    ].join("\n");
+    await writeFile(hcPath, script, { mode: 0o755 });
+    await chmod(hcPath, 0o755);
+
+    const prevPath = process.env.PATH ?? "";
+    process.env.PATH = `${dir}:${prevPath}`;
+    t.after(() => {
+      process.env.PATH = prevPath;
+    });
+
+    const readLog = async () => {
+      const raw = await readFile(logPath, "utf8").catch(() => "");
+      return raw
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    };
+    return { dir, hcPath, readLog };
+  }
+
+  it("caches hc --version across concurrent and repeated status() calls", async (t) => {
+    const { hcPath, readLog } = await withFakeHc(t);
+    const bridge = await createHerdrBridge({ ptyManager: {} });
+    assert.equal(bridge.available, true);
+    assert.equal(bridge.binary, hcPath);
+
+    // Concurrent initial probes share one hc --version subprocess
+    const [s1, s2, s3] = await Promise.all([bridge.status(), bridge.status(), bridge.status()]);
+    assert.equal(s1.available, true);
+    assert.equal(s1.version, "hc 0.9.42");
+    assert.deepEqual(s2, s1);
+    assert.deepEqual(s3, s1);
+
+    // Mutating returned object must not corrupt cached status
+    s1.version = "mutated";
+
+    // Subsequent sequential probes reuse cache without spawning hc --version again
+    const s4 = await bridge.status();
+    const s5 = await bridge.status();
+    assert.equal(s4.version, "hc 0.9.42");
+    assert.deepEqual(s5, s4);
+
+    const calls = await readLog();
+    const versionCalls = calls.filter((argv) => argv[0] === "--version");
+    assert.equal(versionCalls.length, 1, `Expected hc --version to run once, got ${versionCalls.length}`);
+  });
+
+  it("coalesces concurrent listTerminals() and listMachines() across HTTP and control-socket callers", async (t) => {
+    const { dir, readLog } = await withFakeHc(t);
+    const bridge = await createHerdrBridge({ ptyManager: {} });
+    const fleetStore = createFleetStore(dir);
+    const authManager = createAuthManager({ runDir: dir, host: "127.0.0.1", enabled: false });
+    const ptyManager = {
+      listPanes: () => [],
+      getPresets: () => [],
+    };
+    const controlHandler = createControlPlaneHandler({
+      authManager,
+      fleetStore,
+      ptyManager,
+      herdrBridge: bridge,
+      runtimeMeta: { workspace: dir },
+      getFleetCursor: () => 0,
+      securityHeaders: () => ({}),
+    });
+    const runDir = join(dir, "run");
+    const socketPath = join(runDir, "control.sock");
+    const controlSocket = createControlSocket({
+      runDir,
+      socketPath,
+      ptyManager,
+      fleetStore,
+      herdrBridge: bridge,
+    });
+    await controlSocket.start();
+    t.after(() => controlSocket.close());
+    const ctlClient = createControlClient(socketPath);
+
+    // Fire concurrent listTerminals via direct bridge, HTTP route, and control socket
+    const [tDirect, tHttp, tSock] = await Promise.all([
+      bridge.listTerminals(),
+      callControl(controlHandler, "/api/herdr/list", undefined, "127.0.0.1"),
+      ctlClient.call("herdr.list"),
+    ]);
+    assert.equal(tDirect.terminals.length, 1);
+    assert.equal(tHttp.body.terminals.length, 1);
+    assert.equal(tSock.terminals.length, 1);
+
+    // Fire concurrent listMachines via direct bridge, HTTP route, and control socket
+    const [mDirect, mHttp, mSock] = await Promise.all([
+      bridge.listMachines(),
+      callControl(controlHandler, "/api/herdr/machines", undefined, "127.0.0.1"),
+      ctlClient.call("herdr.machines"),
+    ]);
+    assert.equal(mDirect.machines.length, 1);
+    assert.equal(mHttp.body.machines.length, 1);
+    assert.equal(mSock.machines.length, 1);
+
+    const callsAfterConcurrent = await readLog();
+    assert.equal(
+      callsAfterConcurrent.filter((argv) => argv[0] === "ls").length,
+      1,
+      "Concurrent listTerminals() calls must share a single hc ls subprocess",
+    );
+    assert.equal(
+      callsAfterConcurrent.filter((argv) => argv[0] === "machine").length,
+      1,
+      "Concurrent listMachines() calls must share a single hc machine ls subprocess",
+    );
+
+    // A subsequent call after settlement must execute a fresh subprocess
+    await Promise.all([bridge.listTerminals(), bridge.listMachines()]);
+    const callsAfterFollowup = await readLog();
+    assert.equal(callsAfterFollowup.filter((argv) => argv[0] === "ls").length, 2);
+    assert.equal(callsAfterFollowup.filter((argv) => argv[0] === "machine").length, 2);
   });
 });
 
@@ -4908,5 +5569,247 @@ describe("Pre-encoded shared WebSocket frames & broadcast", () => {
     const k20 = ptyResults.find((r) => r.k === 20);
     assert.ok(k5.speedup > 2, `Expected >2x speedup at K=5, got ${k5.speedup.toFixed(2)}x`);
     assert.ok(k20.speedup > 5, `Expected >5x speedup at K=20, got ${k20.speedup.toFixed(2)}x`);
+  });
+});
+
+describe("File search index precomputation, top-K selection, streaming git ls-files, and benchmark", () => {
+  function baselineSearchFiles(rawFiles, query, maxItems) {
+    const q = String(query ?? "").trim().toLowerCase();
+    const scored = [];
+    for (const file of rawFiles) {
+      const lower = file.toLowerCase();
+      const base = lower.split("/").pop() ?? lower;
+      let score = -1;
+      if (base === q) score = 1000;
+      else if (base.startsWith(q)) score = 700 - base.length;
+      else if (base.includes(q)) score = 500 - base.length;
+      else if (lower.includes(q)) score = 300 - lower.length;
+      else {
+        let qi = 0;
+        for (let i = 0; i < lower.length && qi < q.length; i += 1) {
+          if (lower[i] === q[qi]) qi += 1;
+        }
+        if (qi === q.length) score = 100 - lower.length;
+      }
+      if (score >= 0) scored.push({ file, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
+    return {
+      files: scored.slice(0, maxItems).map((s) => s.file),
+      total: scored.length,
+      truncated: scored.length > maxItems,
+    };
+  }
+
+  it("matches original full-sort ranking identically on mixed-case, Unicode, tie-broken, and edge-case paths", () => {
+    const rawFiles = [
+      "service",
+      "Service",
+      "src/Service.ts",
+      "src/service.ts",
+      "server/git/service.mjs",
+      "server/api/Service.mjs",
+      "server/beta/service.mjs",
+      "server/alpha/service.mjs",
+      "src/components/ServiceCard.tsx",
+      "src/components/MyService.tsx",
+      "src/services/index.ts",
+      "docs/报告.md",
+      "docs/季度报告/汇总.md",
+      "docs/报告/Index.md",
+      "src/café/Index.tsx",
+      "src/cafe/index.tsx",
+      "src/Äpfel/Service.ts",
+      "src/apfel/service.ts",
+      "a/b/c/s_r_v_c.txt",
+      "very/long/" + "nested/".repeat(16) + "s_e_r_v_i_c_e.txt",
+      "very/long/" + "nested/".repeat(16) + "service-match.txt",
+      "README.md",
+      "package.json",
+    ];
+    const entries = rawFiles.map(toSearchEntry);
+    const queries = ["service", "s", "sr", "报告", "index", "cafe", "café", "apf", "svc", "nonexistent"];
+    const limits = [1, 2, 5, 10, 60];
+
+    for (const query of queries) {
+      for (const limit of limits) {
+        const expected = baselineSearchFiles(rawFiles, query, limit);
+        const actual = selectTopSearchMatches(entries, query.trim().toLowerCase(), limit);
+        assert.deepEqual(
+          actual,
+          expected,
+          `Parity mismatch for query=${JSON.stringify(query)} limit=${limit}`,
+        );
+      }
+    }
+  });
+
+  it("decodes NUL-delimited UTF-8 paths across arbitrary chunk boundaries", () => {
+    const expected = [
+      "src/service.mjs",
+      "docs/季度报告/汇总.md",
+      "src/🚀/launch.ts",
+      "packages/café/über.tsx",
+      "trailing-without-nul.txt",
+    ];
+    const payload = Buffer.from(
+      `${expected[0]}\0${expected[1]}\0${expected[2]}\0\0${expected[3]}\0${expected[4]}`,
+      "utf8",
+    );
+
+    for (const chunkSize of [1, 2, 3, 5, 7, 16, payload.length]) {
+      const decoded = [];
+      const decoder = createNulPathDecoder((file) => decoded.push(file));
+      for (let offset = 0; offset < payload.length; offset += chunkSize) {
+        decoder.push(payload.subarray(offset, offset + chunkSize));
+      }
+      decoder.flush();
+      assert.deepEqual(decoded, expected, `Chunk size ${chunkSize} failed`);
+    }
+  });
+
+  it("streams git ls-files output past 2 MiB (40,000 files) without falling back to 2,500-file walk", async (t) => {
+    const { launchWorkspace: rootPath, gitService: service } = await workspaceFixture(t, { repo: true });
+    const emptyBlob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: rootPath,
+      input: "",
+      encoding: "utf8",
+    }).trim();
+
+    const FILE_COUNT = 40_000;
+    const lines = new Array(FILE_COUNT);
+    let expectedStdoutBytes = 0;
+    for (let i = 0; i < FILE_COUNT; i += 1) {
+      const pkg = String(i % 100).padStart(3, "0");
+      const feat = String(Math.floor(i / 100) % 50).padStart(2, "0");
+      const rel = `packages/pkg-${pkg}/src/components/feature-${feat}/service-${String(i).padStart(5, "0")}.ts`;
+      lines[i] = `100644 ${emptyBlob}\t${rel}`;
+      expectedStdoutBytes += Buffer.byteLength(rel, "utf8") + 1;
+    }
+    assert.ok(
+      expectedStdoutBytes > 2 * 1024 * 1024,
+      `Expected >2 MiB git ls-files stdout, got ${expectedStdoutBytes} bytes`,
+    );
+
+    execFileSync("git", ["update-index", "--index-info"], {
+      cwd: rootPath,
+      input: `${lines.join("\n")}\n`,
+    });
+
+    const emptyQueryRes = await service.searchFiles({ rootPath, query: "", limit: 60 });
+    assert.equal(emptyQueryRes.total, FILE_COUNT + 1);
+    assert.equal(emptyQueryRes.files.length, 60);
+    assert.equal(emptyQueryRes.truncated, true);
+    assert.equal(typeof emptyQueryRes.indexVersion, "number");
+
+    const exactRes = await service.searchFiles({ rootPath, query: "service-39999.ts", limit: 10 });
+    assert.equal(exactRes.total, 1);
+    assert.equal(exactRes.truncated, false);
+    assert.equal(exactRes.files.length, 1);
+    assert.ok(exactRes.files[0].endsWith("/service-39999.ts"));
+
+    const broadRes = await service.searchFiles({ rootPath, query: "service", limit: 60 });
+    assert.equal(broadRes.total, FILE_COUNT);
+    assert.equal(broadRes.files.length, 60);
+    assert.equal(broadRes.truncated, true);
+  });
+
+  it("preserves readdir fallback for non-Git roots and avoids fallback on empty Git repos", async (t) => {
+    const nonGit = await workspaceFixture(t, { repo: false });
+    await mkdir(join(nonGit.launchWorkspace, "nested"), { recursive: true });
+    await writeFile(join(nonGit.launchWorkspace, "nested", "plain.txt"), "hi");
+    const nonGitRes = await nonGit.gitService.searchFiles({ rootPath: nonGit.launchWorkspace, query: "plain" });
+    assert.deepEqual(nonGitRes.files, ["nested/plain.txt"]);
+    assert.equal(nonGitRes.total, 1);
+
+    const emptyGit = await workspaceFixture(t, { repo: true });
+    execFileSync("git", ["rm", "-f", "tracked.txt"], { cwd: emptyGit.launchWorkspace });
+    await writeFile(join(emptyGit.launchWorkspace, ".gitignore"), "ignored.txt\n.gitignore\n");
+    await writeFile(join(emptyGit.launchWorkspace, "ignored.txt"), "secret");
+    const emptyGitRes = await emptyGit.gitService.searchFiles({ rootPath: emptyGit.launchWorkspace, query: "" });
+    assert.deepEqual(emptyGitRes.files, []);
+    assert.equal(emptyGitRes.total, 0);
+  });
+
+  it("benchmark: 30,000-file top-K search latency vs baseline full sort", (t) => {
+    const FILE_COUNT = 30_000;
+    const dirs = [
+      "src/components",
+      "src/hooks",
+      "src/utils",
+      "src/pages",
+      "server/git",
+      "server/pty",
+      "server/routes",
+      "packages/core/src",
+      "packages/ui/components",
+      "scripts/tools",
+    ];
+    const stems = [
+      "service",
+      "component",
+      "search",
+      "store",
+      "controller",
+      "renderer",
+      "adapter",
+      "helper",
+      "dialog",
+      "panel",
+    ];
+    const exts = [".ts", ".tsx", ".mjs", ".css", ".json"];
+    const rawFiles = new Array(FILE_COUNT);
+    for (let i = 0; i < FILE_COUNT; i += 1) {
+      const dir = dirs[i % dirs.length];
+      const mod = String(Math.floor(i / 100)).padStart(3, "0");
+      const stem = stems[(i * 7) % stems.length];
+      const ext = exts[i % exts.length];
+      rawFiles[i] = `${dir}/mod-${mod}/${stem}-${i}${ext}`;
+    }
+    const entries = rawFiles.map(toSearchEntry);
+    const queries = ["s", "sr", "comp", "service"];
+    const LIMIT = 60;
+    const RUNS = 9;
+
+    const median = (values) => {
+      const sorted = [...values].sort((a, b) => a - b);
+      return sorted[Math.floor(sorted.length / 2)];
+    };
+
+    // Warm up JIT for both implementations
+    for (const q of queries) {
+      baselineSearchFiles(rawFiles, q, LIMIT);
+      selectTopSearchMatches(entries, q, LIMIT);
+    }
+
+    for (const q of queries) {
+      const baselineTimes = [];
+      const optimizedTimes = [];
+      let baselineOut;
+      let optimizedOut;
+      for (let r = 0; r < RUNS; r += 1) {
+        const t0 = performance.now();
+        baselineOut = baselineSearchFiles(rawFiles, q, LIMIT);
+        baselineTimes.push(performance.now() - t0);
+
+        const t1 = performance.now();
+        optimizedOut = selectTopSearchMatches(entries, q, LIMIT);
+        optimizedTimes.push(performance.now() - t1);
+      }
+      assert.deepEqual(optimizedOut, baselineOut, `Benchmark parity mismatch for query=${q}`);
+      const baseMed = median(baselineTimes);
+      const optMed = median(optimizedTimes);
+      t.diagnostic(
+        `[benchmark file-search 30k] query=${JSON.stringify(q)} total=${optimizedOut.total}: baseline=${baseMed.toFixed(2)}ms vs optimized=${optMed.toFixed(2)}ms (${(baseMed / Math.max(optMed, 0.01)).toFixed(1)}x)`,
+      );
+      assert.ok(
+        optMed < 10,
+        `Expected single-digit ms median for query=${JSON.stringify(q)}, got ${optMed.toFixed(2)}ms`,
+      );
+      assert.ok(
+        optMed < baseMed,
+        `Expected optimized (${optMed.toFixed(2)}ms) faster than baseline (${baseMed.toFixed(2)}ms) for query=${JSON.stringify(q)}`,
+      );
+    }
   });
 });

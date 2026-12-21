@@ -44,6 +44,10 @@ import stopIcon from "../assets/icons/stop.svg";
 import terminalIcon from "../assets/icons/terminal.svg";
 import trashIcon from "../assets/icons/trash.svg";
 import {
+  applyDecorativeHidden,
+  createDecorativeHostId,
+} from "./a11y-primitives";
+import {
   createInlineIconHostId,
   INLINE_ICON_NAMES,
   type InlineIconName,
@@ -149,6 +153,8 @@ export interface IconProps {
   tone?: IconTone;
   size?: IconSize;
   class?: string;
+  /** Optional accessible label for standalone informative icons. Defaults to decorative (hidden). */
+  accessibilityLabel?: string;
 }
 
 function isInlineIcon(name: IconName): name is InlineIconName {
@@ -160,29 +166,37 @@ interface InlineWebIconProps {
   tone?: IconTone;
   size?: IconSize;
   class?: string;
+  accessibilityLabel?: string;
 }
 
 function InlineWebIcon(props: InlineWebIconProps) {
-  const [own] = split(props, ["name", "tone", "size", "class"]);
+  const [own] = split(props, ["name", "tone", "size", "class", "accessibilityLabel"]);
   const hostId = createInlineIconHostId(own.name);
   const metrics = () => ICON_METRICS[own.size ?? "sm"];
   const toneClass = () => INLINE_TONE_CLASSES[own.tone ?? "inherit"];
+  const resolvedLabel = () => own.accessibilityLabel?.trim() ?? "";
+  const isDecorative = () => resolvedLabel().length === 0;
   effect(() => {
     const name = own.name;
     if (!isInlineIcon(name)) return;
     const glyphSize = metrics().glyphSize;
-    const timer = setTimeout(() => mountInlineIcon(hostId, name, glyphSize), 0);
+    const decorative = isDecorative();
+    const timer = setTimeout(() => {
+      mountInlineIcon(hostId, name, glyphSize);
+      applyDecorativeHidden(hostId, decorative);
+    }, 0);
     return () => clearTimeout(timer);
   });
   return (
     <View class={`pointer-events-none shrink-0 items-center justify-center ${metrics().frameClass} ${own.class ?? ""}`}>
       <Text
         testID={hostId}
-        accessibilityLabel=""
+        accessibilityLabel={resolvedLabel()}
         onLayout={() => {
           const name = own.name;
           if (isInlineIcon(name)) {
             mountInlineIcon(hostId, name, metrics().glyphSize);
+            applyDecorativeHidden(hostId, isDecorative());
           }
         }}
         style={{ width: metrics().glyphSize, height: metrics().glyphSize }}
@@ -196,15 +210,32 @@ function InlineWebIcon(props: InlineWebIconProps) {
 
 /** Reicon icon inside a compact transparent frame. */
 export function Icon(props: IconProps) {
-  const [own] = split(props, ["name", "tone", "size", "class"]);
+  const [own] = split(props, ["name", "tone", "size", "class", "accessibilityLabel"]);
+  const imageHostId = createDecorativeHostId("icon");
   const metrics = () => ICON_METRICS[own.size ?? "sm"];
   const useInlineWeb = () => platform.os === "web" && isInlineIcon(own.name);
+  const resolvedLabel = () => own.accessibilityLabel?.trim() ?? "";
+  const isDecorative = () => resolvedLabel().length === 0;
+
+  effect(() => {
+    if (useInlineWeb()) return;
+    const decorative = isDecorative();
+    const timer = setTimeout(() => applyDecorativeHidden(imageHostId, decorative), 0);
+    return () => clearTimeout(timer);
+  });
+
   return (
     <If
       when={useInlineWeb()}
       else={(
-        <View class={`shrink-0 items-center justify-center ${metrics().frameClass} ${own.class ?? ""}`}>
+        <View
+          testID={imageHostId}
+          accessibilityLabel={resolvedLabel()}
+          onLayout={() => applyDecorativeHidden(imageHostId, isDecorative())}
+          class={`shrink-0 items-center justify-center ${metrics().frameClass} ${own.class ?? ""}`}
+        >
           <Image
+            accessibilityLabel={resolvedLabel()}
             src={ICONS[own.name]}
             style={{
               width: metrics().glyphSize,
@@ -220,6 +251,7 @@ export function Icon(props: IconProps) {
         tone={own.tone}
         size={own.size}
         class={own.class}
+        accessibilityLabel={own.accessibilityLabel}
       />
     </If>
   );

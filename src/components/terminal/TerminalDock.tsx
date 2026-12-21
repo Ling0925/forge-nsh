@@ -1,6 +1,5 @@
-import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { attentionDotClass } from "../../fleet";
+import { effect, horizontalSizeClass, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Toggle, ToggleGroup } from "nsh/base";
 import type { PtyPaneSummary } from "../../pty-client";
 import {
   activePaneId,
@@ -22,8 +21,11 @@ import {
 import { projectScriptsData } from "../../review-store";
 import { activeSessionId, activeSnapshot, activeThreadMeta, isPtyThread, workspace } from "../../store";
 import { focusRingClass, motionClasses } from "../../theme";
+import { resolveSplitPaneFocusSide, type SplitPaneSide } from "../../ui/aria";
 import { Icon } from "../../ui/icon";
 import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
+import { StatusIndicator } from "../../ui/status-indicator";
+import { Tab, TabPanel, Tabs } from "../../ui/tabs";
 import { TerminalPane } from "./TerminalPane";
 
 function termBtnClass(regular: boolean, active = false): string {
@@ -42,7 +44,8 @@ function termIconBtnClass(regular: boolean): string {
 
 export function TerminalDock(props: { full?: boolean }) {
   const isRegular = () => horizontalSizeClass() === "regular";
-  const focusedSide = signal<"primary" | "secondary">("primary");
+  const focusedSide = signal<SplitPaneSide>("primary");
+  const tabRefs = new Map<string, ViewRef>();
   const threadId = () => activeSessionId();
   const threadCwd = () =>
     activeSnapshot()?.workspace ||
@@ -135,7 +138,43 @@ export function TerminalDock(props: { full?: boolean }) {
     const id = primaryId();
     return id ? visiblePanes().find((p) => p.id === id) : undefined;
   };
+  const isSplitVisible = () =>
+    isRegular() && zoomedId() === undefined && secondaryId() !== undefined;
+  const focusedPaneId = () =>
+    isSplitVisible() && focusedSide() === "secondary"
+      ? (secondaryId() ?? primaryId())
+      : (zoomedId() ?? primaryId());
+  const focusedPane = () => {
+    const id = focusedPaneId();
+    return id ? visiblePanes().find((p) => p.id === id) : undefined;
+  };
   const isPurePty = () => isPtyThread(threadId());
+
+  const selectTerminalTab = (paneId: string) => {
+    if (secondaryId() === paneId) {
+      // 点击或按键切换到副窗格标签只切换焦点，不销毁分屏
+      focusedSide.set("secondary");
+      if (zoomedPaneId()) zoomedPaneId.set(paneId);
+    } else {
+      focusedSide.set("primary");
+      activePaneId.set(paneId);
+      if (zoomedPaneId() && zoomedPaneId() !== paneId) zoomedPaneId.set(paneId);
+    }
+  };
+
+  effect(() => {
+    if (!isSplitVisible()) return;
+    const unbindPrimary = keymap.bind("mod+alt+[", () => {
+      focusedSide.set(resolveSplitPaneFocusSide(focusedSide(), "primary"));
+    });
+    const unbindSecondary = keymap.bind("mod+alt+]", () => {
+      focusedSide.set(resolveSplitPaneFocusSide(focusedSide(), "secondary"));
+    });
+    return () => {
+      unbindPrimary?.();
+      unbindSecondary?.();
+    };
+  });
 
   // Collapse double-stacked dock + pane headers into ONE sleek 36px bar when a thread has a single pane on desktop.
   const singleUnifiedPane = () =>
@@ -185,59 +224,94 @@ export function TerminalDock(props: { full?: boolean }) {
           style={{ minHeight: isRegular() ? 36 : 40 }}
         >
           <Scroll horizontal contentClass="flex-row items-center gap-1" class="min-w-0 flex-1">
-            <Each of={visiblePanes()} key={(p) => p.id}>
-              {(pane) => {
-                const isInSplit = () => secondaryId() !== undefined;
-                const selected = () =>
-                  isInSplit()
-                    ? (focusedSide() === "secondary" ? secondaryId() === pane().id : primaryId() === pane().id)
-                    : primaryId() === pane().id;
-                return (
-                  <View class="flex-row items-center gap-0.5">
-                    <BaseButton
-                      selected={selected()}
-                      onPress={() => {
-                        if (secondaryId() === pane().id) {
-                          // 点击副窗格标签只切换焦点，不销毁分屏
-                          focusedSide.set("secondary");
-                          if (zoomedPaneId()) zoomedPaneId.set(pane().id);
-                        } else {
-                          focusedSide.set("primary");
-                          activePaneId.set(pane().id);
-                          if (zoomedPaneId() && zoomedPaneId() !== pane().id) zoomedPaneId.set(pane().id);
-                        }
-                      }}
-                      accessibilityLabel={`切换到终端 ${pane().title}`}
-                      class={`group flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${
-                        isRegular() ? "min-h-8" : "min-h-9"
-                      } ${motionClasses.color} ${focusRingClass} ${
-                        selected() ? "bg-terminal-border text-terminal-fg" : "bg-transparent text-terminal-muted hover:bg-terminal-border/60 hover:text-terminal-fg"
-                      }`}
-                    >
-                      <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane().state)}`} />
-                      <Text class={`text-[12px] leading-4 ${selected() ? "font-semibold text-terminal-fg" : "text-terminal-muted group-hover:text-terminal-fg"}`}>
-                        {pane().title}
-                      </Text>
-                    </BaseButton>
-                    <BaseButton
-                      disabled={isPaneBusy(pane().id)}
-                      onPress={() => void closePane(pane().id)}
-                      accessibilityLabel={`关闭终端 ${pane().title}`}
-                      tooltip="关闭并结束终端进程"
-                      class={termIconBtnClass(isRegular())}
-                    >
-                      <Icon name="close" size="xs" tone="inverse" class="opacity-65 group-hover:opacity-100" />
-                    </BaseButton>
-                  </View>
-                );
-              }}
-            </Each>
+            <If when={visiblePanes().length > 0}>
+              <Tabs
+                items={visiblePanes().map((p) => ({ id: p.id }))}
+                activeId={focusedPaneId() ?? ""}
+                onSelect={selectTerminalTab}
+                orientation="horizontal"
+                accessibilityLabel="终端标签页"
+                getTabRef={(id) => tabRefs.get(id)}
+                class="flex-row items-center gap-1"
+              >
+                <Each of={visiblePanes()} key={(p) => p.id}>
+                  {(pane) => {
+                    const selected = () => focusedPaneId() === pane().id;
+                    return (
+                      <Tab
+                        ref={(el) => { tabRefs.set(pane().id, el); }}
+                        selected={selected()}
+                        tabId={`terminal-tab-${pane().id}`}
+                        controls={`terminal-panel-${pane().id}`}
+                        onPress={() => selectTerminalTab(pane().id)}
+                        accessibilityLabel={`切换到终端 ${pane().title}`}
+                        class={`group flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${
+                          isRegular() ? "min-h-8" : "min-h-9"
+                        } ${motionClasses.color} ${focusRingClass} ${
+                          selected() ? "bg-terminal-border text-terminal-fg" : "bg-transparent text-terminal-muted hover:bg-terminal-border/60 hover:text-terminal-fg"
+                        }`}
+                      >
+                        <StatusIndicator state={pane().state} size="sm" />
+                        <Text class={`text-[12px] leading-4 ${selected() ? "font-semibold text-terminal-fg" : "text-terminal-muted group-hover:text-terminal-fg"}`}>
+                          {pane().title}
+                        </Text>
+                      </Tab>
+                    );
+                  }}
+                </Each>
+              </Tabs>
+            </If>
             <If when={visiblePanes().length === 0}>
               <Text class="text-[12px] leading-4 text-terminal-muted">暂无活跃终端</Text>
             </If>
           </Scroll>
 
           <View class="shrink-0 flex-row items-center gap-1">
+            <If when={focusedPane() !== undefined}>
+              <BaseButton
+                disabled={isPaneBusy(focusedPane()!.id)}
+                onPress={() => void closePane(focusedPane()!.id)}
+                accessibilityLabel={`关闭终端 ${focusedPane()!.title}`}
+                tooltip="关闭并结束当前终端进程"
+                class={termIconBtnClass(isRegular())}
+              >
+                <Icon name="close" size="xs" tone="inverse" class="opacity-65 group-hover:opacity-100" />
+              </BaseButton>
+            </If>
+            <If when={isSplitVisible()}>
+              <ToggleGroup accessibilityLabel="分屏窗格焦点" class="flex-row items-center gap-0.5">
+                <Toggle
+                  pressed={focusedSide() === "primary"}
+                  onChange={(event) => {
+                    if (event.pressed || focusedSide() !== "primary") {
+                      focusedSide.set("primary");
+                    }
+                  }}
+                  accessibilityLabel="聚焦主分屏窗格"
+                  tooltip="聚焦主分屏窗格 (⌘⌥[)"
+                  class={termBtnClass(isRegular(), focusedSide() === "primary")}
+                >
+                  <Text class={`text-[12px] font-medium leading-4 ${focusedSide() === "primary" ? "text-terminal-fg" : "text-terminal-muted group-hover:text-terminal-fg"}`}>
+                    主窗格
+                  </Text>
+                </Toggle>
+                <Toggle
+                  pressed={focusedSide() === "secondary"}
+                  onChange={(event) => {
+                    if (event.pressed || focusedSide() !== "secondary") {
+                      focusedSide.set("secondary");
+                    }
+                  }}
+                  accessibilityLabel="聚焦副分屏窗格"
+                  tooltip="聚焦副分屏窗格 (⌘⌥])"
+                  class={termBtnClass(isRegular(), focusedSide() === "secondary")}
+                >
+                  <Text class={`text-[12px] font-medium leading-4 ${focusedSide() === "secondary" ? "text-terminal-fg" : "text-terminal-muted group-hover:text-terminal-fg"}`}>
+                    副窗格
+                  </Text>
+                </Toggle>
+              </ToggleGroup>
+            </If>
             <If when={!isRegular() && primaryPane()?.exited === true}>
               <BaseButton
                 disabled={isPaneBusy(primaryId())}
@@ -331,40 +405,55 @@ export function TerminalDock(props: { full?: boolean }) {
           </View>
         )}
       >
-        <If
-          when={!isRegular() || zoomedId() !== undefined || secondaryId() === undefined}
-          else={(
-            <ResizablePanelGroup
-              axis={paneSplitAxis()}
-              class="min-h-0 flex-1"
-              handleClass="bg-terminal-border group-hover:bg-terminal-muted group-active:bg-primary transition-colors"
-            >
-              <ResizablePanel minSize={180}>
-                <View
-                  class={`h-full min-h-0 flex-1 border-t-2 ${focusedSide() === "primary" ? "border-primary" : "border-transparent"}`}
-                  onPress={() => focusedSide.set("primary")}
-                >
-                  <TerminalPane paneId={primaryId()!} />
-                </View>
-              </ResizablePanel>
-              <ResizablePanel minSize={180}>
-                <View
-                  class={`h-full min-h-0 flex-1 border-t-2 ${focusedSide() === "secondary" ? "border-primary" : "border-transparent"}`}
-                  onPress={() => focusedSide.set("secondary")}
-                >
-                  <TerminalPane paneId={secondaryId()!} />
-                </View>
-              </ResizablePanel>
-            </ResizablePanelGroup>
-          )}
+        <TabPanel
+          panelId={`terminal-panel-${focusedPaneId() ?? "empty"}`}
+          labelledBy={focusedPaneId() ? `terminal-tab-${focusedPaneId()}` : undefined}
+          accessibilityLabel={focusedPane()?.title ?? "终端"}
+          class="min-h-0 flex-1"
         >
-          <TerminalPane
-            paneId={zoomedId() ?? primaryId()!}
-            compactHeader={!isRegular()}
-            unifiedBar={singleUnifiedPane()}
-            dockControls={singleUnifiedPane() ? renderDockControls() : undefined}
-          />
-        </If>
+          <If
+            when={!isSplitVisible()}
+            else={(
+              <ResizablePanelGroup
+                axis={paneSplitAxis()}
+                class="min-h-0 flex-1"
+                handleClass="bg-terminal-border group-hover:bg-terminal-muted group-active:bg-primary transition-colors"
+              >
+                <ResizablePanel minSize={180}>
+                  <View
+                    class={`h-full min-h-0 flex-1 border-t-2 ${focusedSide() === "primary" ? "border-primary" : "border-transparent"}`}
+                  >
+                    <TerminalPane
+                      paneId={primaryId()!}
+                      splitSide="primary"
+                      isFocusedSide={focusedSide() === "primary"}
+                      onFocusSide={() => focusedSide.set("primary")}
+                    />
+                  </View>
+                </ResizablePanel>
+                <ResizablePanel minSize={180}>
+                  <View
+                    class={`h-full min-h-0 flex-1 border-t-2 ${focusedSide() === "secondary" ? "border-primary" : "border-transparent"}`}
+                  >
+                    <TerminalPane
+                      paneId={secondaryId()!}
+                      splitSide="secondary"
+                      isFocusedSide={focusedSide() === "secondary"}
+                      onFocusSide={() => focusedSide.set("secondary")}
+                    />
+                  </View>
+                </ResizablePanel>
+              </ResizablePanelGroup>
+            )}
+          >
+            <TerminalPane
+              paneId={zoomedId() ?? primaryId()!}
+              compactHeader={!isRegular()}
+              unifiedBar={singleUnifiedPane()}
+              dockControls={singleUnifiedPane() ? renderDockControls() : undefined}
+            />
+          </If>
+        </TabPanel>
       </If>
     </View>
   );
