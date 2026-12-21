@@ -1,5 +1,4 @@
 import {
-  Clipboard,
   effect,
   horizontalSizeClass,
   Image,
@@ -64,10 +63,10 @@ import {
   composerRunMode,
   composerText,
   connectionState,
+  copyActiveSessionMarkdown,
   coreSettings,
   effectivePermission,
   enableAutoAndApprove,
-  exportActiveSessionMarkdown,
   forkSession,
   isBusy,
   isWorkingStatus,
@@ -663,6 +662,8 @@ function InputQueueBar() {
               variant="ghost"
               size="xs"
               label={paused() ? "继续" : "暂停"}
+              busy={isBusy("queue_pause")}
+              disabled={isBusy("queue_pause") || connectionState() !== "online"}
               onPress={() => void toggleInputQueuePause(sessionId()!)}
             />
           </If>
@@ -679,6 +680,8 @@ function InputQueueBar() {
               <Button
                 variant="ghost"
                 size="icon"
+                busy={isBusy("queue_cancel")}
+                disabled={isBusy("queue_cancel") || connectionState() !== "online"}
                 onPress={() => {
                   const id = sessionId();
                   if (id) void cancelQueuedInput(id, item().inputId);
@@ -904,10 +907,11 @@ export function Composer() {
     });
   });
 
-  // Reset history recall pointer when switching active sessions.
+  // Reset history recall pointer and popup when switching active sessions.
   effect(() => {
     activeSessionId();
     promptHistory.set(INITIAL_PROMPT_HISTORY_STATE);
+    historyOpen.set(false);
   });
 
   // Instant <1ms @mention fuzzy search backed by SWR file index + modified-file boost.
@@ -994,12 +998,17 @@ export function Composer() {
     dismissedForText.set(undefined);
     slashIndex.set(0);
     promptHistory.set(INITIAL_PROMPT_HISTORY_STATE);
+    historyOpen.set(false);
 
     switch (spec.name) {
       case "plan": {
         composerRunMode.set("plan");
         if (arg) {
           composerText.set(arg);
+          if (connectionState() !== "online") {
+            showToast("当前处于离线状态，已切换为规划模式并保留草稿", { tone: "danger" });
+            return;
+          }
           await sendOrCreateThread({ prompt: arg });
         } else {
           composerText.set("");
@@ -1011,6 +1020,10 @@ export function Composer() {
         composerRunMode.set("build");
         if (arg) {
           composerText.set(arg);
+          if (connectionState() !== "online") {
+            showToast("当前处于离线状态，已切换为构建模式并保留草稿", { tone: "danger" });
+            return;
+          }
           await sendOrCreateThread({ prompt: arg });
         } else {
           composerText.set("");
@@ -1087,21 +1100,7 @@ export function Composer() {
       }
       case "copy": {
         composerText.set("");
-        const markdown = exportActiveSessionMarkdown();
-        if (!markdown) {
-          showToast("当前没有可复制的对话内容", { tone: "danger" });
-          return;
-        }
-        try {
-          const result = await Clipboard.writeText(markdown);
-          if (result === "failed") {
-            showToast("复制对话失败", { tone: "danger" });
-          } else {
-            showToast("已复制当前对话 Markdown", { tone: "primary" });
-          }
-        } catch {
-          showToast("复制对话失败", { tone: "danger" });
-        }
+        await copyActiveSessionMarkdown();
         return;
       }
       case "find": {
@@ -1117,6 +1116,10 @@ export function Composer() {
       }
       case "history": {
         composerText.set("");
+        if (recentPrompts().length === 0) {
+          showToast("暂无历史提示词");
+          return;
+        }
         historyOpen.set(true);
         return;
       }
@@ -1128,15 +1131,35 @@ export function Composer() {
       case "compact": {
         composerText.set("");
         const id = activeSessionId();
-        if (id) await compactSession(id);
-        else showToast("当前没有可压缩的活跃会话", { tone: "danger" });
+        if (!id) {
+          showToast("当前没有可压缩的活跃会话", { tone: "danger" });
+          return;
+        }
+        const status = await compactSession(id);
+        if (status === "offline") {
+          showToast("当前处于离线状态，无法压缩会话", { tone: "danger" });
+        } else if (status === "busy") {
+          showToast("正在处理会话操作，请稍后再试");
+        } else if (status === "error") {
+          showToast(lastError() ?? "压缩会话失败", { tone: "danger" });
+        }
         return;
       }
       case "fork": {
         composerText.set("");
         const id = activeSessionId();
-        if (id) await forkSession(id);
-        else showToast("当前没有可分支的活跃会话", { tone: "danger" });
+        if (!id) {
+          showToast("当前没有可分支的活跃会话", { tone: "danger" });
+          return;
+        }
+        const status = await forkSession(id);
+        if (status === "offline") {
+          showToast("当前处于离线状态，无法创建分支", { tone: "danger" });
+        } else if (status === "busy") {
+          showToast("正在处理会话操作，请稍后再试");
+        } else if (status === "error") {
+          showToast(lastError() ?? "创建分支失败", { tone: "danger" });
+        }
         return;
       }
       case "review": {
@@ -1316,6 +1339,7 @@ export function Composer() {
     }
     if (canSend()) {
       promptHistory.set(INITIAL_PROMPT_HISTORY_STATE);
+      historyOpen.set(false);
       void sendOrCreateThread();
     }
   };
@@ -1438,7 +1462,7 @@ export function Composer() {
 
   const captureKeys = () => resolveComposerCaptureKeys({
     hasActiveTray: hasActiveTray(),
-    historyPopupOpen: historyOpen(),
+    historyPopupOpen: historyOpen() && recentPrompts().length > 0,
     promptHistoryIndex: promptHistory().index,
     composerTextLength: composerText().length,
     recentPromptCount: recentPrompts().length,

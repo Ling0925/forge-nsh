@@ -218,10 +218,13 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
     }
     return false;
   };
-  const busy = () => {
+  const busyAction = () => {
     const aid = approvalId();
-    return aid ? childApprovalBusy().has(aid) : false;
+    return aid ? childApprovalBusy().get(aid) : undefined;
   };
+  const busy = () => busyAction() !== undefined;
+  const rejecting = () => busyAction() === "reject";
+  const approving = () => busyAction() === "approve";
 
   const openChild = () => void selectSession(notice().childSessionId);
   const openChildDiff = () => {
@@ -338,7 +341,8 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
               <Button
                 variant="outline"
                 size="xs"
-                label="拒绝"
+                label={rejecting() ? "发送中…" : "拒绝"}
+                busy={rejecting()}
                 disabled={busy() || connectionState() !== "online"}
                 onPress={() => void answerChildApproval(notice().childSessionId, notice().runId, notice().approval!.id, false)}
               />
@@ -346,8 +350,8 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
                 variant="monochrome"
                 size="xs"
                 icon="check"
-                label={busy() ? "发送中…" : "批准"}
-                busy={busy()}
+                label={approving() ? "发送中…" : "批准"}
+                busy={approving()}
                 disabled={busy() || connectionState() !== "online"}
                 onPress={() => void answerChildApproval(notice().childSessionId, notice().runId, notice().approval!.id, true)}
               />

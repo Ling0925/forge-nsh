@@ -40,6 +40,7 @@ import { showToast } from "../../toast";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
+import { InlineConfirm } from "../../ui/inline-confirm";
 import { Input } from "../../ui/input";
 import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
 
@@ -101,6 +102,11 @@ export function TerminalPane(props: {
   const paneWidth = signal(0);
   const actionsMenuOpen = signal(false);
   const escapeExitArmed = signal(false);
+  const confirmCloseArmed = signal(false);
+  effect(() => {
+    props.paneId;
+    confirmCloseArmed.set(false);
+  });
   const pane = (): PtyPaneSummary | undefined => ptyPanes().find((p) => p.id === props.paneId);
   const paneBusy = () => isPaneBusy(props.paneId);
   const isRegular = () => horizontalSizeClass() === "regular";
@@ -691,15 +697,23 @@ export function TerminalPane(props: {
                 <Icon name="check" size="xs" tone="inverse" class="opacity-85 group-hover:opacity-100" />
               </BaseButton>
             </If>
-            <BaseButton
+            <InlineConfirm
+              armed={confirmCloseArmed()}
+              onArmedChange={(armed) => confirmCloseArmed.set(armed)}
+              variant="ghost"
+              size="icon"
+              confirmSize="xs"
+              surface="terminal"
+              confirmLabel="确认关闭"
+              busy={paneBusy()}
               disabled={paneBusy()}
-              onPress={() => void closePane(props.paneId)}
               accessibilityLabel="关闭并终止终端"
               tooltip="关闭并终止终端进程"
-              class={paneIconBtnClass(isRegular())}
-            >
-              <Icon name="close" size="xs" tone="inverse" class="opacity-65 group-hover:opacity-100" />
-            </BaseButton>
+              class="shrink-0 flex-nowrap gap-1"
+              triggerClass={paneIconBtnClass(isRegular())}
+              triggerChildren={<Icon name="close" size="xs" tone="inverse" class="opacity-65 group-hover:opacity-100" />}
+              onConfirm={() => void closePane(props.paneId)}
+            />
             {props.dockControls}
           </View>
         </View>
