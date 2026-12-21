@@ -19,9 +19,10 @@ import {
 } from "../store";
 import { elevatedShadow, focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
-import { Button, Icon, isImeComposingEvent, ModalDialog } from "../ui";
+import { Button, createCombobox, Icon, isImeComposingEvent, ModalDialog } from "../ui";
 
 export function QuickOpenDialog() {
+  const combobox = createCombobox("quick-open");
   const isRegular = () => horizontalSizeClass() === "regular";
   const query = signal("");
   const results = signal<readonly string[]>([]);
@@ -116,6 +117,24 @@ export function QuickOpenDialog() {
     void runSearch(q);
   });
 
+  effect(() => {
+    const open = quickOpenDialogOpen();
+    const list = results();
+    const idx = selectedIndex();
+    const activeIdx = open && list.length > 0 ? (idx >= 0 && idx < list.length ? idx : 0) : -1;
+    const activePath = activeIdx >= 0 ? list[activeIdx] : undefined;
+    return combobox.scheduleSync({
+      open,
+      inputRef: searchInputRef,
+      listboxLabel: "搜索工作区文件",
+      activeOptionId: activePath ? combobox.optionId(activePath) : undefined,
+      options: list.map((relPath, i) => ({
+        id: combobox.optionId(relPath),
+        selected: i === activeIdx,
+      })),
+    });
+  });
+
   const openFile = (relPath: string) => {
     close();
     void openWorkspaceFile(relPath).then((opened) => {
@@ -174,7 +193,7 @@ export function QuickOpenDialog() {
         class="w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
         style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
-        <View class="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
+        <View testID={combobox.inputHostId} class="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
           <Icon name="search" size="sm" tone="muted" />
           <Input
             ref={(el) => { searchInputRef = el; }}
@@ -201,8 +220,14 @@ export function QuickOpenDialog() {
           </Button>
         </View>
 
-        <View class="p-2">
-          <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-1">
+        <View testID={combobox.listboxHostId} class="p-2">
+          <Scroll
+            role="listbox"
+            accessibilityLabel="搜索工作区文件"
+            class="w-full min-w-0"
+            style={{ maxHeight: modal.scrollMaxHeight }}
+            contentClass="gap-1"
+          >
             <If
               when={results().length > 0}
               else={(
@@ -225,6 +250,7 @@ export function QuickOpenDialog() {
                       } ${motionClasses.color}`}
                     >
                       <BaseButton
+                        role="option"
                         selected={active()}
                         onPress={() => openFile(relPath())}
                         accessibilityLabel={`打开 ${relPath()}`}
