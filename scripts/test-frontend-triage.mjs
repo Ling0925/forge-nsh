@@ -509,7 +509,8 @@ describe("Modal error propagation & busy states", () => {
     assert.match(dialogsSrc, /busy=\{submitting\(\) \|\| isBusy\("create"\)\}/);
     assert.match(dialogsSrc, /await renameSession\(id, title\);\s*close\(\);/);
     assert.match(dialogsSrc, /busy=\{submitting\(\) \|\| isBusy\("sessionOp"\)\}/);
-    assert.equal((dialogsSrc.match(/role="alert"/g) ?? []).length >= 2, true, "Both WorkspaceBrowserDialog and RenameThreadDialog must render role=alert");
+    assert.match(dialogsSrc, /role="alert"/, "WorkspaceBrowserDialog must render role=alert");
+    assert.match(dialogsSrc, /<FormField[\s\S]*?error=\{localError\(\)\}/, "RenameThreadDialog must delegate role=alert error rendering to FormField");
     assert.equal(/\btext-primary(?!-foreground)\b/.test(dialogsSrc), false);
   });
 

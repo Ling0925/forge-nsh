@@ -84,11 +84,15 @@ export {
   removeOverlay,
   requestPendingFocusReturn,
   resetOverlayStackForTests,
+  type ResizeHandleClassOptions,
+  type ResizeHandleThumbClassOptions,
   resolveFocusReturnTarget,
   restoreFocus,
   restoreScopedFocus,
   scheduleFocus,
   type SearchInputContainerClassOptions,
+  type SplitPanelAxis,
+  type SplitPanelTone,
 } from "./focus";
 export {
   buildFormInputAriaProps,
@@ -130,6 +134,7 @@ export { ProgressBar, type ProgressBarProps, type ProgressTone } from "./progres
 export { SegmentedControl, type SegmentedControlProps, type SegmentedOption } from "./segmented-control";
 export { OptionSelect, type OptionSelectProps, type SelectOption } from "./select";
 export { Separator, type SeparatorProps } from "./separator";
+export { SplitPanelGroup, type SplitPanelGroupProps } from "./split-panel-group";
 export {
   resolveStatusIndicatorLabel,
   STATUS_INDICATOR_SPECS,

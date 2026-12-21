@@ -3488,7 +3488,7 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
     ]);
     assert.ok(!selectSearchTokens.has("focus-visible:outline-offset-2"));
 
-    // 4. ResizablePanelGroup splitter handle and thumb builders.
+    // 4. ResizablePanelGroup / SplitPanelGroup splitter handle and thumb builders.
     const handle = buildResizeHandleClass();
     hasTokens(handle, [
       "bg-border-subtle",
@@ -3501,13 +3501,57 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
       "motion-reduce:transition-none",
     ]);
 
+    const terminalHandle = buildResizeHandleClass({ tone: "terminal", extraClass: "z-10" });
+    hasTokens(terminalHandle, [
+      "bg-terminal-border",
+      "group-hover:bg-terminal-muted",
+      "group-active:bg-primary",
+      "focus-visible:bg-ring",
+      "focus-visible:outline-2",
+      "focus-visible:outline-ring",
+      "focus-visible:outline-offset-2",
+      "motion-reduce:transition-none",
+      "z-10",
+    ]);
+
     const thumb = buildResizeHandleThumbClass();
-    hasTokens(thumb, [
+    const horizontalThumbTokens = hasTokens(thumb, [
+      "h-6",
+      "w-[3px]",
+      "rounded-full",
+      "bg-muted-foreground",
       "opacity-0",
       "group-hover:opacity-40",
       "group-focus-visible:opacity-100",
       "motion-reduce:transition-none",
     ]);
+    assert.ok(!horizontalThumbTokens.has("w-6"), "horizontal thumb must not emit vertical width token w-6");
+
+    const verticalThumb = buildResizeHandleThumbClass({ axis: "vertical" });
+    const verticalThumbTokens = hasTokens(verticalThumb, [
+      "w-6",
+      "h-[3px]",
+      "rounded-full",
+      "bg-muted-foreground",
+      "opacity-0",
+      "group-hover:opacity-40",
+      "group-focus-visible:opacity-100",
+      "motion-reduce:transition-none",
+    ]);
+    assert.ok(!verticalThumbTokens.has("h-6"), "vertical thumb must not emit horizontal height token h-6");
+
+    const terminalVerticalThumb = buildResizeHandleThumbClass({ axis: "vertical", tone: "terminal" });
+    hasTokens(terminalVerticalThumb, [
+      "w-6",
+      "h-[3px]",
+      "bg-terminal-muted",
+      "group-focus-visible:opacity-100",
+      "motion-reduce:transition-none",
+    ]);
+
+    // Backwards-compatible string extraClass argument still works.
+    hasTokens(buildResizeHandleClass("custom-track"), ["bg-border-subtle", "custom-track"]);
+    hasTokens(buildResizeHandleThumbClass("custom-thumb"), ["h-6", "w-[3px]", "custom-thumb"]);
   });
 
   it("enforces adoption of shared Input, SearchInput, OptionSelect search focus, and splitter focus tokens", async () => {
@@ -3584,12 +3628,156 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
     );
     assert.match(agentsTabSrc, /<Input\b/, "src/components/review/AgentsTab.tsx must render shared Input");
 
-    // 6. Both ResizablePanelGroup blocks in App.tsx use resizeHandleClass & resizeHandleThumbClass.
+    // 6. SplitPanelGroup primitive exists, is re-exported from src/ui/index.ts, and is adopted by all 5 splitter sites.
+    const splitPrimitiveSrc = await readSrc("src/ui/split-panel-group.tsx");
+    assert.match(splitPrimitiveSrc, /export function SplitPanelGroup\b/);
+    assert.match(splitPrimitiveSrc, /buildResizeHandleClass/);
+    assert.match(splitPrimitiveSrc, /buildResizeHandleThumbClass/);
+    assert.match(uiIndexSrc, /export\s*\{[^}]*\bSplitPanelGroup\b[^}]*\}\s*from\s*"\.\/split-panel-group"/);
+
+    const formFieldSrc = await readSrc("src/ui/form-field.tsx");
+    assert.match(formFieldSrc, /\bheaderAction\?:/, "FormFieldProps must support optional headerAction slot");
+
     const appSrc = await readSrc("App.tsx");
-    const handleMatches = appSrc.match(/handleClass=\{resizeHandleClass\}/g) ?? [];
-    const thumbMatches = appSrc.match(/handleThumbClass=\{resizeHandleThumbClass\}/g) ?? [];
-    assert.equal(handleMatches.length, 2, "App.tsx must apply resizeHandleClass to both ResizablePanelGroup blocks");
-    assert.equal(thumbMatches.length, 2, "App.tsx must apply resizeHandleThumbClass to both ResizablePanelGroup blocks");
+    assert.equal(
+      (appSrc.match(/<SplitPanelGroup\b/g) ?? []).length,
+      3,
+      "App.tsx must render all 3 split-pane groups via SplitPanelGroup",
+    );
+
+    const filesTabSrc = await readSrc("src/components/review/FilesTab.tsx");
+    assert.equal(
+      (filesTabSrc.match(/<SplitPanelGroup\b/g) ?? []).length,
+      1,
+      "FilesTab.tsx must render its vertical splitter via SplitPanelGroup",
+    );
+
+    const terminalDockSrc = await readSrc("src/components/terminal/TerminalDock.tsx");
+    assert.equal(
+      (terminalDockSrc.match(/<SplitPanelGroup\b/g) ?? []).length,
+      1,
+      "TerminalDock.tsx must render its terminal splitter via SplitPanelGroup",
+    );
+    assert.match(
+      terminalDockSrc,
+      /<SplitPanelGroup[\s\S]*?axis=\{paneSplitAxis\(\)\}[\s\S]*?tone="terminal"/,
+      "TerminalDock.tsx SplitPanelGroup must pass dynamic paneSplitAxis() and tone='terminal'",
+    );
+
+    // 7. Dialog and terminal inputs adopt FormField / FormInput / shared Input with per-field ARIA wiring.
+    const projectDialogSrc = await readSrc("src/components/ProjectDialog.tsx");
+    assert.equal(
+      (projectDialogSrc.match(/<FormField\b/g) ?? []).length,
+      5,
+      "ProjectDialog.tsx must wrap all 5 inputs in FormField",
+    );
+    assert.equal(
+      (projectDialogSrc.match(/<FormInput\b/g) ?? []).length,
+      5,
+      "ProjectDialog.tsx must render all 5 inputs via FormInput",
+    );
+    assert.match(projectDialogSrc, /error=\{fieldErrors\(\)\.name\}/);
+    assert.match(projectDialogSrc, /error=\{fieldErrors\(\)\.projectId\}/);
+    assert.match(projectDialogSrc, /error=\{fieldErrors\(\)\.primaryWorkspace\}/);
+    assert.match(projectDialogSrc, /error=\{fieldErrors\(\)\.additionalFolder\}/);
+    assert.match(projectDialogSrc, /invalid=\{field\.invalid\(\)\}/);
+    assert.match(projectDialogSrc, /labelledBy=\{field\.labelId\}/);
+    assert.match(projectDialogSrc, /describedBy=\{field\.describedBy\(\)\}/);
+    assert.match(projectDialogSrc, /headerAction=\{/);
+
+    const newThreadDialogSrc = await readSrc("src/components/NewThreadDialog.tsx");
+    assert.equal(
+      (newThreadDialogSrc.match(/<FormField\b/g) ?? []).length,
+      4,
+      "NewThreadDialog.tsx must wrap all 4 inputs in FormField",
+    );
+    assert.equal(
+      (newThreadDialogSrc.match(/<FormInput\b/g) ?? []).length,
+      4,
+      "NewThreadDialog.tsx must render all 4 inputs via FormInput",
+    );
+    assert.match(
+      newThreadDialogSrc,
+      /<FormField[^>]*label="远程执行命令"[\s\S]*?value=\{remoteCommand\(\)\}/,
+      "NewThreadDialog.tsx must render a persistent visible label for remoteCommand",
+    );
+    assert.match(
+      newThreadDialogSrc,
+      /<FormInput[\s\S]*?\bmultiline\b[\s\S]*?value=\{initialPrompt\(\)\}/,
+      "NewThreadDialog.tsx must preserve multiline FormInput for initialPrompt",
+    );
+
+    const dialogsSrc = await readSrc("src/components/Dialogs.tsx");
+    assert.match(
+      dialogsSrc,
+      /<FormField[\s\S]*?label="线程名称"[\s\S]*?error=\{localError\(\)\}/,
+      "RenameThreadDialog must wrap its input in FormField with visible label and error linking",
+    );
+    assert.match(
+      dialogsSrc,
+      /<FormInput[\s\S]*?invalid=\{field\.invalid\(\)\}[\s\S]*?labelledBy=\{field\.labelId\}[\s\S]*?describedBy=\{field\.describedBy\(\)\}/,
+      "RenameThreadDialog FormInput must wire invalid, labelledBy, and describedBy",
+    );
+
+    const terminalPaneSrc = await readSrc("src/components/terminal/TerminalPane.tsx");
+    assert.match(
+      terminalPaneSrc,
+      /import\s*\{[^}]*\bInput\b[^}]*\}\s*from\s*["']\.\.\/\.\.\/ui(?:\/input)?["']/,
+      "TerminalPane.tsx must import shared Input from src/ui/input.tsx",
+    );
+    assert.match(
+      terminalPaneSrc,
+      /<Input[\s\S]*?border-terminal-border[\s\S]*?bg-terminal-bg[\s\S]*?text-terminal-fg/,
+      "TerminalPane.tsx must preserve terminal surface colors on shared Input",
+    );
+
+    // 8. AgentsTab terminal pane selector BaseButton includes focus ring, motion guard, hover state, and responsive min-height.
+    assert.match(
+      agentsTabSrc,
+      /<BaseButton[\s\S]*?onPress=\{\(\) => focusPane\(pane\(\)\.id, "split"\)\}[\s\S]*?rounded-\(--radius\)[\s\S]*?min-h-8[\s\S]*?min-h-9[\s\S]*?hover:bg-surface-hover[\s\S]*?\$\{motionClasses\.color\}[\s\S]*?\$\{focusRingClass\}/,
+      "AgentsTab.tsx terminal pane selector must include rounded corners, responsive min-height, hover feedback, motionClasses.color, and focusRingClass",
+    );
+
+    // 9. Repo-wide import guards: reject direct nsh/base Input (except allowlisted borderless Composer.tsx)
+    // and reject direct nsh/base ResizablePanelGroup anywhere outside src/ui/.
+    async function collectSourceFiles(dirRel) {
+      const entries = await readdir(join(repoRoot, dirRel), { withFileTypes: true });
+      const files = [];
+      for (const entry of entries) {
+        const rel = dirRel === "." ? entry.name : `${dirRel}/${entry.name}`;
+        if (entry.isDirectory()) {
+          files.push(...await collectSourceFiles(rel));
+        } else if (entry.isFile() && /\.(?:ts|tsx)$/.test(entry.name)) {
+          files.push(rel);
+        }
+      }
+      return files;
+    }
+
+    const guardedFiles = ["App.tsx", ...(await collectSourceFiles("src"))].filter(
+      (rel) => !rel.startsWith("src/ui/"),
+    );
+    const ALLOWLISTED_RAW_INPUT_FILES = new Set(["src/components/Composer.tsx"]);
+    const rawNshBaseImportRe = /import\s*\{([\s\S]*?)\}\s*from\s*["']nsh\/base["']/g;
+
+    for (const rel of guardedFiles) {
+      const content = await readSrc(rel);
+      for (const match of content.matchAll(rawNshBaseImportRe)) {
+        const importedSpecifiers = match[1];
+        if (!ALLOWLISTED_RAW_INPUT_FILES.has(rel)) {
+          assert.doesNotMatch(
+            importedSpecifiers,
+            /\bInput\b/,
+            `${rel} must not import Input directly from "nsh/base"; use FormField/FormInput or src/ui/input.tsx`,
+          );
+        }
+        assert.doesNotMatch(
+          importedSpecifiers,
+          /\bResizablePanelGroup\b/,
+          `${rel} must not import ResizablePanelGroup directly from "nsh/base"; use SplitPanelGroup from src/ui`,
+        );
+      }
+    }
   });
 });
 

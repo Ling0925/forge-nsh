@@ -5,7 +5,6 @@ import {
   type EditorRef,
   type EditorSearchResult,
   ResizablePanel,
-  ResizablePanelGroup,
   Tree,
   type TreeItem,
 } from "nsh/base";
@@ -54,7 +53,7 @@ import {
 import { activeProject, activeSessionId, inspectorOpen, quickOpenDialogOpen, reviewTab, workspace } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
 import { showToast } from "../../toast";
-import { Button, EmptyState, Icon, SearchInput } from "../../ui";
+import { Button, EmptyState, Icon, SearchInput, SplitPanelGroup } from "../../ui";
 
 function buildTreeItems(dirPath: string): TreeItem[] {
   const entries = fileEntriesByDir()[dirPath];
@@ -625,10 +624,9 @@ export function FilesTab() {
           when={treeDrawerOpen()}
           else={renderPreview()}
         >
-          <ResizablePanelGroup
+          <SplitPanelGroup
             axis="vertical"
             class="min-h-0 flex-1"
-            handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
           >
             <ResizablePanel fixed size={172} minSize={100} maxSize={280}>
               {renderTree()}
@@ -638,7 +636,7 @@ export function FilesTab() {
                 {renderPreview()}
               </View>
             </ResizablePanel>
-          </ResizablePanelGroup>
+          </SplitPanelGroup>
         </If>
       </If>
     </View>

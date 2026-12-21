@@ -1,6 +1,6 @@
 import "./src/fonts";
 import { effect, horizontalSizeClass, keymap, mount, Notifications, Text, View, type ViewRef } from "nsh";
-import { Button as BaseButton, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { Button as BaseButton, ResizablePanel } from "nsh/base";
 import { Head } from "nsh/web";
 import { CenterHeader } from "./src/components/CenterHeader";
 import { CommandPalette } from "./src/components/CommandPalette";
@@ -85,8 +85,8 @@ import {
   visibleSessions,
   workspace,
 } from "./src/store";
-import { elevatedShadow, focusRingClass, motionClasses, resizeHandleClass, resizeHandleThumbClass } from "./src/theme";
-import { applyDocumentLanguage, Button, focusLandmarkTarget, Heading, Icon, ModalDrawer, StatusMessage, TabPanel } from "./src/ui";
+import { elevatedShadow, focusRingClass, motionClasses } from "./src/theme";
+import { applyDocumentLanguage, Button, focusLandmarkTarget, Heading, Icon, ModalDrawer, SplitPanelGroup, StatusMessage, TabPanel } from "./src/ui";
 
 function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
   const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
@@ -172,10 +172,9 @@ function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
           </View>
         </If>
         <If when={effectiveStage() === "split"}>
-          <ResizablePanelGroup
+          <SplitPanelGroup
             axis="vertical"
             class="min-h-0 flex-1"
-            handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
           >
             <ResizablePanel minSize={180}>
               <View class="h-full min-h-0 flex-1">
@@ -192,7 +191,7 @@ function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
             >
               <TerminalDock />
             </ResizablePanel>
-          </ResizablePanelGroup>
+          </SplitPanelGroup>
         </If>
       </TabPanel>
       </View>
@@ -445,11 +444,9 @@ function Workbench() {
         <If
           when={dockInspector()}
           else={(
-            <ResizablePanelGroup
+            <SplitPanelGroup
               axis="horizontal"
               class="h-full w-full"
-              handleClass={resizeHandleClass}
-              handleThumbClass={resizeHandleThumbClass}
             >
               <ResizablePanel
                 fixed
@@ -467,14 +464,12 @@ function Workbench() {
               <ResizablePanel minSize={360}>
                 <CenterStage mainRef={(ref) => { mainLandmarkRef = ref; }} />
               </ResizablePanel>
-            </ResizablePanelGroup>
+            </SplitPanelGroup>
           )}
         >
-          <ResizablePanelGroup
+          <SplitPanelGroup
             axis="horizontal"
             class="h-full w-full"
-            handleClass={resizeHandleClass}
-            handleThumbClass={resizeHandleThumbClass}
           >
             <ResizablePanel
               fixed
@@ -505,7 +500,7 @@ function Workbench() {
                 <Inspector />
               </If>
             </ResizablePanel>
-          </ResizablePanelGroup>
+          </SplitPanelGroup>
         </If>
       </If>
 
