@@ -40,7 +40,7 @@ import {
   openProjectDialog,
   openReview,
   openSettings,
-  removeWorktreeForThread,
+  removeWorktreeTargetSessionId,
   renameTargetSessionId,
   reviewTab,
   setPermissionMode,
@@ -267,7 +267,10 @@ export function CenterHeader() {
           icon: "trash",
           danger: true,
           disabled: isBusy("sessionOp"),
-          onSelect: () => void removeWorktreeForThread(id),
+          onSelect: () => {
+            captureFocusReturn("remove-worktree", workbenchMenuTriggerRef);
+            removeWorktreeTargetSessionId.set(id);
+          },
         });
       }
       threadChildren.push({

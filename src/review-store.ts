@@ -580,13 +580,16 @@ export async function removeRepoWorktree(worktreePath: string): Promise<boolean>
   if (!worktreePath || gitActionBusy()) return false;
   gitActionBusy.set(true);
   gitActionError.set(undefined);
+  gitActionMessage.set(undefined);
   try {
     await gitRemoveWorktree({ worktreePath, repoRoot });
-    gitActionMessage.set(`已移除工作树 ${worktreePath.split("/").pop() ?? worktreePath}`);
+    const msg = `已移除工作树 ${worktreePath.split("/").pop() ?? worktreePath}`;
+    gitActionMessage.set(msg);
+    showToast(msg, { tone: "primary" });
     await refreshGitForActive({ includeDeferred: true, fresh: true });
     return true;
   } catch (error) {
-    gitActionError.set(errorText(error));
+    handleGitActionError(error);
     return false;
   } finally {
     gitActionBusy.set(false);

@@ -6,7 +6,7 @@ import { CenterHeader } from "./src/components/CenterHeader";
 import { CommandPalette } from "./src/components/CommandPalette";
 import { Composer } from "./src/components/Composer";
 import { ConnectionBanner } from "./src/components/ConnectionBanner";
-import { RenameThreadDialog, WorkspaceBrowserDialog } from "./src/components/Dialogs";
+import { RemoveWorktreeDialog, RenameThreadDialog, WorkspaceBrowserDialog } from "./src/components/Dialogs";
 import { Inspector } from "./src/components/Inspector";
 import { NewThreadDialog } from "./src/components/NewThreadDialog";
 import { PairingScreen } from "./src/components/PairingScreen";
@@ -539,6 +539,7 @@ function Workbench() {
       <ProjectDialog />
       <WorkspaceBrowserDialog />
       <RenameThreadDialog />
+      <RemoveWorktreeDialog />
       <PendingBoardDialog />
     </View>
   );
