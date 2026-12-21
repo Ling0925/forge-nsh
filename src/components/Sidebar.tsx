@@ -60,7 +60,7 @@ import {
   workspaceBrowserOpen,
   workspaceCards,
 } from "../store";
-import { cardShadow, focusRingClass, intentRevealClass, motionClasses, subtleShadow, textClasses } from "../theme";
+import { cardShadow, focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
 import {
   filterSidebarThreadGroups,
   formatCompactDiffStat,
@@ -68,7 +68,7 @@ import {
   resolveWorkspaceCardDiffStat,
   type SidebarQuickFilterMode,
 } from "../triage-model";
-import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu, SegmentedControl } from "../ui";
 
 function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   const att = attentionFor(session);
@@ -300,10 +300,6 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
   const canMultiWorkspace = () => connectInfo()?.restrictWorkspace === false;
   const isRegular = () => !props.compact && horizontalSizeClass() === "regular";
   const isDark = () => colorScheme() === "dark";
-  const activeSegmentClass = (active: boolean) =>
-    active
-      ? (isDark() ? "border border-border-subtle bg-surface-raised" : "border border-border-subtle bg-background")
-      : "border border-transparent bg-transparent hover:bg-surface-hover";
 
   const activeMode = (): SidebarMode => {
     if (stageMode() === "terminal" || isPtyThread(activeSessionId())) return "terminal";
@@ -587,80 +583,30 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           />
         </View>
 
-        <View
-          class="w-full flex-row items-center gap-1 rounded-(--radius-lg) border border-border-subtle/70 bg-surface-inset p-1"
-          role="tablist"
+        <SegmentedControl
           accessibilityLabel="主舞台模式切换"
-        >
-          <BaseButton
-            role="tab"
-            selected={activeMode() === "workbench"}
-            onPress={switchToWorkbench}
-            accessibilityLabel="工作台模式"
-            class={`min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
-              props.compact ? "min-h-9" : "min-h-8"
-            } ${motionClasses.color} ${focusRingClass} ${activeSegmentClass(activeMode() === "workbench")}`}
-            style={activeMode() === "workbench" ? { boxShadow: subtleShadow() } : undefined}
-          >
-            <Icon name="sparkles" size="xs" tone={activeMode() === "workbench" ? "default" : "muted"} />
-            <Text
-              class={`text-[12px] leading-4 ${
-                activeMode() === "workbench" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
-              }`}
-              style={{ numberOfLines: 1 }}
-            >
-              工作台
-            </Text>
-          </BaseButton>
-
-          <BaseButton
-            role="tab"
-            selected={activeMode() === "terminal"}
-            onPress={switchToTerminal}
-            accessibilityLabel="终端模式"
-            class={`min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
-              props.compact ? "min-h-9" : "min-h-8"
-            } ${motionClasses.color} ${focusRingClass} ${activeSegmentClass(activeMode() === "terminal")}`}
-            style={activeMode() === "terminal" ? { boxShadow: subtleShadow() } : undefined}
-          >
-            <Icon name="terminal" size="xs" tone={activeMode() === "terminal" ? "default" : "muted"} />
-            <Text
-              class={`text-[12px] leading-4 ${
-                activeMode() === "terminal" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
-              }`}
-              style={{ numberOfLines: 1 }}
-            >
-              终端
-            </Text>
-          </BaseButton>
-
-          <BaseButton
-            role="tab"
-            selected={activeMode() === "dispatcher"}
-            disabled={botOpening() || connectionState() !== "online"}
-            onPress={switchToDispatcher}
-            accessibilityLabel="调度中心模式"
-            class={`min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1 py-1 ${
-              props.compact ? "min-h-9" : "min-h-8"
-            } ${motionClasses.color} ${focusRingClass} ${activeSegmentClass(activeMode() === "dispatcher")} disabled:opacity-50`}
-            style={activeMode() === "dispatcher" ? { boxShadow: subtleShadow() } : undefined}
-          >
-            <View class="relative shrink-0">
-              <Icon name="bot" size="xs" tone={activeMode() === "dispatcher" ? "default" : "muted"} />
-              <If when={botCounts().blocked > 0 || botCounts().working > 0}>
-                <View class={`absolute -right-0.5 -top-0.5 size-1.5 rounded-full ${botCounts().blocked > 0 ? "bg-danger" : "bg-primary"}`} />
-              </If>
-            </View>
-            <Text
-              class={`text-[12px] leading-4 ${
-                activeMode() === "dispatcher" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
-              }`}
-              style={{ numberOfLines: 1 }}
-            >
-              调度中心
-            </Text>
-          </BaseButton>
-        </View>
+          size="xs"
+          fullWidth
+          compact={props.compact}
+          value={activeMode()}
+          options={[
+            { value: "workbench", label: "工作台", icon: "sparkles", accessibilityLabel: "工作台模式" },
+            { value: "terminal", label: "终端", icon: "terminal", accessibilityLabel: "终端模式" },
+            {
+              value: "dispatcher",
+              label: "调度中心",
+              icon: "bot",
+              disabled: botOpening() || connectionState() !== "online",
+              iconBadgeClass: botCounts().blocked > 0 ? "bg-danger" : botCounts().working > 0 ? "bg-primary" : undefined,
+              accessibilityLabel: "调度中心模式",
+            },
+          ]}
+          onChange={(next) => {
+            if (next === "workbench") switchToWorkbench();
+            else if (next === "terminal") switchToTerminal();
+            else switchToDispatcher();
+          }}
+        />
 
         <BaseButton
           ref={(el) => { pendingBoardBtnRef = el; }}
@@ -874,69 +820,19 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           </If>
         </View>
 
-        <View class="flex-row items-center gap-1 rounded-(--radius-lg) border border-border-subtle/70 bg-surface-inset p-1">
-          <BaseButton
-            selected={filterMode() === "all"}
-            onPress={() => filterMode.set("all")}
-            accessibilityLabel={ARIA_LABELS.sidebarFilterAll}
-            class={`flex-1 items-center justify-center rounded-(--radius) px-1.5 ${
-              props.compact ? "min-h-9" : "min-h-8"
-            } ${motionClasses.color} ${focusRingClass} ${activeSegmentClass(filterMode() === "all")}`}
-            style={filterMode() === "all" ? { boxShadow: subtleShadow() } : undefined}
-          >
-            <Text
-              class={`text-[12px] leading-4 ${
-                filterMode() === "all" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
-              }`}
-            >
-              全部
-            </Text>
-          </BaseButton>
-          <BaseButton
-            selected={filterMode() === "pending"}
-            onPress={() => filterMode.set("pending")}
-            accessibilityLabel={ARIA_LABELS.sidebarFilterPending}
-            class={`flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1.5 ${
-              props.compact ? "min-h-9" : "min-h-8"
-            } ${motionClasses.color} ${focusRingClass} ${activeSegmentClass(filterMode() === "pending")}`}
-            style={filterMode() === "pending" ? { boxShadow: subtleShadow() } : undefined}
-          >
-            <Text
-              class={`text-[12px] leading-4 ${
-                filterMode() === "pending" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
-              }`}
-            >
-              待处理
-            </Text>
-            <If when={filteredGroups().pendingCount > 0}>
-              <Text class={`${textClasses.stat} text-dim-foreground`}>
-                {filteredGroups().pendingCount}
-              </Text>
-            </If>
-          </BaseButton>
-          <BaseButton
-            selected={filterMode() === "draft"}
-            onPress={() => filterMode.set("draft")}
-            accessibilityLabel={ARIA_LABELS.sidebarFilterDraft}
-            class={`flex-1 flex-row items-center justify-center gap-1 rounded-(--radius) px-1.5 ${
-              props.compact ? "min-h-9" : "min-h-8"
-            } ${motionClasses.color} ${focusRingClass} ${activeSegmentClass(filterMode() === "draft")}`}
-            style={filterMode() === "draft" ? { boxShadow: subtleShadow() } : undefined}
-          >
-            <Text
-              class={`text-[12px] leading-4 ${
-                filterMode() === "draft" ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
-              }`}
-            >
-              草稿
-            </Text>
-            <If when={filteredGroups().draftCount > 0}>
-              <Text class={`${textClasses.stat} text-dim-foreground`}>
-                {filteredGroups().draftCount}
-              </Text>
-            </If>
-          </BaseButton>
-        </View>
+        <SegmentedControl
+          accessibilityLabel="线程快速筛选"
+          size="xs"
+          fullWidth
+          compact={props.compact}
+          value={filterMode()}
+          options={[
+            { value: "all", label: "全部", accessibilityLabel: ARIA_LABELS.sidebarFilterAll },
+            { value: "pending", label: "待处理", count: filteredGroups().pendingCount, accessibilityLabel: ARIA_LABELS.sidebarFilterPending },
+            { value: "draft", label: "草稿", count: filteredGroups().draftCount, accessibilityLabel: ARIA_LABELS.sidebarFilterDraft },
+          ]}
+          onChange={(next) => filterMode.set(next)}
+        />
       </View>
 
       {/* 平铺单行 3 段线程列表 */}

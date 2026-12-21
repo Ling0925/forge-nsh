@@ -3192,7 +3192,11 @@ describe("Theme token WCAG 2.2 AA contrast", () => {
         contrastRatio(tokens["primary-foreground"], tokens.primary) >= 4.5,
         `${themeName}: Switch thumb on checked track < 4.5:1`,
       );
-      // SegmentedControl active pill border (border-strong / border-ring) and OtpCodeInput focus ring on surface-inset.
+      // SegmentedControl track border on sidebar, active pill border (border-strong / border-ring), and OtpCodeInput focus ring on surface-inset.
+      assert.ok(
+        contrastRatio(tokens.border, tokens.sidebar) >= 3.0,
+        `${themeName}: border on sidebar < 3.0:1`,
+      );
       assert.ok(
         contrastRatio(tokens["border-strong"], tokens["surface-raised"]) >= 3.0,
         `${themeName}: border-strong on surface-raised < 3.0:1`,
@@ -3205,10 +3209,13 @@ describe("Theme token WCAG 2.2 AA contrast", () => {
         contrastRatio(tokens.ring, tokens["primary-soft"]) >= 3.0,
         `${themeName}: ring on primary-soft < 3.0:1`,
       );
-      // Additional interactive text states (hover/active buttons, danger buttons, popovers).
+      // Additional interactive text states (hover/active buttons, danger buttons, popovers, segmented filter counts).
       for (const [fg, bg] of [
         ["foreground", "surface-hover"],
         ["foreground", "surface-pressed"],
+        ["foreground", "surface-raised"],
+        ["muted-foreground", "surface-inset"],
+        ["muted-foreground", "surface-raised"],
         ["popover-foreground", "popover"],
         ["primary-foreground", "primary-hover"],
         ["primary-foreground", "primary-active"],
@@ -3222,20 +3229,38 @@ describe("Theme token WCAG 2.2 AA contrast", () => {
       }
     }
 
-    const [switchSrc, otpSrc, segmentedSrc, progressSrc, buttonSrc] = await Promise.all([
+    const [switchSrc, otpSrc, segmentedSrc, progressSrc, buttonSrc, sidebarSrc, newThreadSrc] = await Promise.all([
       readFile(join(repoRoot, "src/ui/switch.tsx"), "utf8"),
       readFile(join(repoRoot, "src/ui/otp-input.tsx"), "utf8"),
       readFile(join(repoRoot, "src/ui/segmented-control.tsx"), "utf8"),
       readFile(join(repoRoot, "src/ui/progress.tsx"), "utf8"),
       readFile(join(repoRoot, "src/ui/button.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/Sidebar.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/NewThreadDialog.tsx"), "utf8"),
     ]);
 
     assert.ok(switchSrc.includes("bg-primary-foreground"), "Switch thumb should use bg-primary-foreground");
     assert.ok(!otpSrc.includes("outline-ring/40"), "OtpCodeInput must not use translucent focus:outline-ring/40");
     assert.ok(otpSrc.includes("focusRingClass"), "OtpCodeInput must use shared opaque focusRingClass");
     assert.ok(!segmentedSrc.includes("border-border-subtle"), "SegmentedControl must not use border-border-subtle on track/active pill");
+    assert.ok(segmentedSrc.includes("fullWidth?: boolean"), "SegmentedControl should support fullWidth");
+    assert.ok(segmentedSrc.includes("compact?: boolean"), "SegmentedControl should support compact");
+    assert.ok(segmentedSrc.includes("iconBadgeClass?: string"), "SegmentedControl should support iconBadgeClass");
+    assert.ok(segmentedSrc.includes("option.disabled"), "SegmentedControl should support per-option disabled");
     assert.ok(!progressSrc.includes("border-border-subtle"), "ProgressBar track must not use border-border-subtle");
     assert.ok(buttonSrc.includes("enabled:active:text-foreground"), "Ghost Button pressed state should enforce foreground text");
+
+    // Source regression guards: Sidebar and NewThreadDialog must use shared SegmentedControl instead of hand-rolled tracks.
+    assert.ok((sidebarSrc.match(/<SegmentedControl\b/g) ?? []).length >= 2, "Sidebar.tsx must render both mode and filter switchers via SegmentedControl");
+    assert.ok(!sidebarSrc.includes("activeSegmentClass"), "Sidebar.tsx must not retain hand-rolled activeSegmentClass helper");
+    assert.ok(!sidebarSrc.includes("border-border-subtle/70"), "Sidebar.tsx must not use hand-rolled border-border-subtle/70 segmented tracks");
+    assert.doesNotMatch(
+      sidebarSrc,
+      /text-dim-foreground[\s\S]{0,120}(?:pendingCount|draftCount)/,
+      "Sidebar.tsx must not render active filter counts with text-dim-foreground",
+    );
+    assert.ok((newThreadSrc.match(/<SegmentedControl\b/g) ?? []).length >= 2, "NewThreadDialog.tsx must render both engine and isolation selectors via SegmentedControl");
+    assert.ok(!newThreadSrc.includes("border-border-subtle/70"), "NewThreadDialog.tsx must not use hand-rolled border-border-subtle/70 segmented tracks");
   });
 });
 
