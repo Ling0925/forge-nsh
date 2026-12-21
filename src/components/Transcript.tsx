@@ -915,7 +915,7 @@ export function Transcript() {
               accessibilityLabel={ARIA_LABELS.transcriptSearchPrev}
               tooltip="上一个 (Shift+Enter)"
             >
-              <Icon name="arrow-up" size="md" tone="muted" />
+              <Icon name="arrow-up" size="sm" tone="muted" />
             </Button>
             <Button
               variant="ghost"
