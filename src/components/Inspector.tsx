@@ -1,4 +1,4 @@
-import { Clipboard, effect, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { effect, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ariaRemoveWorktree, connectionLabelZh, describeToolTitleZh } from "../copy";
 import { workspaceDisplayName } from "../fleet";
@@ -32,8 +32,8 @@ import {
   compactSession,
   connectInfo,
   connectionState,
+  copyActiveSessionMarkdown,
   coreSettings,
-  exportActiveSessionMarkdown,
   forkSession,
   inspectorOpen,
   isBusy,
@@ -98,6 +98,7 @@ function Fact(props: { label: string; value: string; tone?: FactTone; mono?: boo
 
 function InfoTab() {
   const exported = signal(false);
+  let exportTimer: ReturnType<typeof setTimeout> | undefined;
   effect(() => {
     const id = activeSessionId();
     if (inspectorOpen() && reviewTab() === "info" && connectionState() === "online") {
@@ -167,11 +168,15 @@ function InfoTab() {
               icon="copy"
               label={exported() ? "已复制 MD" : "导出 MD"}
               onPress={() => {
-                const md = exportActiveSessionMarkdown();
-                if (!md) return;
-                void Clipboard.writeText(md);
-                exported.set(true);
-                setTimeout(() => exported.set(false), 1800);
+                void copyActiveSessionMarkdown().then((copied) => {
+                  if (!copied) return;
+                  exported.set(true);
+                  if (exportTimer !== undefined) clearTimeout(exportTimer);
+                  exportTimer = setTimeout(() => {
+                    exportTimer = undefined;
+                    exported.set(false);
+                  }, 1800);
+                });
               }}
             />
           </If>

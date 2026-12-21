@@ -1,4 +1,4 @@
-import { Clipboard, effect, horizontalSizeClass, signal, Text, View, type ViewRef } from "nsh";
+import { effect, horizontalSizeClass, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS, attentionLabelZh } from "../copy";
 import { workspaceDisplayName } from "../fleet";
@@ -26,9 +26,9 @@ import {
   commandPaletteOpen,
   compactSession,
   connectionState,
+  copyActiveSessionMarkdown,
   coreSettings,
   effectivePermission,
-  exportActiveSessionMarkdown,
   forkSession,
   inspectorOpen,
   isBotSessionActive,
@@ -254,8 +254,7 @@ export function CenterHeader() {
             label: "复制 Markdown",
             icon: "copy",
             onSelect: () => {
-              const md = exportActiveSessionMarkdown();
-              if (md) void Clipboard.writeText(md);
+              void copyActiveSessionMarkdown();
             },
           },
         );

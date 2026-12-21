@@ -142,6 +142,10 @@ export const Storage = {
   async removeItem(k) { memStorage.delete(k); },
 };
 
+export const Clipboard = {
+  async writeText() { return "copied"; },
+};
+
 const currentScheme = signal("dark");
 export function colorScheme() {
   return currentScheme();
