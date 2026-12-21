@@ -1,4 +1,4 @@
-import { batch, computed, effect, setColorScheme, signal, Storage } from "nsh";
+import { batch, computed, effect, horizontalSizeClass, setColorScheme, signal, Storage } from "nsh";
 import { describeToolTitleZh, ptyReasonLabelZh } from "./copy";
 import {
   type AggregatedFileChange,
@@ -14,6 +14,7 @@ import {
   type WorkspaceGroup,
 } from "./fleet";
 import { clampText, errorText, formatNumber, permissionLabel } from "./format";
+import { resolveWorkbenchLayout } from "./header-model";
 import {
   fleetAllowWorkspace,
   fleetDeleteThreadMeta,
@@ -624,6 +625,10 @@ export type GlobalModalId =
   | "newThread"
   | "project";
 
+function currentWorkbenchLayout() {
+  return resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
+}
+
 export function closeAllModals(except?: GlobalModalId): void {
   batch(() => {
     if (except !== "commandPalette") commandPaletteOpen.set(false);
@@ -634,6 +639,44 @@ export function closeAllModals(except?: GlobalModalId): void {
     if (except !== "rename") renameTargetSessionId.set(undefined);
     if (except !== "newThread") newThreadDialogOpen.set(false);
     if (except !== "project") projectDialogOpen.set(false);
+    sidebarOpen.set(false);
+    if (!currentWorkbenchLayout().dockInspector) {
+      inspectorOpen.set(false);
+    }
+  });
+}
+
+export function openSidebarDrawer(): void {
+  batch(() => {
+    if (currentWorkbenchLayout().dockSidebar) {
+      sidebarCollapsed.set(false);
+      sidebarOpen.set(false);
+      return;
+    }
+    inspectorOpen.set(false);
+    sidebarOpen.set(true);
+  });
+}
+
+export function toggleSidebarDrawer(): void {
+  batch(() => {
+    if (currentWorkbenchLayout().dockSidebar) {
+      sidebarCollapsed.update((v) => !v);
+      return;
+    }
+    const next = !sidebarOpen();
+    if (next) inspectorOpen.set(false);
+    sidebarOpen.set(next);
+  });
+}
+
+export function toggleInspectorDrawer(): void {
+  batch(() => {
+    const next = !inspectorOpen();
+    if (next && !currentWorkbenchLayout().dockSidebar) {
+      sidebarOpen.set(false);
+    }
+    inspectorOpen.set(next);
   });
 }
 
@@ -669,6 +712,9 @@ export function insertTextIntoComposer(
 export function openReview(tab?: ReviewTab): void {
   batch(() => {
     if (tab) reviewTab.set(tab);
+    if (!currentWorkbenchLayout().dockSidebar) {
+      sidebarOpen.set(false);
+    }
     inspectorOpen.set(true);
   });
 }
