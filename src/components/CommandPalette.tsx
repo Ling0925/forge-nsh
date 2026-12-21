@@ -1,6 +1,7 @@
 import {
   Clipboard,
   colorScheme,
+  computed,
   effect,
   horizontalSizeClass,
   type InputRef,
@@ -106,7 +107,8 @@ export function CommandPalette() {
     rowBounds.clear();
   };
 
-  const rawItems = (): CommandPaletteItemLike[] => {
+  const rawItems = computed((): CommandPaletteItemLike[] => {
+    if (!commandPaletteOpen()) return [];
     const activeId = activeSessionId();
     const currentScheme = colorScheme();
     const nextToggleScheme = resolveThemeToggleTarget(currentScheme);
@@ -514,28 +516,36 @@ export function CommandPalette() {
     }
 
     return raw;
-  };
+  });
 
-  const filtered = () => filterAndGroupCommandPaletteItems(rawItems(), query());
+  const filtered = computed(() => filterAndGroupCommandPaletteItems(rawItems(), query()));
 
-  const activeHighlightId = () => {
+  const activeHighlightId = computed(() => {
     const enabled = filtered().enabledIds;
     if (enabled.length === 0) return undefined;
     const current = highlightedId();
     if (current && enabled.includes(current)) return current;
     return enabled[0];
-  };
+  });
 
   effect(() => {
     const open = commandPaletteOpen();
-    const sections = filtered().sections;
+    if (!open) {
+      return combobox.scheduleSync({
+        open: false,
+        inputRef: searchInputRef,
+        listboxLabel: ARIA_LABELS.commandPalette,
+        activeOptionId: undefined,
+        options: [],
+      });
+    }
+    const items = filtered().flatItems;
     const activeId = activeHighlightId();
-    const items = sections.flatMap((section) => section.items);
     return combobox.scheduleSync({
-      open,
+      open: true,
       inputRef: searchInputRef,
       listboxLabel: ARIA_LABELS.commandPalette,
-      activeOptionId: open && activeId ? combobox.optionId(activeId) : undefined,
+      activeOptionId: activeId ? combobox.optionId(activeId) : undefined,
       options: items.map((item) => ({
         id: combobox.optionId(item.id),
         selected: !item.disabled && activeId === item.id,
