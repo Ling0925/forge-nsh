@@ -1,44 +1,18 @@
-import { horizontalSizeClass, split, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import type { JSX } from "nsh";
-import { Input, type InputProps } from "nsh/base";
 import type { SaveStatus } from "../../settings/common";
-import { focusRingClass } from "../../theme";
+import { FormField, type FormFieldProps, FormInput, type FormInputProps } from "../../ui/form-field";
 import { Heading, type HeadingLevel } from "../../ui/heading";
 import { Icon } from "../../ui/icon";
 import { StatusMessage } from "../../ui/live-region";
 import { Surface } from "../../ui/surface";
 
-export function SettingsInput(props: InputProps & { invalid?: boolean }) {
-  const [own, rest] = split(props, ["invalid", "readonly", "class"]);
-  return (
-    <Input
-      {...rest}
-      readonly={own.readonly}
-      class={`${horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"} w-full rounded-(--radius) border px-3 py-1.5 text-[13px] leading-5 caret-foreground placeholder:text-dim-foreground selection:bg-selection ${
-        own.readonly
-          ? "border-border-subtle bg-control-disabled text-control-disabled-foreground"
-          : `${own.invalid ? "border-danger" : "border-input"} bg-background text-foreground`
-      } ${focusRingClass} ${own.class ?? ""}`}
-    />
-  );
+export function SettingsInput(props: FormInputProps) {
+  return <FormInput {...props} />;
 }
 
-export function Field(props: {
-  label: string;
-  error?: string;
-  children?: JSX.Element;
-}) {
-  return (
-    <View class="min-w-0 gap-1.5" role="group">
-      <Text class="text-[13px] font-medium leading-5 text-foreground">{props.label}</Text>
-      {props.children}
-      <If when={props.error !== undefined}>
-        <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">
-          {props.error}
-        </Text>
-      </If>
-    </View>
-  );
+export function Field(props: FormFieldProps) {
+  return <FormField {...props} />;
 }
 
 /** Borderless single-layer settings section separated by clean spacing. */

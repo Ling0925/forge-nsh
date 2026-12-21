@@ -2,12 +2,14 @@ import { colorScheme, horizontalSizeClass, Text, View } from "nsh";
 import { Toggle, ToggleGroup } from "nsh/base";
 import { focusRingClass, motionClasses, subtleShadow } from "../theme";
 import { Icon, type IconName } from "./icon";
+import { StatusIndicator, type StatusIndicatorState } from "./status-indicator";
 
 export interface SegmentedOption<T extends string = string> {
   value: T;
   label: string;
   icon?: IconName;
   iconBadgeClass?: string;
+  iconStatus?: StatusIndicatorState;
   accent?: boolean;
   dotClass?: string;
   count?: number;
@@ -36,6 +38,7 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
   return (
     <ToggleGroup
       disabled={props.disabled}
+      accessibilityLabel={props.accessibilityLabel}
       class={`${props.fullWidth ? "w-full" : "w-fit"} flex-row items-center gap-1 rounded-(--radius) border border-border bg-surface-inset p-1 ${props.class ?? ""}`}
     >
       {props.options.map((option) => {
@@ -80,7 +83,14 @@ export function SegmentedControl<T extends string = string>(props: SegmentedCont
                   size="xs"
                   tone={active() ? (useAccent() ? "accent" : "default") : "muted"}
                 />
-                <If when={option.iconBadgeClass !== undefined}>
+                <If when={option.iconStatus !== undefined}>
+                  <StatusIndicator
+                    state={option.iconStatus!}
+                    size="badge"
+                    class="pointer-events-none absolute -right-1 -top-1"
+                  />
+                </If>
+                <If when={option.iconStatus === undefined && option.iconBadgeClass !== undefined}>
                   <View class={`absolute -right-0.5 -top-0.5 size-1.5 rounded-full ${option.iconBadgeClass!}`} />
                 </If>
               </View>

@@ -22,6 +22,7 @@ import {
   activeStatus,
   activeThreadMeta,
   activeWorking,
+  canHover,
   composerText,
   connectionState,
   focusComposer,
@@ -34,7 +35,7 @@ import {
   showLiveWorking,
   workspace,
 } from "../../store";
-import { focusRingClass, intentRevealClass, markdownClasses, motionClasses, textClasses } from "../../theme";
+import { focusRingClass, intentRevealClassFor, markdownClasses, motionClasses, textClasses } from "../../theme";
 import { showToast } from "../../toast";
 import {
   type AssistantTranscriptItem,
@@ -340,7 +341,7 @@ export function UserMessageRow(props: { item: UserTranscriptItem }) {
           <Badge tone="neutral" label={`${props.item.attachments} 个附件`} />
         </If>
       </View>
-      <View class={`min-h-8 flex-row items-center justify-end gap-1.5 ${isRegular() ? intentRevealClass : ""}`}>
+      <View class={`min-h-8 flex-row items-center justify-end gap-1.5 ${intentRevealClassFor(canHover())}`}>
         <If when={props.item.timestamp !== undefined}>
           <Text class={`${textClasses.stat} text-dim-foreground`}>
             {formatTime(props.item.timestamp)}
@@ -609,7 +610,7 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
           </View>
         </If>
         <If when={!isLive()}>
-          <View class={`flex-row items-center gap-0.5 ${isRegular() ? intentRevealClass : ""}`}>
+          <View class={`flex-row items-center gap-0.5 ${intentRevealClassFor(canHover())}`}>
             <CopyButton text={props.item.text} accessibilityLabel="复制回复" />
             <If when={!isBot() && activeSessionId() !== undefined && props.item.retryInput !== undefined}>
               <Button
@@ -665,8 +666,13 @@ export function TurnDividerRow(props: { item: TurnDividerTranscriptItem }) {
   );
 }
 
-export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embedded?: boolean }) {
+export function ReasoningDisclosure(props: {
+  item: ReasoningTranscriptItem;
+  embedded?: boolean;
+  forceOpen?: boolean;
+}) {
   const open = signal(props.item.live === true);
+  const isOpen = () => open() || props.forceOpen === true;
   const isLive = () => props.item.live === true;
   const enterMotion = useSubtleEnterMotion(props.item.animateEnter === true);
   const displayedReasoning = useSmoothedStreamText(
@@ -681,7 +687,7 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
       style={enterMotion?.style}
     >
       <Collapsible
-        open={open()}
+        open={isOpen()}
         reveal={!isLive()}
         content={(
           <Scroll style={{ maxHeight: 240 }} contentClass="px-3.5 pb-3 pt-1.5">
@@ -694,7 +700,7 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
         )}
       >
         <BaseButton
-          selected={open()}
+          selected={isOpen()}
           onPress={() => open.update((value) => !value)}
           accessibilityLabel={isLive() ? "展开或收起实时思考" : "展开或收起思考过程"}
           class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-soft/60 ${motionClasses.color} ${focusRingClass}`}
@@ -710,7 +716,7 @@ export function ReasoningDisclosure(props: { item: ReasoningTranscriptItem; embe
             </Text>
             <Text class={`${textClasses.stat} text-dim-foreground`}>{formatCharCount(props.item.charCount)}</Text>
           </View>
-          <Icon name={open() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
+          <Icon name={isOpen() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
         </BaseButton>
       </Collapsible>
     </View>

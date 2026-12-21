@@ -64,9 +64,14 @@ export const focusRingClass = "focus-visible:outline-2 focus-visible:outline-rin
 export const modalScrimClass = "bg-overlay-scrim";
 export const popoverScrimClass = "bg-overlay-scrim-soft";
 
-/** 桌面端次要操作按意图显隐：默认隐藏，悬停或聚焦时无位移显示。 */
+/** 支持细指针悬停时次要操作按意图显隐：默认隐藏，悬停或聚焦时无位移显示。 */
 export const intentRevealClass =
   "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 motion-reduce:transition-none";
+
+/** 根据悬停能力返回显隐类名：无悬停能力（触控设备）时常显，支持悬停时按意图显隐。 */
+export function intentRevealClassFor(hoverCapable: boolean): string {
+  return hoverCapable ? intentRevealClass : "";
+}
 
 export const surfaceClasses = {
   panel: "rounded-(--radius-xl) border border-border-subtle bg-card",

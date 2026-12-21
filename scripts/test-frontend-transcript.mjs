@@ -351,14 +351,90 @@ describe("transcript-actions.ts: in-transcript search matching & index stepping"
     assert.equal(matches.length, 3);
     assert.equal(matches[0].entryId, "user:0");
     assert.equal(matches[0].matchCount, 1);
+    assert.equal(matches[0].matchedStepIds, undefined);
+    assert.equal(matches[0].matchedCallIds, undefined);
     assert.equal(matches[1].entryId, "trace:r1");
     assert.equal(matches[1].matchCount, 2);
+    assert.deepEqual(matches[1].matchedStepIds, ["r1", "t1"]);
+    assert.deepEqual(matches[1].matchedCallIds, ["c1"]);
     assert.equal(matches[2].entryId, "assistant:2");
     assert.equal(matches[2].matchCount, 2);
     assert.ok(matches[2].preview.includes("RetryPolicy"));
 
     assert.deepEqual(mod.findTranscriptMatches(entries, "   "), []);
     assert.deepEqual(mod.findTranscriptMatches(entries, "nonexistent-needle"), []);
+  });
+
+  it("identifies only matching reasoning steps and tool calls inside collapsed disclosures", async () => {
+    const mod = await import("../src/transcript-actions.ts");
+
+    const entries = [
+      {
+        id: "r-standalone",
+        kind: "single",
+        item: { id: "r-standalone", kind: "reasoning", text: "Standalone timeout analysis", charCount: 27 },
+      },
+      {
+        id: "trace:mix",
+        kind: "trace",
+        steps: [
+          { id: "r-miss", kind: "reasoning", text: "Unrelated thoughts", charCount: 18 },
+          {
+            id: "t-multi",
+            kind: "tool_group",
+            calls: [
+              {
+                id: "c-miss",
+                name: "read_file",
+                label: "读取文件",
+                icon: "file",
+                category: "read",
+                summary: "README.md",
+                output: "hello world",
+                status: "done",
+              },
+              {
+                id: "c-hit",
+                name: "run_command",
+                label: "执行命令",
+                icon: "terminal",
+                category: "command",
+                summary: "npm test",
+                command: "npm test",
+                commandResult: { stdout: "", stderr: "ECONNRESET timeout error", exitCode: 1, signal: null },
+                status: "error",
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const timeoutMatches = mod.findTranscriptMatches(entries, "timeout");
+    assert.equal(timeoutMatches.length, 2);
+    assert.deepEqual(timeoutMatches[0].matchedStepIds, ["r-standalone"]);
+    assert.equal(timeoutMatches[0].matchedCallIds, undefined);
+    assert.deepEqual(timeoutMatches[1].matchedStepIds, ["t-multi"]);
+    assert.deepEqual(timeoutMatches[1].matchedCallIds, ["c-hit"]);
+
+    const econnMatches = mod.findTranscriptMatches(entries, "ECONNRESET");
+    assert.equal(econnMatches.length, 1);
+    assert.equal(econnMatches[0].entryId, "trace:mix");
+    assert.deepEqual(econnMatches[0].matchedStepIds, ["t-multi"]);
+    assert.deepEqual(econnMatches[0].matchedCallIds, ["c-hit"]);
+    assert.ok(econnMatches[0].preview.includes("ECONNRESET"));
+  });
+
+  it("formats search status distinctly for empty query, zero matches, and active hits", async () => {
+    const mod = await import("../src/transcript-actions.ts");
+
+    assert.equal(mod.formatTranscriptSearchStatus("", 0, 0), "");
+    assert.equal(mod.formatTranscriptSearchStatus("   ", 0, 0), "");
+    assert.equal(mod.formatTranscriptSearchStatus("missing", 0, 0), "无匹配");
+    assert.equal(mod.formatTranscriptSearchStatus("hit", 0, 3), "1/3");
+    assert.equal(mod.formatTranscriptSearchStatus("hit", 2, 3), "3/3");
+    assert.equal(mod.formatTranscriptSearchStatus("hit", 9, 3), "3/3");
+    assert.equal(mod.formatTranscriptSearchStatus("hit", -1, 3), "1/3");
   });
 
   it("wraps search indices cleanly forward and backward", async () => {
@@ -475,6 +551,42 @@ describe("Track B UI wiring & Design Guardrails (MessageRows, ToolActivity, Tran
     assert.match(src, /computePrependScrollPlan/);
     assert.match(src, /applyReserveSpacerLayout/);
     assert.match(src, /anchorCandidates/);
+
+    // Floating jump control mounts as absolute overlay inside root container, not a 48px flex sibling.
+    assert.doesNotMatch(src, /class="relative h-12 shrink-0 bg-background"/);
+    assert.match(src, /class="pointer-events-none absolute inset-x-0 bottom-3 z-10 items-center"/);
+    assert.match(src, /pointer-events-auto/);
+
+    // Search bar displays preview, separates empty/zero-match counts, surfaces hasMore, and restores composer focus on close.
+    assert.match(src, /formatTranscriptSearchStatus/);
+    assert.match(src, /activeSearchMatch\(\)!\.preview/);
+    assert.match(src, /仅搜索已加载消息/);
+    assert.match(src, /label=\{isLoadingEarlierSession\(activeSessionId\(\)\) \? "正在加载…" : "加载更早消息"\}/);
+    assert.match(src, /const closeSearch = \(\) => \{\s*transcriptSearchOpen\.set\(false\);\s*focusComposer\(\);\s*\};/);
+    assert.match(src, /activeSearchMatch=\{isSearchActive\(\) \? activeSearchMatch\(\) : undefined\}/);
+  });
+
+  it("wires forceOpen disclosure targeting and 240px Scroll bounds on tool evidence blocks", async () => {
+    const [messageRowsSrc, toolActivitySrc] = await Promise.all([
+      readFile(join(REPO_ROOT, "src/components/transcript/MessageRows.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/transcript/ToolActivity.tsx"), "utf8"),
+    ]);
+
+    assert.match(messageRowsSrc, /forceOpen\?: boolean/);
+    assert.match(messageRowsSrc, /const isOpen = \(\) => open\(\) \|\| props\.forceOpen === true;/);
+
+    assert.match(toolActivitySrc, /import \{[^}]*\bScroll\b[^}]*\} from "nsh"/);
+    assert.match(toolActivitySrc, /forceOpen\?: boolean/);
+    assert.match(toolActivitySrc, /matchedCallIds\?: readonly string\[\]/);
+    assert.match(toolActivitySrc, /const expanded = \(\) => manualExpanded\(\) \|\| props\.forceOpen === true;/);
+    assert.match(toolActivitySrc, /const isGroupOpen = \(\) => groupOpen\(\) \|\| props\.forceOpen === true;/);
+
+    const boundedScrollMatches = toolActivitySrc.match(/<Scroll style=\{\{ maxHeight: 240 \}\}/g) ?? [];
+    assert.equal(
+      boundedScrollMatches.length,
+      5,
+      "Expected 5 bounded 240px Scroll blocks in ToolActivity.tsx (FileChangeEvidence, stdout, stderr, generic input, generic output)",
+    );
   });
 
   it("strictly obeys DESIGN.md monochrome guardrails (zero bare text-primary, zero gradients)", async () => {

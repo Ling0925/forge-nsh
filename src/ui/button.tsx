@@ -1,7 +1,8 @@
-import { horizontalSizeClass, split, Text } from "nsh";
+import { effect, horizontalSizeClass, split, Text } from "nsh";
 import type { JSX } from "nsh";
 import { Button as BaseButton, type ButtonProps } from "nsh/base";
 import { focusRingClass, motionClasses } from "../theme";
+import { createAriaId, syncAriaAttributes } from "./aria";
 import { Icon, type IconName, type IconSize, type IconTone } from "./icon";
 
 export type ButtonVariant = "primary" | "monochrome" | "secondary" | "outline" | "ghost" | "danger" | "nav";
@@ -12,6 +13,12 @@ export interface UiButtonProps extends ButtonProps {
   size?: ButtonSize;
   label?: string;
   icon?: IconName;
+  /** Programmatically exposes `aria-expanded` on drawer/disclosure triggers. */
+  expanded?: boolean;
+  /** Programmatically exposes `aria-pressed` on toggle buttons. */
+  pressed?: boolean;
+  /** Associates the button with a controlled element ID (`aria-controls`). */
+  controls?: string;
   children?: JSX.Element;
 }
 
@@ -85,12 +92,42 @@ function textClass(variant: ButtonVariant | undefined, size: ButtonSize | undefi
 
 /** 遵循 4px 栅格与无障碍触控尺寸的纯色极简按钮。 */
 export function Button(props: UiButtonProps) {
-  const [own, rest] = split(props, ["variant", "size", "label", "icon", "class", "children"]);
+  const [own, rest] = split(props, [
+    "variant",
+    "size",
+    "label",
+    "icon",
+    "expanded",
+    "pressed",
+    "controls",
+    "class",
+    "children",
+  ]);
   const variant = () => own.variant ?? "primary";
   const size = () => own.size ?? "md";
+  const autoTestId = createAriaId("button-aria");
+  const hasAriaState = () =>
+    own.expanded !== undefined || own.pressed !== undefined || own.controls !== undefined;
+  const resolvedTestId = () => rest.testID ?? (hasAriaState() ? autoTestId : undefined);
+
+  effect(() => {
+    const tid = resolvedTestId();
+    if (!tid || !hasAriaState()) return;
+    const attrs = {
+      "aria-expanded": own.expanded,
+      "aria-pressed": own.pressed,
+      "aria-controls": own.controls,
+    };
+    const timer = setTimeout(() => {
+      syncAriaAttributes(tid, attrs);
+    }, 0);
+    return () => clearTimeout(timer);
+  });
+
   return (
     <BaseButton
       {...rest}
+      testID={resolvedTestId()}
       class={`${baseClass} ${sizeClass(size())} ${variantClasses[variant()]} ${own.class ?? ""}`}
     >
       <If when={own.icon !== undefined}>
