@@ -6006,3 +6006,206 @@ describe("File search index precomputation, top-K selection, streaming git ls-fi
     }
   });
 });
+
+describe("ChangesTab bounded git footer, typed busy state, and TerminalPane scoped state", () => {
+  it("maps activeGitAction to per-action busy flags and overflow labels without false Commit spinners", async () => {
+    const {
+      gitOverflowBusyLabel,
+      isGitActionBusy,
+    } = await import("../src/header-model.ts");
+
+    assert.equal(isGitActionBusy(null), false);
+    assert.equal(isGitActionBusy(null, "commit"), false);
+    assert.equal(gitOverflowBusyLabel(null), undefined);
+
+    const actions = [
+      "commit",
+      "commit-and-push",
+      "push",
+      "create-pr",
+      "create-branch",
+      "discard",
+      "pull",
+      "stash-push",
+      "stash-pop",
+      "checkout",
+      "remove-worktree",
+    ];
+    for (const active of actions) {
+      assert.equal(isGitActionBusy(active), true, `${active} should make aggregate gitActionBusy true`);
+      assert.equal(isGitActionBusy(active, active), true, `${active} should match its own busy state`);
+      if (active !== "commit") {
+        assert.equal(isGitActionBusy(active, "commit"), false, `${active} must never spin the Commit button`);
+      }
+      for (const other of actions) {
+        if (other !== active) {
+          assert.equal(isGitActionBusy(active, other), false, `${active} must not spin ${other}`);
+        }
+      }
+    }
+
+    assert.equal(gitOverflowBusyLabel("pull"), "正在拉取远端…");
+    assert.equal(gitOverflowBusyLabel("stash-push"), "正在暂存改动…");
+    assert.equal(gitOverflowBusyLabel("stash-pop"), "正在恢复暂存…");
+    assert.equal(gitOverflowBusyLabel("push"), undefined);
+    assert.equal(gitOverflowBusyLabel("commit"), undefined);
+  });
+
+  it("enforces mutual exclusion between PR and New Branch forms and bounds footer height budget", async () => {
+    const {
+      computeChangesFooterBudget,
+      resolveNextFooterForms,
+    } = await import("../src/header-model.ts");
+
+    let forms = { prFormOpen: false, newBranchOpen: false };
+    forms = resolveNextFooterForms(forms, "pr");
+    assert.deepEqual(forms, { prFormOpen: true, newBranchOpen: false });
+
+    // Opening New Branch while PR form is open closes PR form.
+    forms = resolveNextFooterForms(forms, "branch");
+    assert.deepEqual(forms, { prFormOpen: false, newBranchOpen: true });
+
+    // Opening PR form while New Branch is open closes New Branch.
+    forms = resolveNextFooterForms(forms, "pr");
+    assert.deepEqual(forms, { prFormOpen: true, newBranchOpen: false });
+
+    // Toggling the already open form closes it.
+    forms = resolveNextFooterForms(forms, "pr");
+    assert.deepEqual(forms, { prFormOpen: false, newBranchOpen: false });
+
+    // Compact short viewport preserves usable minimum diff height and caps expandable scroll height.
+    const compactShort = computeChangesFooterBudget({ isRegular: false, containerHeight: 480 });
+    assert.ok(compactShort.diffMinHeight >= 120, `expected diffMinHeight >= 120, got ${compactShort.diffMinHeight}`);
+    assert.ok(compactShort.diffViewMinHeight >= 80, `expected diffViewMinHeight >= 80, got ${compactShort.diffViewMinHeight}`);
+    assert.ok(compactShort.expandableMaxHeight <= 168, `expected compact expandableMaxHeight <= 168, got ${compactShort.expandableMaxHeight}`);
+    assert.ok(
+      compactShort.diffMinHeight + compactShort.expandableMaxHeight < 480,
+      "diff floor + expandable cap must leave room for header and footer controls",
+    );
+
+    // Unmeasured fallback still returns bounded heights for regular and compact viewports.
+    const regularDefault = computeChangesFooterBudget({ isRegular: true });
+    assert.equal(regularDefault.diffMinHeight, 180);
+    assert.equal(regularDefault.expandableMaxHeight, 220);
+
+    const compactDefault = computeChangesFooterBudget({ isRegular: false, containerHeight: 0 });
+    assert.equal(compactDefault.diffMinHeight, 140);
+    assert.equal(compactDefault.expandableMaxHeight, 168);
+  });
+
+  it("isolates mobileDraft per paneId and prunes closed pane entries without leaking memory", async () => {
+    const {
+      prunePaneDrafts,
+      readPaneDraft,
+      writePaneDraft,
+    } = await import("../src/header-model.ts");
+
+    let drafts = {};
+    assert.equal(readPaneDraft(drafts, "pane-1"), "");
+
+    drafts = writePaneDraft(drafts, "pane-1", "git status");
+    assert.equal(readPaneDraft(drafts, "pane-1"), "git status");
+    assert.equal(readPaneDraft(drafts, "pane-2"), "");
+
+    drafts = writePaneDraft(drafts, "pane-2", "npm test");
+    assert.equal(readPaneDraft(drafts, "pane-1"), "git status");
+    assert.equal(readPaneDraft(drafts, "pane-2"), "npm test");
+
+    // Pruning when all panes remain open preserves object identity.
+    const unchanged = prunePaneDrafts(drafts, ["pane-1", "pane-2", "pane-3"]);
+    assert.equal(unchanged, drafts);
+
+    // Closing pane-1 removes its draft while preserving pane-2.
+    drafts = prunePaneDrafts(drafts, ["pane-2"]);
+    assert.equal(readPaneDraft(drafts, "pane-1"), "");
+    assert.equal(readPaneDraft(drafts, "pane-2"), "npm test");
+    assert.deepEqual(Object.keys(drafts), ["pane-2"]);
+
+    // Clearing a pane's draft removes the key instead of storing empty strings.
+    drafts = writePaneDraft(drafts, "pane-2", "");
+    assert.deepEqual(drafts, {});
+  });
+
+  it("computes exponential reconnect backoff up to 15s and resets state on manual reconnect", async () => {
+    const {
+      computeReconnectBackoff,
+      createManualReconnectState,
+      TERMINAL_RECONNECT_MAX_DELAY_MS,
+    } = await import("../src/header-model.ts");
+
+    assert.equal(TERMINAL_RECONNECT_MAX_DELAY_MS, 15000);
+
+    const b0 = computeReconnectBackoff(0, 0.5);
+    assert.equal(b0.attempt, 1);
+    assert.equal(b0.delayMs, 1000);
+
+    const b1 = computeReconnectBackoff(b0.attempt, 0.5);
+    assert.equal(b1.attempt, 2);
+    assert.equal(b1.delayMs, 2000);
+
+    const b4 = computeReconnectBackoff(4, 0.5);
+    assert.equal(b4.attempt, 5);
+    assert.equal(b4.delayMs, 15000);
+
+    // Higher attempts remain capped at 15s base (jitter 0.85..1.15).
+    const b9Min = computeReconnectBackoff(9, 0);
+    const b9Max = computeReconnectBackoff(9, 1);
+    assert.equal(b9Min.delayMs, Math.round(15000 * 0.85));
+    assert.equal(b9Max.delayMs, Math.round(15000 * 1.15));
+
+    // Manual reconnect cancels any backoff timer and resets attempt counter to 0.
+    const manual = createManualReconnectState();
+    assert.deepEqual(manual, { attempt: 0, clearTimer: true });
+    const afterReset = computeReconnectBackoff(manual.attempt, 0.5);
+    assert.equal(afterReset.attempt, 1);
+    assert.equal(afterReset.delayMs, 1000);
+  });
+
+  it("wires activeGitAction, bounded ChangesTab footer, and scoped TerminalPane reconnect controls", async () => {
+    const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+    const [reviewStoreSrc, changesTabSrc, terminalPaneSrc, terminalDockSrc] = await Promise.all([
+      readFile(join(repoRoot, "src/review-store.ts"), "utf8"),
+      readFile(join(repoRoot, "src/components/review/ChangesTab.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/terminal/TerminalPane.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/terminal/TerminalDock.tsx"), "utf8"),
+    ]);
+
+    // review-store.ts: typed activeGitAction + computed gitActionBusy + atomic commit-and-push
+    assert.match(reviewStoreSrc, /export const activeGitAction = signal<GitActionKind \| null>\(null\);/);
+    assert.match(reviewStoreSrc, /export const gitActionBusy = computed\(\(\) => activeGitAction\(\) !== null\);/);
+    assert.match(reviewStoreSrc, /activeGitAction\.set\("commit-and-push"\)/);
+    assert.match(reviewStoreSrc, /activeGitAction\.set\("push"\)/);
+    assert.match(reviewStoreSrc, /activeGitAction\.set\("create-branch"\)/);
+    assert.match(reviewStoreSrc, /activeGitAction\.set\("discard"\)/);
+    assert.match(reviewStoreSrc, /activeGitAction\.set\("pull"\)/);
+
+    // ChangesTab.tsx: Scroll-bounded expandable forms, diff minHeight, per-action busy bindings, overflow busy status
+    assert.match(changesTabSrc, /computeChangesFooterBudget\(/);
+    assert.match(changesTabSrc, /resolveNextFooterForms\(/);
+    assert.match(changesTabSrc, /minHeight:\s*footerBudget\(\)\.diffMinHeight/);
+    assert.match(changesTabSrc, /minHeight:\s*footerBudget\(\)\.diffViewMinHeight/);
+    assert.match(changesTabSrc, /maxHeight:\s*footerBudget\(\)\.expandableMaxHeight/);
+    assert.match(changesTabSrc, /busy=\{isGitActionBusy\(activeGitAction\(\), "commit"\)\}/);
+    assert.match(changesTabSrc, /busy=\{isGitActionBusy\(activeGitAction\(\), "commit-and-push"\)\}/);
+    assert.match(changesTabSrc, /busy=\{isGitActionBusy\(activeGitAction\(\), "push"\)\}/);
+    assert.match(changesTabSrc, /busy=\{isGitActionBusy\(activeGitAction\(\), "create-pr"\)\}/);
+    assert.match(changesTabSrc, /busy=\{isGitActionBusy\(activeGitAction\(\), "create-branch"\)\}/);
+    assert.match(changesTabSrc, /busy=\{isGitActionBusy\(activeGitAction\(\), "discard"\)\}/);
+    assert.match(changesTabSrc, /gitOverflowBusyLabel\(activeGitAction\(\)\)/);
+
+    // TerminalPane.tsx: connected reset, per-pane drafts + pruning, disabled quick keys + toast, manual reconnect in desktop & compact views
+    assert.match(terminalPaneSrc, /mobileDraftsByPane = signal<PaneDraftMap>\(\{\}\)/);
+    assert.match(terminalPaneSrc, /prunePaneDrafts\(current,\s*openIds\)/);
+    assert.match(terminalPaneSrc, /connected\.set\(false\);[\s\S]{0,600}const connect = \(\) =>/);
+    assert.match(terminalPaneSrc, /manualReconnect = \(\) =>/);
+    assert.match(terminalPaneSrc, /createManualReconnectState\(\)/);
+    assert.match(terminalPaneSrc, /MOBILE_QUICK_KEYS\.map[\s\S]{0,120}disabled=\{!connected\(\)\}/);
+    assert.match(terminalPaneSrc, /sendQuickKey\(key\.seq\)/);
+    assert.match(terminalPaneSrc, /tone:\s*"danger"/);
+    assert.equal((terminalPaneSrc.match(/onPress=\{reconnectNow\}/g) ?? []).length, 2, "Reconnect button must render in both desktop header and compact banner");
+
+    // TerminalDock.tsx: single reused TerminalPane instance preserved in single-pane mode
+    assert.match(terminalDockSrc, /<TerminalPane\s+paneId=\{zoomedId\(\) \?\? primaryId\(\)!\}/);
+  });
+});
+

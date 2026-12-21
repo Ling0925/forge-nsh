@@ -1,11 +1,17 @@
-import { Clipboard, effect, horizontalSizeClass, type InputRef, type JSX, type KeyEvent, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { Clipboard, effect, horizontalSizeClass, type InputRef, type JSX, type KeyEvent, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Input, Terminal, type TerminalRef, Toggle } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh } from "../../copy";
 import { attentionDotClass } from "../../fleet";
 import {
+  computeReconnectBackoff,
+  createManualReconnectState,
+  type PaneDraftMap,
+  prunePaneDrafts,
+  readPaneDraft,
   resolveEffectiveStageMode,
   resolveMobileDraftSubmission,
   shouldUseCompactTerminalActions,
+  writePaneDraft,
 } from "../../header-model";
 import {
   FOCUS_EXIT_ESCAPE_WINDOW_MS,
@@ -85,6 +91,7 @@ export function TerminalPane(props: {
   let exitFocusRef: ViewRef | undefined;
   let escapeArmTimer: ReturnType<typeof setTimeout> | undefined;
   let socket: WebSocket | undefined;
+  let manualReconnect: (() => void) | undefined;
   let pendingWrite = "";
   let flushFrame: number | undefined;
   let resizeTimer: number | undefined;
@@ -93,7 +100,11 @@ export function TerminalPane(props: {
   let lastRows = 0;
 
   const connected = signal(false);
-  const mobileDraft = signal("");
+  const mobileDraftsByPane = signal<PaneDraftMap>({});
+  const mobileDraft = () => readPaneDraft(mobileDraftsByPane(), props.paneId);
+  const setMobileDraft = (value: string) => {
+    mobileDraftsByPane.update((prev) => writePaneDraft(prev, props.paneId, value));
+  };
   const showInputBar = signal(false);
   const copiedTail = signal(false);
   const handoffBusy = signal(false);
@@ -250,22 +261,60 @@ export function TerminalPane(props: {
     }
   };
 
+  const reconnectNow = () => {
+    manualReconnect?.();
+  };
+
+  const sendQuickKey = (seq: string) => {
+    if (!connected() || !sendRaw(seq)) {
+      showToast("终端连接已断开，请重连后再发送按键", { tone: "danger" });
+    }
+  };
+
   const submitMobileDraft = () => {
     const value = mobileDraft();
     const sent = connected() && sendRaw(`${value}\r`);
     const result = resolveMobileDraftSubmission(value, sent);
-    mobileDraft.set(result.nextDraft);
+    setMobileDraft(result.nextDraft);
     if (!result.sent) {
       showToast("终端连接已断开，请等待重连后再发送", { tone: "danger" });
     }
   };
 
   effect(() => {
+    const openIds = ptyPanes().map((p) => p.id);
+    const current = untracked(() => mobileDraftsByPane());
+    const pruned = prunePaneDrafts(current, openIds);
+    if (pruned !== current) {
+      mobileDraftsByPane.set(pruned);
+    }
+  });
+
+  effect(() => {
     const id = props.paneId;
     let disposed = false;
-    let reconnectTimer: number | undefined;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let reconnectAttempt = 0;
     let lastOffset: number | undefined;
+
+    connected.set(false);
+
+    const clearReconnectTimer = () => {
+      if (reconnectTimer !== undefined) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
+    };
+
+    const closeActiveSocket = () => {
+      if (!socket) return;
+      const s = socket;
+      socket = undefined;
+      s.onopen = null;
+      s.onmessage = null;
+      s.onclose = null;
+      if (s.readyState !== WebSocket.CLOSED) s.close();
+    };
 
     const connect = () => {
       if (disposed) return;
@@ -315,19 +364,33 @@ export function TerminalPane(props: {
           return;
         }
         if (!disposed && ptyPanes().some((p) => p.id === id)) {
-          const base = Math.min(15000, 1000 * Math.pow(2, Math.min(reconnectAttempt, 4)));
-          const delay = Math.round(base * (0.85 + Math.random() * 0.3));
-          reconnectAttempt += 1;
-          reconnectTimer = setTimeout(connect, delay);
+          const nextBackoff = computeReconnectBackoff(reconnectAttempt);
+          reconnectAttempt = nextBackoff.attempt;
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = undefined;
+            connect();
+          }, nextBackoff.delayMs);
         }
       };
+    };
+
+    manualReconnect = () => {
+      if (disposed) return;
+      const reset = createManualReconnectState();
+      if (reset.clearTimer) clearReconnectTimer();
+      reconnectAttempt = reset.attempt;
+      closeActiveSocket();
+      connected.set(false);
+      connect();
     };
 
     connect();
 
     return () => {
       disposed = true;
-      if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
+      manualReconnect = undefined;
+      connected.set(false);
+      clearReconnectTimer();
       if (resizeTimer !== undefined) {
         clearTimeout(resizeTimer);
         resizeTimer = undefined;
@@ -338,14 +401,7 @@ export function TerminalPane(props: {
       }
       clearEscapeArm();
       pendingWrite = "";
-      if (socket) {
-        const s = socket;
-        socket = undefined;
-        s.onopen = null;
-        s.onmessage = null;
-        s.onclose = null;
-        if (s.readyState !== WebSocket.CLOSED) s.close();
-      }
+      closeActiveSocket();
     };
   });
 
@@ -502,6 +558,21 @@ export function TerminalPane(props: {
             >
               {connected() ? (ptyReasonLabelZh(pane()?.reason) || "终端会话") : "连接中…"}
             </Text>
+            <If when={!connected() && pane()?.exited !== true}>
+              <BaseButton
+                onPress={reconnectNow}
+                accessibilityLabel="立即重连终端"
+                tooltip="立即重新连接终端"
+                class={`group shrink-0 flex-row items-center justify-center gap-1 rounded-(--radius) border border-terminal-border bg-terminal-border/60 px-2 py-1 ${
+                  isRegular() ? "min-h-8" : "min-h-9"
+                } hover:bg-terminal-border ${motionClasses.color} ${focusRingClass}`}
+              >
+                <Icon name="refresh" size="xs" tone="inverse" />
+                <Text class="text-[12px] font-medium leading-4 text-terminal-fg">
+                  重连
+                </Text>
+              </BaseButton>
+            </If>
           </View>
 
           <View class="shrink-0 flex-row items-center justify-end gap-1">
@@ -707,15 +778,29 @@ export function TerminalPane(props: {
       <If when={props.compactHeader === true && !connected() && pane()?.exited !== true}>
         <View
           role="status"
-          class="flex-row items-center gap-2 border-b border-terminal-border bg-terminal-bg px-3 py-1.5"
+          class="flex-row items-center justify-between gap-2 border-b border-terminal-border bg-terminal-bg px-3 py-1.5"
         >
-          <View class="size-1.5 shrink-0 rounded-full bg-primary animate-pulse motion-reduce:animate-none" />
-          <Text
-            class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-terminal-muted"
-            style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+          <View class="min-w-0 flex-1 flex-row items-center gap-2">
+            <View class="size-1.5 shrink-0 rounded-full bg-primary animate-pulse motion-reduce:animate-none" />
+            <Text
+              class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-terminal-muted"
+              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+            >
+              终端重连中…
+            </Text>
+          </View>
+          <BaseButton
+            onPress={reconnectNow}
+            accessibilityLabel="立即重连终端"
+            class={`group shrink-0 flex-row items-center justify-center gap-1.5 rounded-(--radius) border border-terminal-border bg-terminal-border/60 px-2.5 py-1 ${
+              isRegular() ? "min-h-8" : "min-h-9"
+            } hover:bg-terminal-border ${motionClasses.color} ${focusRingClass}`}
           >
-            终端重连中…
-          </Text>
+            <Icon name="refresh" size="xs" tone="inverse" />
+            <Text class="text-[12px] font-medium leading-4 text-terminal-fg">
+              重连
+            </Text>
+          </BaseButton>
         </View>
       </If>
 
@@ -782,9 +867,10 @@ export function TerminalPane(props: {
           <Scroll horizontal contentClass="flex-row items-center gap-1">
             {MOBILE_QUICK_KEYS.map((key) => (
               <BaseButton
-                onPress={() => sendRaw(key.seq)}
+                disabled={!connected()}
+                onPress={() => sendQuickKey(key.seq)}
                 accessibilityLabel={key.title}
-                class={`items-center justify-center rounded-(--radius) bg-terminal-border/75 px-2.5 py-1 hover:bg-terminal-border active:bg-terminal-border ${
+                class={`items-center justify-center rounded-(--radius) bg-terminal-border/75 px-2.5 py-1 hover:bg-terminal-border active:bg-terminal-border disabled:opacity-50 ${
                   isRegular() ? "min-w-8" : "min-w-9"
                 } ${motionClasses.color} ${focusRingClass}`}
                 style={{ minHeight: isRegular() ? 28 : 36 }}
@@ -844,7 +930,7 @@ export function TerminalPane(props: {
             <Input
               ref={(ref) => { mobileInputRef = ref; }}
               value={mobileDraft()}
-              onChange={(event) => mobileDraft.set(event.value)}
+              onChange={(event) => setMobileDraft(event.value)}
               onSubmit={submitMobileDraft}
               submitBehavior="submit"
               placeholder="输入命令或消息…"

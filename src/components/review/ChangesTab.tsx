@@ -11,7 +11,14 @@ import {
   fileStageBadgeZh,
 } from "../../copy";
 import { compactPath, errorText, formatTime, oneLine } from "../../format";
-import { needsDiffPatchUpgrade, resolveEffectiveDiffLayout } from "../../header-model";
+import {
+  computeChangesFooterBudget,
+  gitOverflowBusyLabel,
+  isGitActionBusy,
+  needsDiffPatchUpgrade,
+  resolveEffectiveDiffLayout,
+  resolveNextFooterForms,
+} from "../../header-model";
 import {
   diffLineRangeToOneBased,
   formatCitationLabel,
@@ -19,6 +26,7 @@ import {
   trimCitationSnippet,
 } from "../../review-citation";
 import {
+  activeGitAction,
   changesSourceMode,
   checkpointBusy,
   checkpointDiffText,
@@ -137,6 +145,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
   const hunkIndex = signal(0);
   const confirmAction = signal<string | undefined>();
   const selectedDiffRange = signal<DiffLineRange | null>(null);
+  const containerHeight = signal(0);
   let lastGitFetchKey = "";
   let lastPatchUpgradeKey = "";
   let lastCheckpointSessionId = "";
@@ -360,6 +369,20 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
       compact: props.compact,
     });
   const canSplitDiff = () => effectiveDiffLayout().canSplitDiff;
+  const footerBudget = () =>
+    computeChangesFooterBudget({
+      isRegular: isRegular(),
+      containerHeight: containerHeight(),
+    });
+  const overflowBusyLabel = () => gitOverflowBusyLabel(activeGitAction());
+  const toggleFooterForm = (target: "pr" | "branch") => {
+    const next = resolveNextFooterForms(
+      { prFormOpen: prFormOpen(), newBranchOpen: newBranchOpen() },
+      target,
+    );
+    prFormOpen.set(next.prFormOpen);
+    newBranchOpen.set(next.newBranchOpen);
+  };
 
   const gitExtraMenuItems = (): readonly CascadeMenuItem[] => {
     const items: CascadeMenuItem[] = [
@@ -367,7 +390,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
         id: "git-branch",
         label: "新建分支…",
         icon: "git-branch",
-        onSelect: () => newBranchOpen.update((v) => !v),
+        onSelect: () => toggleFooterForm("branch"),
       },
       {
         id: "git-pull",
@@ -407,7 +430,10 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
   };
 
   return (
-    <View class="min-h-0 flex-1 gap-3 px-4 py-4">
+    <View
+      class="min-h-0 flex-1 gap-3 px-4 py-4"
+      onLayout={(event) => containerHeight.set(event.bounds.size.height)}
+    >
       <View class="flex-row items-center justify-between gap-2">
         <Scroll horizontal class="min-w-0 flex-1" contentClass="flex-row items-center">
           <SegmentedControl
@@ -726,7 +752,10 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
           />
         )}
       >
-        <View class="min-h-0 flex-1 overflow-hidden rounded-(--radius-xl) border border-code-border bg-code">
+        <View
+          class="min-h-0 flex-1 overflow-hidden rounded-(--radius-xl) border border-code-border bg-code"
+          style={{ minHeight: footerBudget().diffMinHeight }}
+        >
           <View
             class="flex-row flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-code-border bg-surface-soft px-3 py-1.5"
             style={{ minHeight: isRegular() ? 36 : 40 }}
@@ -799,6 +828,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
                   size="xs"
                   label="丢弃变更"
                   confirmLabel="确认丢弃"
+                  busy={isGitActionBusy(activeGitAction(), "discard")}
                   disabled={gitActionBusy()}
                   accessibilityLabel={ARIA_LABELS.discardFileChanges}
                   onConfirm={() => void handleDiscardSelected()}
@@ -843,7 +873,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
               </View>
             </View>
           </If>
-          <View class="min-h-0 flex-1">
+          <View class="min-h-0 flex-1" style={{ minHeight: footerBudget().diffViewMinHeight }}>
             <DiffView
               ref={(ref) => { diffRef = ref; }}
               patch={activePatch()}
@@ -883,7 +913,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
       </If>
 
       <If when={isGit()}>
-        <View class="gap-2.5 border-t border-border-subtle pt-3">
+        <View class="shrink-0 gap-2.5 border-t border-border-subtle pt-3">
           <If when={prStatusData()?.hasPr === true}>
             <View class="flex-row items-center justify-between gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2">
               <View class="min-w-0 flex-1 gap-1">
@@ -950,79 +980,100 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
             </View>
           </If>
 
-          <If when={prFormOpen()}>
-            <View class="gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft p-3">
-              <FormField label="PR 标题" density="compact">
-                <FormInput
-                  size="compact"
-                  value={prTitle()}
-                  onChange={(e) => prTitle.set(e.value)}
-                  placeholder={activeSnapshot()?.title || "PR 标题"}
-                  accessibilityLabel="PR 标题"
-                  class="text-[13px]"
-                />
-              </FormField>
-              <FormField label="PR 描述" density="compact">
-                <FormInput
-                  size="compact"
-                  multiline
-                  value={prBody()}
-                  onChange={(e) => prBody.set(e.value)}
-                  placeholder="PR 变更说明（可选）…"
-                  accessibilityLabel="PR 描述"
-                  style={{ minHeight: 56, maxHeight: 110 }}
-                />
-              </FormField>
-              <View class="flex-row items-end gap-2">
-                <FormField label="PR 目标分支" density="compact" class="min-w-0 flex-1">
-                  <FormInput
-                    size="compact"
-                    value={prBase()}
-                    onChange={(e) => prBase.set(e.value)}
-                    placeholder="目标分支（默认）"
-                    accessibilityLabel="PR 目标分支"
-                    class="font-mono"
-                  />
-                </FormField>
-                <Button
-                  variant={prDraft() ? "secondary" : "ghost"}
-                  size="xs"
-                  label="草稿"
-                  onPress={() => prDraft.update((v) => !v)}
-                />
-                <Button
-                  variant="primary"
-                  size="xs"
-                  label="创建 PR"
-                  busy={gitActionBusy()}
-                  disabled={gitActionBusy()}
-                  onPress={() => void submitPr()}
-                />
-              </View>
+          <If when={overflowBusyLabel() !== undefined}>
+            <View role="status" class="flex-row items-center gap-2">
+              <View class="size-1.5 shrink-0 rounded-full bg-primary animate-pulse motion-reduce:animate-none" />
+              <Text
+                class="min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground"
+                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+              >
+                {overflowBusyLabel()}
+              </Text>
             </View>
           </If>
 
-          <If when={newBranchOpen()}>
-            <View class="flex-row items-end gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft p-2.5">
-              <FormField label="新分支名称" density="compact" class="min-w-0 flex-1">
-                <FormInput
-                  size="compact"
-                  value={newBranchName()}
-                  onChange={(e) => newBranchName.set(e.value)}
-                  onSubmit={() => { if (newBranchName().trim()) void submitNewBranch(); }}
-                  placeholder="输入新分支名，例如 feat/xxx"
-                  accessibilityLabel="新分支名称"
-                  class="font-mono"
-                />
-              </FormField>
-              <Button
-                variant="primary"
-                size="xs"
-                label="创建"
-                disabled={!newBranchName().trim() || gitActionBusy()}
-                onPress={() => void submitNewBranch()}
-              />
-            </View>
+          <If when={prFormOpen() || newBranchOpen()}>
+            <Scroll
+              class="min-h-0"
+              style={{ maxHeight: footerBudget().expandableMaxHeight }}
+              contentClass="gap-2.5"
+            >
+              <If when={prFormOpen()}>
+                <View class="gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft p-3">
+                  <FormField label="PR 标题" density="compact">
+                    <FormInput
+                      size="compact"
+                      value={prTitle()}
+                      onChange={(e) => prTitle.set(e.value)}
+                      placeholder={activeSnapshot()?.title || "PR 标题"}
+                      accessibilityLabel="PR 标题"
+                      class="text-[13px]"
+                    />
+                  </FormField>
+                  <FormField label="PR 描述" density="compact">
+                    <FormInput
+                      size="compact"
+                      multiline
+                      value={prBody()}
+                      onChange={(e) => prBody.set(e.value)}
+                      placeholder="PR 变更说明（可选）…"
+                      accessibilityLabel="PR 描述"
+                      style={{ minHeight: 56, maxHeight: 110 }}
+                    />
+                  </FormField>
+                  <View class="flex-row items-end gap-2">
+                    <FormField label="PR 目标分支" density="compact" class="min-w-0 flex-1">
+                      <FormInput
+                        size="compact"
+                        value={prBase()}
+                        onChange={(e) => prBase.set(e.value)}
+                        placeholder="目标分支（默认）"
+                        accessibilityLabel="PR 目标分支"
+                        class="font-mono"
+                      />
+                    </FormField>
+                    <Button
+                      variant={prDraft() ? "secondary" : "ghost"}
+                      size="xs"
+                      label="草稿"
+                      onPress={() => prDraft.update((v) => !v)}
+                    />
+                    <Button
+                      variant="primary"
+                      size="xs"
+                      label="创建 PR"
+                      busy={isGitActionBusy(activeGitAction(), "create-pr")}
+                      disabled={gitActionBusy()}
+                      onPress={() => void submitPr()}
+                    />
+                  </View>
+                </View>
+              </If>
+
+              <If when={newBranchOpen()}>
+                <View class="flex-row items-end gap-2 rounded-(--radius-lg) border border-border-subtle bg-surface-soft p-2.5">
+                  <FormField label="新分支名称" density="compact" class="min-w-0 flex-1">
+                    <FormInput
+                      size="compact"
+                      value={newBranchName()}
+                      onChange={(e) => newBranchName.set(e.value)}
+                      onSubmit={() => { if (newBranchName().trim()) void submitNewBranch(); }}
+                      placeholder="输入新分支名，例如 feat/xxx"
+                      accessibilityLabel="新分支名称"
+                      class="font-mono"
+                    />
+                  </FormField>
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    label="创建"
+                    busy={isGitActionBusy(activeGitAction(), "create-branch")}
+                    disabled={!newBranchName().trim() || gitActionBusy()}
+                    onPress={() => void submitNewBranch()}
+                  />
+                </View>
+              </If>
+            </Scroll>
           </If>
 
           <View class="flex-row items-end gap-2">
@@ -1054,7 +1105,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
               size="sm"
               label={selectedStagePaths().length > 0 ? `提交 (${selectedStagePaths().length})` : "提交"}
               disabled={!commitMsg().trim() || gitActionBusy() || (gitStatusData()?.totalChanged ?? 0) === 0 || diffUnavailable()}
-              busy={gitActionBusy()}
+              busy={isGitActionBusy(activeGitAction(), "commit")}
               onPress={() => void submitCommit()}
             />
           </View>
@@ -1068,11 +1119,12 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
               </Text>
             </View>
             <View class="flex-row items-center gap-1.5">
-              <If when={commitMsg().trim().length > 0 && (gitStatusData()?.totalChanged ?? 0) > 0 && !diffUnavailable()}>
+              <If when={isGitActionBusy(activeGitAction(), "commit-and-push") || (commitMsg().trim().length > 0 && (gitStatusData()?.totalChanged ?? 0) > 0 && !diffUnavailable())}>
                 <Button
                   variant="secondary"
                   size="sm"
                   label="提交并推送"
+                  busy={isGitActionBusy(activeGitAction(), "commit-and-push")}
                   disabled={gitActionBusy()}
                   onPress={() => void submitCommitAndPush()}
                 />
@@ -1081,6 +1133,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
                 variant="secondary"
                 size="sm"
                 label="推送"
+                busy={isGitActionBusy(activeGitAction(), "push")}
                 disabled={gitActionBusy()}
                 onPress={() => void pushActiveGit()}
               />
@@ -1105,7 +1158,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
                     return;
                   }
                   if (!prTitle().trim() && activeSnapshot()?.title) prTitle.set(activeSnapshot()!.title);
-                  prFormOpen.update((v) => !v);
+                  toggleFooterForm("pr");
                 }}
               />
               <CascadeMenu
