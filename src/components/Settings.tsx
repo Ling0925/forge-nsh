@@ -1,11 +1,16 @@
-import { effect, horizontalSizeClass, keymap, Scroll, setColorScheme, Text, View, type ViewRef } from "nsh";
+import { effect, horizontalSizeClass, keymap, Scroll, Text, View, type ViewRef } from "nsh";
 import { ARIA_LABELS, ariaOpenSettingsSection } from "../copy";
-import { prepareSettingsPage, requestCloseSettings, seedSettingsFormsFromCache } from "../settings";
+import {
+  isSettingsSectionDirty,
+  prepareSettingsPage,
+  requestCloseSettings,
+  seedSettingsFormsFromCache,
+  SETTINGS_SECTION_TITLES,
+} from "../settings";
 import { resolveSettingsUnavailableAction, shouldAutoReloadSettingsOnReconnect } from "../shell-layout";
 import {
   connectionState,
   coreSettings,
-  focusComposer,
   manualReconnecting,
   settingsLoadError,
   settingsLoadState,
@@ -23,7 +28,6 @@ import {
   Heading,
   Icon,
   type IconName,
-  requestPendingFocusReturn,
   scheduleFocus,
   Surface,
   Tab,
@@ -41,11 +45,11 @@ const sections: readonly {
   title: string;
   icon: IconName;
 }[] = [
-  { id: "provider", title: "模型与来源", icon: "sparkles" },
-  { id: "general", title: "通用设置", icon: "settings" },
-  { id: "superagent", title: "超级代理", icon: "bot" },
-  { id: "integrations", title: "集成与 MCP", icon: "layers" },
-  { id: "security", title: "安全与配对", icon: "shield" },
+  { id: "provider", title: SETTINGS_SECTION_TITLES.provider, icon: "sparkles" },
+  { id: "general", title: SETTINGS_SECTION_TITLES.general, icon: "settings" },
+  { id: "superagent", title: SETTINGS_SECTION_TITLES.superagent, icon: "bot" },
+  { id: "integrations", title: SETTINGS_SECTION_TITLES.integrations, icon: "layers" },
+  { id: "security", title: SETTINGS_SECTION_TITLES.security, icon: "shield" },
 ];
 
 function statusBadge(): { tone: BadgeTone; label: string } | undefined {
@@ -105,10 +109,6 @@ function SettingsUnavailable() {
 
 async function handleCloseSettings(): Promise<void> {
   await requestCloseSettings();
-  if (!settingsOpen()) {
-    setColorScheme(coreSettings()?.theme ?? "system");
-    requestPendingFocusReturn("settings", focusComposer);
-  }
 }
 
 function SettingsRail(props: { backButtonRef?: (ref: ViewRef) => void }) {
@@ -149,6 +149,7 @@ function SettingsRail(props: { backButtonRef?: (ref: ViewRef) => void }) {
         <Each of={sections} key={(item) => item.id}>
           {(item) => {
             const active = () => settingsSection() === item().id;
+            const dirty = () => isSettingsSectionDirty(item().id);
             return (
               <Tab
                 ref={(el) => { tabRefs.set(item().id, el); }}
@@ -156,18 +157,21 @@ function SettingsRail(props: { backButtonRef?: (ref: ViewRef) => void }) {
                 tabId={`settings-tab-${item().id}`}
                 controls={`settings-panel-${item().id}`}
                 onPress={() => settingsSection.set(item().id)}
-                accessibilityLabel={ariaOpenSettingsSection(item().title)}
-                class={`relative w-full min-h-9 flex-row items-center justify-start rounded-(--radius) border border-transparent bg-transparent px-3 py-2 text-left ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover active:bg-surface-pressed selected:bg-sidebar-accent selected:hover:bg-sidebar-accent`}
+                accessibilityLabel={ariaOpenSettingsSection(item().title, dirty())}
+                class={`relative w-full min-h-9 flex-row items-center justify-between gap-2 rounded-(--radius) border border-transparent bg-transparent px-3 py-2 text-left ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover active:bg-surface-pressed selected:bg-sidebar-accent selected:hover:bg-sidebar-accent`}
               >
                 <If when={active()}>
                   <View class="pointer-events-none absolute left-0.5 z-10 h-4 w-[2px] rounded-full bg-foreground" />
                 </If>
-                <View class="flex-row items-center gap-2.5">
+                <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
                   <Icon name={item().icon} size="xs" tone={active() ? "default" : "muted"} />
                   <Text class={`text-[13px] leading-5 ${active() ? "font-semibold text-foreground" : "font-normal text-muted-foreground"}`}>
                     {item().title}
                   </Text>
                 </View>
+                <If when={dirty()}>
+                  <View class="size-1.5 shrink-0 rounded-full bg-primary" />
+                </If>
               </Tab>
             );
           }}
@@ -197,7 +201,7 @@ function SettingsContentHeader() {
         size="icon"
         busy={settingsLoadState() === "loading"}
         disabled={settingsLoadState() === "loading" || connectionState() !== "online"}
-        onPress={() => void prepareSettingsPage()}
+        onPress={() => void prepareSettingsPage({ manual: true })}
         accessibilityLabel={ARIA_LABELS.refreshSettings}
         tooltip="刷新"
       >
@@ -241,7 +245,7 @@ function CompactSettingsHeader(props: { backButtonRef?: (ref: ViewRef) => void }
           size="icon"
           busy={settingsLoadState() === "loading"}
           disabled={settingsLoadState() === "loading" || connectionState() !== "online"}
-          onPress={() => void prepareSettingsPage()}
+          onPress={() => void prepareSettingsPage({ manual: true })}
           accessibilityLabel={ARIA_LABELS.refreshSettings}
         >
           <Icon
@@ -268,6 +272,7 @@ function CompactSettingsHeader(props: { backButtonRef?: (ref: ViewRef) => void }
           <Each of={sections} key={(item) => item.id}>
             {(item) => {
               const active = () => settingsSection() === item().id;
+              const dirty = () => isSettingsSectionDirty(item().id);
               return (
                 <Tab
                   ref={(el) => { tabRefs.set(item().id, el); }}
@@ -275,7 +280,7 @@ function CompactSettingsHeader(props: { backButtonRef?: (ref: ViewRef) => void }
                   tabId={`settings-tab-${item().id}`}
                   controls={`settings-panel-${item().id}`}
                   onPress={() => settingsSection.set(item().id)}
-                  accessibilityLabel={ariaOpenSettingsSection(item().title)}
+                  accessibilityLabel={ariaOpenSettingsSection(item().title, dirty())}
                   class={`shrink-0 min-h-9 flex-row items-center justify-center gap-2 rounded-(--radius) border px-2.5 py-1.5 ${motionClasses.color} ${focusRingClass} ${
                     active()
                       ? "border-border bg-surface-raised text-secondary-foreground font-semibold"
@@ -286,6 +291,9 @@ function CompactSettingsHeader(props: { backButtonRef?: (ref: ViewRef) => void }
                   <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"}`}>
                     {item().title}
                   </Text>
+                  <If when={dirty()}>
+                    <View class="size-1.5 shrink-0 rounded-full bg-primary" />
+                  </If>
                 </Tab>
               );
             }}

@@ -23,7 +23,7 @@ import {
   toggleMcpServer,
   togglePlugin,
 } from "../../integrations";
-import { closeSettings } from "../../store";
+import { requestCloseSettings } from "../../settings";
 import { textClasses } from "../../theme";
 import { Badge, Button, FormField, Heading, InlineConfirm, StatusMessage } from "../../ui";
 import { SettingsInput } from "./SettingsControls";
@@ -372,8 +372,10 @@ export function IntegrationsSettings() {
                           label="接入"
                           disabled={integrationsBusy()}
                           onPress={() => {
-                            closeSettings();
-                            void attachHerdrTerminal(term().id);
+                            void (async () => {
+                              if (!(await requestCloseSettings())) return;
+                              await attachHerdrTerminal(term().id);
+                            })();
                           }}
                         />
                       </View>
