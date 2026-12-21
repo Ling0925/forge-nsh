@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
@@ -18,6 +18,224 @@ const MAX_GIT_CACHE_ENTRIES = 96;
 const DEFAULT_FILE_SEARCH_TTL_MS = 30_000;
 const MAX_FILE_SEARCH_ROOTS = 32;
 const MAX_FILE_SEARCH_LIMIT = 2500;
+const MAX_FILE_SEARCH_STDOUT_BYTES = 1024 * 1024 * 32;
+
+export function toSearchEntry(file) {
+  const lower = file.toLowerCase();
+  const slash = lower.lastIndexOf("/");
+  const base = slash === -1 ? lower : lower.slice(slash + 1);
+  return { file, lower, base };
+}
+
+export function createNulPathDecoder(onPath) {
+  let pendingChunks = [];
+  return {
+    push(chunk) {
+      if (!chunk || chunk.length === 0) return;
+      let start = 0;
+      while (start < chunk.length) {
+        const nulIdx = chunk.indexOf(0, start);
+        if (nulIdx === -1) {
+          pendingChunks.push(start === 0 ? chunk : chunk.subarray(start));
+          break;
+        }
+        let file;
+        if (pendingChunks.length === 0) {
+          if (nulIdx > start) {
+            file = chunk.toString("utf8", start, nulIdx);
+          }
+        } else {
+          if (nulIdx > start) {
+            pendingChunks.push(chunk.subarray(start, nulIdx));
+          }
+          file = Buffer.concat(pendingChunks).toString("utf8");
+          pendingChunks = [];
+        }
+        if (file) onPath(file);
+        start = nulIdx + 1;
+      }
+    },
+    flush() {
+      if (pendingChunks.length === 0) return;
+      const file = Buffer.concat(pendingChunks).toString("utf8");
+      pendingChunks = [];
+      if (file) onPath(file);
+    },
+  };
+}
+
+function isWorseRankedMatch(a, b) {
+  return a.score < b.score || (a.score === b.score && a.file.localeCompare(b.file) > 0);
+}
+
+export function selectTopSearchMatches(entries, q, maxItems) {
+  const heap = [];
+  const qLen = q.length;
+  const qChars = new Array(qLen);
+  for (let i = 0; i < qLen; i += 1) {
+    qChars[i] = q[i];
+  }
+  let total = 0;
+
+  const siftUp = (idx) => {
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      if (!isWorseRankedMatch(heap[idx], heap[parent])) break;
+      const tmp = heap[parent];
+      heap[parent] = heap[idx];
+      heap[idx] = tmp;
+      idx = parent;
+    }
+  };
+
+  const siftDown = (idx) => {
+    const len = heap.length;
+    while (true) {
+      const left = (idx << 1) + 1;
+      const right = left + 1;
+      let worst = idx;
+      if (left < len && isWorseRankedMatch(heap[left], heap[worst])) worst = left;
+      if (right < len && isWorseRankedMatch(heap[right], heap[worst])) worst = right;
+      if (worst === idx) break;
+      const tmp = heap[idx];
+      heap[idx] = heap[worst];
+      heap[worst] = tmp;
+      idx = worst;
+    }
+  };
+
+  for (let idx = 0; idx < entries.length; idx += 1) {
+    const { file, lower, base } = entries[idx];
+    let score = -1;
+    if (base === q) score = 1000;
+    else if (base.startsWith(q)) score = 700 - base.length;
+    else if (base.includes(q)) score = 500 - base.length;
+    else if (lower.includes(q)) score = 300 - lower.length;
+    else if (lower.length <= 100 && lower.length >= qLen) {
+      // Subsequence fuzzy match (only lengths <= 100 can yield score >= 0)
+      let pos = 0;
+      let qi = 0;
+      for (; qi < qLen; qi += 1) {
+        pos = lower.indexOf(qChars[qi], pos);
+        if (pos === -1) break;
+        pos += 1;
+      }
+      if (qi === qLen) score = 100 - lower.length;
+    }
+
+    if (score < 0) continue;
+    total += 1;
+
+    if (heap.length < maxItems) {
+      heap.push({ file, score });
+      siftUp(heap.length - 1);
+    } else {
+      const worst = heap[0];
+      if (score < worst.score) continue;
+      if (score === worst.score && file.localeCompare(worst.file) >= 0) continue;
+      worst.file = file;
+      worst.score = score;
+      siftDown(0);
+    }
+  }
+
+  heap.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
+  const files = new Array(heap.length);
+  for (let i = 0; i < heap.length; i += 1) {
+    files[i] = heap[i].file;
+  }
+  return {
+    files,
+    total,
+    truncated: total > maxItems,
+  };
+}
+
+function streamGitLsFiles(cwd, { timeoutMs = 10000, maxBytes = MAX_FILE_SEARCH_STDOUT_BYTES } = {}) {
+  return new Promise((resolveResult) => {
+    const entries = [];
+    const decoder = createNulPathDecoder((file) => {
+      entries.push(toSearchEntry(file));
+    });
+    let settled = false;
+    let aborted = false;
+    let killed = false;
+    let totalBytes = 0;
+    let killEscalationTimer = null;
+
+    const child = spawn(
+      "git",
+      ["-c", "core.quotepath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+      {
+        cwd,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+
+    const killChild = () => {
+      if (killed) return;
+      killed = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore if process already exited.
+      }
+      killEscalationTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Ignore if process already exited.
+        }
+      }, 1000);
+      killEscalationTimer.unref?.();
+    };
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveResult(result);
+    };
+
+    const timer = setTimeout(() => {
+      aborted = true;
+      child.stdout.destroy();
+      killChild();
+      finish({ ok: false, entries: [], timedOut: true });
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.stdout.on("error", () => {});
+    child.stdout.on("data", (chunk) => {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        aborted = true;
+        child.stdout.destroy();
+        killChild();
+        finish({ ok: false, entries: [], outputLimit: true });
+        return;
+      }
+      decoder.push(chunk);
+    });
+
+    child.on("error", () => {
+      if (killEscalationTimer) clearTimeout(killEscalationTimer);
+      finish({ ok: false, entries: [] });
+    });
+
+    child.on("close", (code, signal) => {
+      if (killEscalationTimer) clearTimeout(killEscalationTimer);
+      if (aborted || code !== 0 || signal) {
+        finish({ ok: false, entries: [] });
+        return;
+      }
+      decoder.flush();
+      finish({ ok: true, entries });
+    });
+  });
+}
 
 function slugify(value) {
   const cleaned = String(value ?? "")
@@ -1134,14 +1352,19 @@ export function createGitService({
   async function loadSearchFiles(rootDir) {
     const repoRoot = await detectRepoRoot(rootDir, { fileSearch: true });
     let allFiles = [];
+    let loadedFromGit = false;
 
     if (repoRoot) {
-      const res = await runGit(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], rootDir, 10000);
+      const res = await streamGitLsFiles(rootDir, {
+        timeoutMs: 10000,
+        maxBytes: MAX_FILE_SEARCH_STDOUT_BYTES,
+      });
       if (res.ok) {
-        allFiles = res.stdout.split("\0").filter(Boolean);
+        allFiles = res.entries;
+        loadedFromGit = true;
       }
     }
-    if (allFiles.length === 0) {
+    if (!loadedFromGit) {
       const skip = new Set([".git", "node_modules", "dist", ".nsh", ".forge-nsh", "target", ".next"]);
       const walk = async (dir, depth = 0) => {
         if (depth > 6 || allFiles.length > MAX_FILE_SEARCH_LIMIT) return;
@@ -1153,7 +1376,7 @@ export function createGitService({
           if (entry.isDirectory()) {
             await walk(full, depth + 1);
           } else if (entry.isFile()) {
-            allFiles.push(relative(rootDir, full));
+            allFiles.push(toSearchEntry(relative(rootDir, full)));
           }
         }
       };
@@ -1188,40 +1411,26 @@ export function createGitService({
     const q = String(query ?? "").trim().toLowerCase();
     const maxItems = Math.max(1, Math.min(MAX_FILE_SEARCH_LIMIT, Number(limit) || 60));
     if (!q) {
+      const count = Math.min(allFiles.length, maxItems);
+      const files = new Array(count);
+      for (let i = 0; i < count; i += 1) {
+        files[i] = allFiles[i].file;
+      }
       return {
         rootPath: rootDir,
-        files: allFiles.slice(0, maxItems),
+        files,
         total: allFiles.length,
         truncated: allFiles.length > maxItems,
         indexVersion: cached.version,
       };
     }
 
-    const scored = [];
-    for (const file of allFiles) {
-      const lower = file.toLowerCase();
-      const base = lower.split("/").pop() ?? lower;
-      let score = -1;
-      if (base === q) score = 1000;
-      else if (base.startsWith(q)) score = 700 - base.length;
-      else if (base.includes(q)) score = 500 - base.length;
-      else if (lower.includes(q)) score = 300 - lower.length;
-      else {
-        // Subsequence fuzzy match
-        let qi = 0;
-        for (let i = 0; i < lower.length && qi < q.length; i += 1) {
-          if (lower[i] === q[qi]) qi += 1;
-        }
-        if (qi === q.length) score = 100 - lower.length;
-      }
-      if (score >= 0) scored.push({ file, score });
-    }
-    scored.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
+    const { files, total, truncated } = selectTopSearchMatches(allFiles, q, maxItems);
     return {
       rootPath: rootDir,
-      files: scored.slice(0, maxItems).map((s) => s.file),
-      total: scored.length,
-      truncated: scored.length > maxItems,
+      files,
+      total,
+      truncated,
       indexVersion: cached.version,
     };
   }
