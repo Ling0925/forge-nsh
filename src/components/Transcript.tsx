@@ -62,11 +62,13 @@ import { elevatedShadow, focusRingClass, motionClasses, subtleShadow, textClasse
 import { showToast } from "../toast";
 import {
   findTranscriptMatches,
+  formatTranscriptSearchStatus,
   type GroupedTranscriptEntry,
   groupTranscriptEntries,
   mergeGroupedTranscriptTail,
   stepSearchIndex,
   type TraceStep,
+  type TranscriptSearchMatch,
 } from "../transcript-actions";
 import { Button } from "../ui/button";
 import { Heading } from "../ui/heading";
@@ -143,24 +145,40 @@ const BOT_STARTER_PROMPTS: readonly StarterCard[] = [
   },
 ];
 
-function TraceStepRow(props: { step: TraceStep; first: boolean }) {
+function TraceStepRow(props: {
+  step: TraceStep;
+  first: boolean;
+  activeSearchMatch?: TranscriptSearchMatch;
+}) {
   // Branch via plain `if` outside JSX so NSH mounts the child once per key and
   // only updates its reactive `item` getter on streaming chunks.
   if (props.step.kind === "reasoning") {
     return (
       <View class={props.first ? "" : "border-t border-border-subtle/45"}>
-        <ReasoningDisclosure item={props.step as Extract<TraceStep, { kind: "reasoning" }>} embedded />
+        <ReasoningDisclosure
+          item={props.step as Extract<TraceStep, { kind: "reasoning" }>}
+          embedded
+          forceOpen={props.activeSearchMatch?.matchedStepIds?.includes(props.step.id) === true}
+        />
       </View>
     );
   }
   return (
     <View class={props.first ? "" : "border-t border-border-subtle/45"}>
-      <ToolGroupRow item={props.step as Extract<TraceStep, { kind: "tool_group" }>} embedded />
+      <ToolGroupRow
+        item={props.step as Extract<TraceStep, { kind: "tool_group" }>}
+        embedded
+        forceOpen={props.activeSearchMatch?.matchedStepIds?.includes(props.step.id) === true}
+        matchedCallIds={props.activeSearchMatch?.matchedCallIds}
+      />
     </View>
   );
 }
 
-function ActivityTraceBlock(props: { steps: readonly TraceStep[] }) {
+function ActivityTraceBlock(props: {
+  steps: readonly TraceStep[];
+  activeSearchMatch?: TranscriptSearchMatch;
+}) {
   const hasLive = () =>
     props.steps.some(
       (step) =>
@@ -174,26 +192,63 @@ function ActivityTraceBlock(props: { steps: readonly TraceStep[] }) {
       }`}
     >
       <Each of={props.steps} key={(step) => step.id}>
-        {(step, idx) => <TraceStepRow step={step()} first={idx() === 0} />}
+        {(step, idx) => (
+          <TraceStepRow
+            step={step()}
+            first={idx() === 0}
+            activeSearchMatch={props.activeSearchMatch}
+          />
+        )}
       </Each>
     </View>
   );
 }
 
-function GroupedEntryRow(props: { entry: GroupedTranscriptEntry }) {
+function GroupedEntryRow(props: {
+  entry: GroupedTranscriptEntry;
+  activeSearchMatch?: TranscriptSearchMatch;
+}) {
   // Entry kind is invariant for a given key; branch once on mount so streaming
   // updates never unmount/remount the subtree.
   if (props.entry.kind === "trace") {
-    return <ActivityTraceBlock steps={(props.entry as Extract<GroupedTranscriptEntry, { kind: "trace" }>).steps} />;
+    return (
+      <ActivityTraceBlock
+        steps={(props.entry as Extract<GroupedTranscriptEntry, { kind: "trace" }>).steps}
+        activeSearchMatch={props.activeSearchMatch}
+      />
+    );
   }
-  return <TranscriptItemRow item={(props.entry as Extract<GroupedTranscriptEntry, { kind: "single" }>).item} />;
+  return (
+    <TranscriptItemRow
+      item={(props.entry as Extract<GroupedTranscriptEntry, { kind: "single" }>).item}
+      activeSearchMatch={props.activeSearchMatch}
+    />
+  );
 }
 
-function TranscriptItemRow(props: { item: TranscriptItem }) {
+function TranscriptItemRow(props: {
+  item: TranscriptItem;
+  activeSearchMatch?: TranscriptSearchMatch;
+}) {
   if (props.item.kind === "user") return <UserMessageRow item={props.item} />;
   if (props.item.kind === "turn_divider") return <TurnDividerRow item={props.item} />;
-  if (props.item.kind === "reasoning") return <ReasoningDisclosure item={props.item} />;
-  if (props.item.kind === "tool_group") return <ToolGroupRow item={props.item} />;
+  if (props.item.kind === "reasoning") {
+    return (
+      <ReasoningDisclosure
+        item={props.item}
+        forceOpen={props.activeSearchMatch?.matchedStepIds?.includes(props.item.id) === true}
+      />
+    );
+  }
+  if (props.item.kind === "tool_group") {
+    return (
+      <ToolGroupRow
+        item={props.item}
+        forceOpen={props.activeSearchMatch?.matchedStepIds?.includes(props.item.id) === true}
+        matchedCallIds={props.activeSearchMatch?.matchedCallIds}
+      />
+    );
+  }
   if (props.item.kind === "bot_dispatch") return <BotDispatchCard item={props.item} />;
   if (props.item.kind === "dispatcher_notice") return <DispatcherNoticeCard item={props.item} />;
   return <AssistantMessageRow item={props.item} />;
@@ -793,12 +848,43 @@ export function Transcript() {
   const searchMatches = computed(() =>
     transcriptSearchOpen() ? findTranscriptMatches(groupedEntries(), searchQuery()) : [],
   );
-  const activeSearchEntryId = computed(() => {
+  const activeSearchMatch = computed<TranscriptSearchMatch | undefined>(() => {
     const matches = searchMatches();
     if (matches.length === 0) return undefined;
     const idx = Math.max(0, Math.min(searchMatchIndex(), matches.length - 1));
-    return matches[idx]?.entryId;
+    return matches[idx];
   });
+  const activeSearchEntryId = computed(() => activeSearchMatch()?.entryId);
+  const loadEarlierHistory = () => {
+    const sid = activeSessionId();
+    const offset = activeSnapshot()?.transcript?.messageOffset;
+    const prevHeight = lastContentHeight > 0 ? lastContentHeight : lastScrollContentHeight;
+    const anchorCandidates = collectAnchorCandidates(lastOffsetY);
+    let registeredRequestId: number | undefined;
+    if (sid && offset !== undefined && prevHeight > 0) {
+      const registered = registerPendingPrependAnchor(anchorRegistry, {
+        sessionId: sid,
+        prevMessageOffset: offset,
+        prevOffsetY: lastOffsetY,
+        prevContentHeight: prevHeight,
+        ...(anchorCandidates.length > 0 ? { anchorCandidates } : {}),
+      });
+      anchorRegistry = registered.registry;
+      registeredRequestId = registered.anchor.requestId;
+    }
+    pinnedToBottom.set(false);
+    void loadEarlierSessionPage(sid).finally(() => {
+      if (sid && registeredRequestId !== undefined) {
+        const sessionOffset = snapshots()[sid]?.transcript?.messageOffset;
+        anchorRegistry = shouldClearAnchorAfterLoad(
+          anchorRegistry,
+          sid,
+          registeredRequestId,
+          sessionOffset,
+        );
+      }
+    });
+  };
   const scrollToSearchEntry = (entryId: string | undefined) => {
     if (!entryId) return;
     const paddingTop = isRegular() ? 24 : 16;
@@ -823,6 +909,7 @@ export function Transcript() {
   };
   const closeSearch = () => {
     transcriptSearchOpen.set(false);
+    focusComposer();
   };
   const handleSearchKeyDown = (event: KeyEvent) => {
     if (event.key === "Escape" || event.key === "escape") {
@@ -885,64 +972,95 @@ export function Transcript() {
           class="bg-background px-4 pt-2 pb-1"
         >
           <View
-            class="mx-auto w-full max-w-[780px] flex-row items-center gap-2 rounded-(--radius-xl) border border-border bg-surface-overlay px-3.5 py-1.5"
+            class="mx-auto w-full max-w-[780px] gap-1.5 rounded-(--radius-xl) border border-border bg-surface-overlay px-3.5 py-1.5"
             style={{ boxShadow: subtleShadow() }}
           >
-            <Icon name="search" size="xs" tone="muted" />
-            <Input
-              ref={(ref) => { searchInputRef = ref; }}
-              autoFocus
-              value={searchQuery()}
-              onChange={(e) => {
-                searchMatchIndex.set(0);
-                searchQuery.set(e.value);
-              }}
-              onSubmit={() => stepSearch(1)}
-              placeholder="搜索当前对话…"
-              accessibilityLabel={ARIA_LABELS.transcriptSearch}
-              class="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-muted-foreground"
-              style={{ minHeight: isRegular() ? 32 : 36 }}
-            />
-            <StatusMessage
-              politeness="polite"
-              debounceMs={180}
-              class="shrink-0"
-              textClass={`${textClasses.stat} text-muted-foreground`}
-              message={
-                searchQuery().trim().length > 0 && searchMatches().length > 0
-                  ? `${Math.min(searchMatchIndex() + 1, searchMatches().length)}/${searchMatches().length}`
-                  : "0/0"
-              }
-            />
-            <Button
-              variant="ghost"
-              size="icon"
-              disabled={searchMatches().length === 0}
-              onPress={() => stepSearch(-1)}
-              accessibilityLabel={ARIA_LABELS.transcriptSearchPrev}
-              tooltip="上一个 (Shift+Enter)"
-            >
-              <Icon name="arrow-up" size="sm" tone="muted" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              disabled={searchMatches().length === 0}
-              onPress={() => stepSearch(1)}
-              accessibilityLabel={ARIA_LABELS.transcriptSearchNext}
-              tooltip="下一个 (Enter)"
-            >
-              <Icon name="arrow-down" size="sm" tone="muted" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              onPress={closeSearch}
-              accessibilityLabel={ARIA_LABELS.transcriptSearchClose}
-              tooltip="关闭搜索 (Esc)"
-            >
-              <Icon name="close" size="xs" tone="muted" />
-            </Button>
+            <View class="flex-row items-center gap-2">
+              <Icon name="search" size="xs" tone="muted" />
+              <Input
+                ref={(ref) => { searchInputRef = ref; }}
+                autoFocus
+                value={searchQuery()}
+                onChange={(e) => {
+                  searchMatchIndex.set(0);
+                  searchQuery.set(e.value);
+                }}
+                onSubmit={() => stepSearch(1)}
+                placeholder="搜索当前对话…"
+                accessibilityLabel={ARIA_LABELS.transcriptSearch}
+                class="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-muted-foreground"
+                style={{ minHeight: isRegular() ? 32 : 36 }}
+              />
+              <StatusMessage
+                politeness="polite"
+                debounceMs={180}
+                class="shrink-0"
+                textClass={`${textClasses.stat} text-muted-foreground`}
+                message={formatTranscriptSearchStatus(
+                  searchQuery(),
+                  searchMatchIndex(),
+                  searchMatches().length,
+                )}
+              />
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={searchMatches().length === 0}
+                onPress={() => stepSearch(-1)}
+                accessibilityLabel={ARIA_LABELS.transcriptSearchPrev}
+                tooltip="上一个 (Shift+Enter)"
+              >
+                <Icon name="arrow-up" size="sm" tone="muted" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={searchMatches().length === 0}
+                onPress={() => stepSearch(1)}
+                accessibilityLabel={ARIA_LABELS.transcriptSearchNext}
+                tooltip="下一个 (Enter)"
+              >
+                <Icon name="arrow-down" size="sm" tone="muted" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                onPress={closeSearch}
+                accessibilityLabel={ARIA_LABELS.transcriptSearchClose}
+                tooltip="关闭搜索 (Esc)"
+              >
+                <Icon name="close" size="xs" tone="muted" />
+              </Button>
+            </View>
+            <If when={Boolean(activeSearchMatch()?.preview) || activeSnapshot()?.transcript?.hasMore === true}>
+              <View class="gap-1 border-t border-border-subtle/60 pt-1.5">
+                <If when={Boolean(activeSearchMatch()?.preview)}>
+                  <Text
+                    class="min-w-0 font-mono text-[12px] leading-4 text-muted-foreground"
+                    style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                  >
+                    {activeSearchMatch()!.preview}
+                  </Text>
+                </If>
+                <If when={activeSnapshot()?.transcript?.hasMore === true}>
+                  <View class="flex-row flex-wrap items-center justify-between gap-2">
+                    <Text class="min-w-0 flex-1 text-[12px] leading-4 text-dim-foreground">
+                      {(activeSnapshot()?.transcript?.messageOffset ?? 0) > 0
+                        ? `仅搜索已加载消息（还有 ${activeSnapshot()?.transcript?.messageOffset ?? 0} 条更早记录未加载）`
+                        : "仅搜索已加载消息（还有更早记录未加载）"}
+                    </Text>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      icon="refresh"
+                      disabled={connectionState() !== "online" || isLoadingEarlierSession(activeSessionId())}
+                      label={isLoadingEarlierSession(activeSessionId()) ? "正在加载…" : "加载更早消息"}
+                      onPress={loadEarlierHistory}
+                    />
+                  </View>
+                </If>
+              </View>
+            </If>
           </View>
         </View>
       </If>
@@ -1014,36 +1132,7 @@ export function Transcript() {
                         ? "正在加载更早对话…"
                         : `加载更早对话（前面还有 ${activeSnapshot()?.transcript?.messageOffset ?? 0} 条记录）`
                     }
-                    onPress={() => {
-                      const sid = activeSessionId();
-                      const offset = activeSnapshot()?.transcript?.messageOffset;
-                      const prevHeight = lastContentHeight > 0 ? lastContentHeight : lastScrollContentHeight;
-                      const anchorCandidates = collectAnchorCandidates(lastOffsetY);
-                      let registeredRequestId: number | undefined;
-                      if (sid && offset !== undefined && prevHeight > 0) {
-                        const registered = registerPendingPrependAnchor(anchorRegistry, {
-                          sessionId: sid,
-                          prevMessageOffset: offset,
-                          prevOffsetY: lastOffsetY,
-                          prevContentHeight: prevHeight,
-                          ...(anchorCandidates.length > 0 ? { anchorCandidates } : {}),
-                        });
-                        anchorRegistry = registered.registry;
-                        registeredRequestId = registered.anchor.requestId;
-                      }
-                      pinnedToBottom.set(false);
-                      void loadEarlierSessionPage(sid).finally(() => {
-                        if (sid && registeredRequestId !== undefined) {
-                          const sessionOffset = snapshots()[sid]?.transcript?.messageOffset;
-                          anchorRegistry = shouldClearAnchorAfterLoad(
-                            anchorRegistry,
-                            sid,
-                            registeredRequestId,
-                            sessionOffset,
-                          );
-                        }
-                      });
-                    }}
+                    onPress={loadEarlierHistory}
                   />
                 </View>
               </If>
@@ -1073,7 +1162,10 @@ export function Transcript() {
                         }
                       }}
                     >
-                      <GroupedEntryRow entry={entry()} />
+                      <GroupedEntryRow
+                        entry={entry()}
+                        activeSearchMatch={isSearchActive() ? activeSearchMatch() : undefined}
+                      />
                     </View>
                   );
                 }}
@@ -1130,21 +1222,19 @@ export function Transcript() {
         </Each>
       </Scroll>
       <If when={!pinnedToBottom() && hasTranscriptContent()}>
-        <View class="relative h-12 shrink-0 bg-background">
-          <View class="pointer-events-none absolute inset-x-0 bottom-3 items-center">
-            <BaseButton
-              onPress={() => scrollToBottom(true)}
-              accessibilityLabel={scrollDockLabel()}
-              tooltip={scrollDockLabel()}
-              class={`rounded-full ${scrollDockClass()}`}
-              style={{ boxShadow: elevatedShadow() }}
-            >
-              <If when={activeWorking()}>
-                <Text class="text-[12px] font-medium leading-4 text-foreground">新输出</Text>
-              </If>
-              <Icon name="arrow-down" size="sm" tone="default" />
-            </BaseButton>
-          </View>
+        <View class="pointer-events-none absolute inset-x-0 bottom-3 z-10 items-center">
+          <BaseButton
+            onPress={() => scrollToBottom(true)}
+            accessibilityLabel={scrollDockLabel()}
+            tooltip={scrollDockLabel()}
+            class={`rounded-full ${scrollDockClass()}`}
+            style={{ boxShadow: elevatedShadow() }}
+          >
+            <If when={activeWorking()}>
+              <Text class="text-[12px] font-medium leading-4 text-foreground">新输出</Text>
+            </If>
+            <Icon name="arrow-down" size="sm" tone="default" />
+          </BaseButton>
         </View>
       </If>
     </View>
