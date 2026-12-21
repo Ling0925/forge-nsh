@@ -1,5 +1,6 @@
+import { randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 function isAbsoluteDirectoryPath(path) {
@@ -68,10 +69,14 @@ export function createFleetStore(runDir, { onChange } = {}) {
   }
 
   async function persist(snapshot) {
-    await mkdir(dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
-    await rename(tmp, filePath);
+    await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
+    const tmp = `${filePath}.${randomBytes(4).toString("hex")}.tmp`;
+    await writeFile(tmp, `${JSON.stringify(snapshot, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    try {
+      await rename(tmp, filePath);
+    } finally {
+      await rm(tmp, { force: true }).catch(() => {});
+    }
   }
 
   function enqueueWrite(task) {

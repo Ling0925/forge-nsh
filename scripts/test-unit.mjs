@@ -526,6 +526,42 @@ describe("FleetStore persistence and notifications", () => {
     await reloaded.load();
     assert.deepEqual(reloaded.getState(), state);
   });
+
+  it("persists fleet-meta.json with 0o600 permissions and ignores pre-existing .tmp symlinks", async (t) => {
+    const baseDir = await tempDirectory(t, "fleet-secure-persist");
+    const runDir = join(baseDir, "run");
+    const canaryPath = join(baseDir, "canary.txt");
+    await writeFile(canaryPath, "canary-intact\n", "utf8");
+
+    const store = createFleetStore(runDir);
+    const handler = createControlPlaneHandler({
+      fleetStore: store, ptyManager: { listPanes: () => [], getPresets: () => ["shell"] },
+      getFleetCursor: () => 0, securityHeaders: () => ({}),
+    });
+
+    const first = await callControl(handler, "/api/fleet/threads/meta", {
+      sessionId: "verify-perms-1",
+      label: "mode-check",
+    });
+    assert.equal(first.status, 200);
+    assert.equal((await stat(runDir)).mode & 0o777, 0o700);
+    const metaPath = join(runDir, "fleet-meta.json");
+    assert.equal((await stat(metaPath)).mode & 0o777, 0o600);
+
+    const legacyTmp = join(runDir, "fleet-meta.json.tmp");
+    await symlink(canaryPath, legacyTmp);
+
+    const second = await callControl(handler, "/api/fleet/threads/meta", {
+      sessionId: "verify-symlink-1",
+      label: "inert-symlink-check",
+    });
+    assert.equal(second.status, 200);
+    assert.equal(await readFile(canaryPath, "utf8"), "canary-intact\n");
+    assert.equal((await stat(metaPath)).mode & 0o777, 0o600);
+    const persisted = JSON.parse(await readFile(metaPath, "utf8"));
+    assert.equal(persisted.threads["verify-symlink-1"]?.label, "inert-symlink-check");
+    assert.deepEqual((await readdir(runDir)).sort(), ["fleet-meta.json", "fleet-meta.json.tmp"]);
+  });
 });
 
 describe("LAN pairing security", () => {
