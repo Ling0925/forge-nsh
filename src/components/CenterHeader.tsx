@@ -445,7 +445,7 @@ export function CenterHeader() {
             accessibilityLabel={dockSidebar() ? "展开侧边栏" : "打开侧边栏"}
             tooltip={dockSidebar() ? "展开侧边栏 (⌘B)" : "打开侧边栏"}
           >
-            <Icon name="panel-left" size="md" tone="inherit" />
+            <Icon name="panel-left" size="sm" tone="inherit" />
           </Button>
         </If>
 
@@ -636,7 +636,7 @@ export function CenterHeader() {
                 : "代码变更 (⌘⇧R)"
             }
           >
-            <Icon name="diff" size="md" tone={hasDirtyChanges() || (inspectorOpen() && reviewTab() === "changes") ? "default" : "inherit"} />
+            <Icon name="diff" size="sm" tone={hasDirtyChanges() || (inspectorOpen() && reviewTab() === "changes") ? "default" : "inherit"} />
             <If when={density().showDiffText && compactDiff() !== undefined}>
               <View class="shrink-0 flex-row items-center gap-1">
                 <If when={compactDiff()?.addedLabel !== undefined}>

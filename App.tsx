@@ -81,7 +81,7 @@ import {
   workspace,
 } from "./src/store";
 import { focusRingClass, motionClasses } from "./src/theme";
-import { applyDocumentLanguage, Button, focusLandmarkTarget, ModalDrawer, TabPanel } from "./src/ui";
+import { applyDocumentLanguage, Button, focusLandmarkTarget, ModalDrawer, StatusMessage, TabPanel } from "./src/ui";
 
 function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
   const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
@@ -112,7 +112,7 @@ function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
         accessibilityLabel="工作台主内容"
         class="min-h-0 flex-1"
       >
-      <If when={isCompact() && fleetCounts().blocked > 0}>
+      <StatusMessage politeness="polite" when={isCompact() && fleetCounts().blocked > 0}>
         <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-3 py-1">
           <BaseButton
             onPress={() => void jumpToNextBlocked()}
@@ -148,7 +148,7 @@ function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
             />
           </View>
         </View>
-      </If>
+      </StatusMessage>
       <TabPanel
         panelId="main-stage-panel"
         labelledBy={activeStageTab().id}

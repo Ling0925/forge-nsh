@@ -72,6 +72,7 @@ import { Button } from "../ui/button";
 import { Disclosure } from "../ui/disclosure";
 import { Heading } from "../ui/heading";
 import { Icon, type IconName } from "../ui/icon";
+import { StatusMessage } from "../ui/live-region";
 import { BotDispatchCard, BotManagedStrip, DispatcherNoticeCard } from "./transcript/BotCards";
 import {
   AssistantMessageRow,
@@ -904,11 +905,17 @@ export function Transcript() {
               class="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-foreground placeholder:text-muted-foreground"
               style={{ minHeight: isRegular() ? 32 : 36 }}
             />
-            <Text class={`shrink-0 ${textClasses.stat} text-muted-foreground`}>
-              {searchQuery().trim().length > 0 && searchMatches().length > 0
-                ? `${Math.min(searchMatchIndex() + 1, searchMatches().length)}/${searchMatches().length}`
-                : "0/0"}
-            </Text>
+            <StatusMessage
+              politeness="polite"
+              debounceMs={180}
+              class="shrink-0"
+              textClass={`${textClasses.stat} text-muted-foreground`}
+              message={
+                searchQuery().trim().length > 0 && searchMatches().length > 0
+                  ? `${Math.min(searchMatchIndex() + 1, searchMatches().length)}/${searchMatches().length}`
+                  : "0/0"
+              }
+            />
             <Button
               variant="ghost"
               size="icon"
@@ -917,7 +924,7 @@ export function Transcript() {
               accessibilityLabel={ARIA_LABELS.transcriptSearchPrev}
               tooltip="上一个 (Shift+Enter)"
             >
-              <Icon name="arrow-up" size="md" tone="muted" />
+              <Icon name="arrow-up" size="sm" tone="muted" />
             </Button>
             <Button
               variant="ghost"
@@ -1074,7 +1081,10 @@ export function Transcript() {
                 }}
               </Each>
               <LiveWorkingRow />
-              <If when={!activeWorking() && (activeStatus() === "failed" || activeStatus() === "cancelled" || activeStatus() === "interrupted")}>
+              <StatusMessage
+                politeness="assertive"
+                when={!activeWorking() && (activeStatus() === "failed" || activeStatus() === "cancelled" || activeStatus() === "interrupted")}
+              >
                 <View class="flex-row items-center justify-between gap-3 rounded-(--radius-lg) border border-danger-border bg-danger-soft px-4 py-3">
                   <Text class="min-w-0 flex-1 text-[13px] leading-5 text-danger-foreground" style={{ numberOfLines: 2 }}>
                     {activeRun().error || `执行${activeStatus() === "cancelled" ? "已取消" : activeStatus() === "interrupted" ? "已中断" : "失败"}`}
@@ -1090,7 +1100,7 @@ export function Transcript() {
                     />
                   </If>
                 </View>
-              </If>
+              </StatusMessage>
             </View>
           </If>
         </If>
