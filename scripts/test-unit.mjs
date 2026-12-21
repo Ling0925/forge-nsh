@@ -3596,6 +3596,272 @@ describe("Theme token WCAG 2.2 AA contrast", () => {
   });
 });
 
+describe("standardized tab, disclosure, radio, and toggle primitives (WCAG 2.2 SC 4.1.2 / 1.3.1 / 2.1.1)", () => {
+  it("resolves horizontal/vertical arrow keys, Home/End, wrap-around, disabled skipping, and IME guards in src/ui/aria.ts", async () => {
+    const aria = await import(new URL("../src/ui/aria.ts", import.meta.url));
+    const items = [
+      { id: "first" },
+      { id: "second", disabled: true },
+      { id: "third" },
+      { id: "fourth" },
+    ];
+
+    // Horizontal navigation
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowRight", orientation: "horizontal", currentIndex: 0, items }),
+      2,
+      "skips disabled tab when moving right",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowLeft", orientation: "horizontal", currentIndex: 0, items }),
+      3,
+      "wraps from first tab to last enabled tab",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowRight", orientation: "horizontal", currentIndex: 3, items }),
+      0,
+      "wraps from last tab to first enabled tab",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowDown", orientation: "horizontal", currentIndex: 0, items }),
+      null,
+      "ignores vertical arrows in horizontal orientation",
+    );
+
+    // Vertical navigation
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowDown", orientation: "vertical", currentIndex: 0, items }),
+      2,
+      "skips disabled tab when moving down",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowUp", orientation: "vertical", currentIndex: 2, items }),
+      0,
+      "skips disabled tab when moving up",
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "ArrowRight", orientation: "vertical", currentIndex: 0, items }),
+      null,
+      "ignores horizontal arrows in vertical orientation",
+    );
+
+    // Home and End in both orientations
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "Home", orientation: "horizontal", currentIndex: 3, items }),
+      0,
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({ key: "End", orientation: "vertical", currentIndex: 0, items }),
+      3,
+    );
+
+    // All disabled returns null
+    assert.equal(
+      aria.resolveTabKeyIndex({
+        key: "ArrowRight",
+        orientation: "horizontal",
+        currentIndex: 0,
+        items: [{ id: "a", disabled: true }, { id: "b", disabled: true }],
+      }),
+      null,
+    );
+
+    // IME composition guard
+    assert.equal(
+      aria.resolveTabKeyIndex({
+        key: "ArrowRight",
+        orientation: "horizontal",
+        currentIndex: 0,
+        items,
+        isComposing: true,
+      }),
+      null,
+    );
+    assert.equal(
+      aria.resolveTabKeyIndex({
+        key: "ArrowRight",
+        orientation: "horizontal",
+        currentIndex: 0,
+        items,
+        keyCode: 229,
+      }),
+      null,
+    );
+
+    // Split pane focus cycling
+    assert.equal(aria.resolveSplitPaneFocusSide("primary", "toggle"), "secondary");
+    assert.equal(aria.resolveSplitPaneFocusSide("secondary", "toggle"), "primary");
+    assert.equal(aria.resolveSplitPaneFocusSide("primary", "secondary"), "secondary");
+    assert.equal(aria.resolveSplitPaneFocusSide("secondary", "primary"), "primary");
+  });
+
+  it("synchronizes DOM ARIA attributes safely via syncAriaAttributes", async () => {
+    const aria = await import(new URL("../src/ui/aria.ts", import.meta.url));
+    aria.resetAriaIdCounterForTests();
+    assert.equal(aria.createAriaId("tab"), "nsh-tab-1");
+    assert.equal(aria.createAriaId("tab"), "nsh-tab-2");
+
+    const attrs = new Map();
+    const mockDoc = {
+      querySelector(selector) {
+        if (selector !== '[data-testid="test-trigger"]') return null;
+        return {
+          setAttribute(name, value) {
+            attrs.set(name, value);
+          },
+          removeAttribute(name) {
+            attrs.delete(name);
+          },
+        };
+      },
+    };
+
+    assert.equal(
+      aria.syncAriaAttributes(
+        "test-trigger",
+        {
+          id: "settings-tab-general",
+          "aria-expanded": true,
+          "aria-pressed": false,
+          "aria-controls": "settings-panel-general",
+          "aria-labelledby": "settings-heading",
+        },
+        mockDoc,
+      ),
+      true,
+    );
+    assert.equal(attrs.get("id"), "settings-tab-general");
+    assert.equal(attrs.get("aria-expanded"), "true");
+    assert.equal(attrs.get("aria-pressed"), "false");
+    assert.equal(attrs.get("aria-controls"), "settings-panel-general");
+    assert.equal(attrs.get("aria-labelledby"), "settings-heading");
+
+    // Gracefully no-ops when element or document is missing
+    assert.equal(aria.syncAriaAttributes("missing-id", { "aria-expanded": false }, mockDoc), false);
+    assert.equal(aria.syncAriaAttributes("test-trigger", { "aria-expanded": false }, null), false);
+    assert.equal(aria.syncAriaAttributes(undefined, { "aria-expanded": false }, mockDoc), false);
+  });
+
+  it("verifies shared primitives and all migrated components expose required ARIA roles and states", async () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const read = (rel) => readFile(join(repoRoot, rel), "utf8");
+    const [
+      tabsSrc,
+      disclosureSrc,
+      segmentedSrc,
+      buttonSrc,
+      uiIndexSrc,
+      settingsSrc,
+      inspectorSrc,
+      sidebarSrc,
+      appSrc,
+      terminalDockSrc,
+      terminalPaneSrc,
+      transcriptSrc,
+      botCardsSrc,
+      centerHeaderSrc,
+      newThreadSrc,
+      generalSettingsSrc,
+    ] = await Promise.all([
+      read("src/ui/tabs.tsx"),
+      read("src/ui/disclosure.tsx"),
+      read("src/ui/segmented-control.tsx"),
+      read("src/ui/button.tsx"),
+      read("src/ui/index.ts"),
+      read("src/components/Settings.tsx"),
+      read("src/components/Inspector.tsx"),
+      read("src/components/Sidebar.tsx"),
+      read("App.tsx"),
+      read("src/components/terminal/TerminalDock.tsx"),
+      read("src/components/terminal/TerminalPane.tsx"),
+      read("src/components/Transcript.tsx"),
+      read("src/components/transcript/BotCards.tsx"),
+      read("src/components/CenterHeader.tsx"),
+      read("src/components/NewThreadDialog.tsx"),
+      read("src/components/settings/GeneralSettings.tsx"),
+    ]);
+
+    // Shared primitives
+    assert.match(tabsSrc, /Tab as BaseTab, Tabs as BaseTabs/);
+    assert.match(tabsSrc, /resolveTabKeyIndex/);
+    assert.match(tabsSrc, /role="tabpanel"/);
+    assert.match(tabsSrc, /"aria-controls"/);
+    assert.match(tabsSrc, /"aria-labelledby"/);
+
+    assert.match(disclosureSrc, /Collapsible/);
+    assert.match(disclosureSrc, /"aria-expanded"/);
+    assert.match(disclosureSrc, /"aria-controls"/);
+
+    assert.match(segmentedSrc, /<ToggleGroup[\s\S]{0,120}accessibilityLabel=\{props\.accessibilityLabel\}/);
+
+    assert.match(buttonSrc, /expanded\?: boolean/);
+    assert.match(buttonSrc, /pressed\?: boolean/);
+    assert.match(buttonSrc, /"aria-expanded": own\.expanded/);
+    assert.match(buttonSrc, /"aria-pressed": own\.pressed/);
+
+    assert.match(uiIndexSrc, /export \{ Disclosure, type DisclosureProps \} from "\.\/disclosure"/);
+    assert.match(uiIndexSrc, /export \{ Tab, TabPanel, type TabPanelProps, type TabProps, Tabs, type TabsProps \} from "\.\/tabs"/);
+
+    // Settings.tsx: direct Tabs -> Tab ownership in regular & compact views + TabPanel
+    assert.doesNotMatch(settingsSrc, /role="tablist"/);
+    assert.doesNotMatch(settingsSrc, /role="tab"/);
+    assert.match(settingsSrc, /<Tabs[\s\S]{0,200}orientation="vertical"/);
+    assert.match(settingsSrc, /<Tabs[\s\S]{0,200}orientation="horizontal"/);
+    assert.match(settingsSrc, /<TabPanel/);
+
+    // Inspector.tsx: shared Tabs/Tab/TabPanel
+    assert.match(inspectorSrc, /from "\.\.\/ui\/tabs"/);
+    assert.match(inspectorSrc, /<TabPanel/);
+
+    // Sidebar.tsx + App.tsx: shared SegmentedControl (ToggleGroup/Toggle) for stage & filter, older Disclosure, main TabPanel
+    assert.doesNotMatch(sidebarSrc, /role="tablist"/);
+    assert.doesNotMatch(sidebarSrc, /role="tab"/);
+    assert.match(sidebarSrc, /<SegmentedControl[\s\S]{0,160}accessibilityLabel="主舞台模式切换"/);
+    assert.match(sidebarSrc, /<SegmentedControl[\s\S]{0,160}accessibilityLabel="线程快速筛选"/);
+    assert.match(sidebarSrc, /<Disclosure[\s\S]{0,200}切换以往的对话/);
+    assert.match(appSrc, /<TabPanel[\s\S]{0,160}panelId="main-stage-panel"/);
+
+    // TerminalDock.tsx + TerminalPane.tsx: Tabs/Tab/TabPanel + keyboard split pane focus, zero View onPress
+    assert.match(terminalDockSrc, /<Tabs[\s\S]{0,240}accessibilityLabel="终端标签页"/);
+    assert.match(terminalDockSrc, /<TabPanel/);
+    assert.doesNotMatch(terminalDockSrc, /<View[^>]*onPress=/);
+    assert.match(terminalDockSrc, /keymap\.bind\("mod\+alt\+\["/);
+    assert.match(terminalDockSrc, /keymap\.bind\("mod\+alt\+\]"/);
+    assert.match(terminalDockSrc, /<ToggleGroup accessibilityLabel="分屏窗格焦点"/);
+    assert.match(terminalPaneSrc, /<Toggle[\s\S]{0,180}pressed=\{props\.isFocusedSide === true\}/);
+
+    // Disclosures in Transcript.tsx and BotCards.tsx
+    assert.match(transcriptSrc, /<Disclosure[\s\S]{0,180}展开或收起任务计划/);
+    assert.match(botCardsSrc, /<Disclosure[\s\S]{0,180}ARIA_LABELS\.toggleManagedSessions/);
+
+    // CenterHeader.tsx drawer expanded & terminal pressed states
+    assert.match(centerHeaderSrc, /expanded=\{dockSidebar\(\) \? !sidebarCollapsed\(\) : sidebarOpen\(\)\}/);
+    assert.match(centerHeaderSrc, /expanded=\{inspectorOpen\(\) && reviewTab\(\) === "changes"\}/);
+    assert.match(centerHeaderSrc, /pressed=\{terminalActive\(\)\}/);
+    assert.match(centerHeaderSrc, /expanded=\{inspectorOpen\(\) && reviewTab\(\) === "files"\}/);
+    assert.match(centerHeaderSrc, /expanded=\{inspectorOpen\(\)\}/);
+
+    // NewThreadDialog.tsx ToggleGroup / Toggle for presets, machines, models
+    assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="终端预设"/);
+    assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="目标主机"/);
+    assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="选择参与模型"/);
+
+    // GeneralSettings.tsx RadioGroup / Radio for theme presets
+    assert.doesNotMatch(generalSettingsSrc, /role="radiogroup"/);
+    assert.doesNotMatch(generalSettingsSrc, /role="radio"/);
+    assert.match(generalSettingsSrc, /<RadioGroup class="flex-row flex-wrap gap-2\.5" accessibilityLabel="配色方案">/);
+
+    // Monochrome guardrail across new UI modules
+    for (const [name, src] of [
+      ["src/ui/aria.ts", await read("src/ui/aria.ts")],
+      ["src/ui/tabs.tsx", tabsSrc],
+      ["src/ui/disclosure.tsx", disclosureSrc],
+    ]) {
+      assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false, `${name} must not use bare text-primary`);
+    }
+  });
+});
+
 describe("Transcript grouping, history metadata index, search memoization, and benchmark", () => {
   function createReactiveRuntime() {
     let activeComputed = null;
@@ -3986,6 +4252,148 @@ describe("Transcript grouping, history metadata index, search memoization, and b
       streamOptimizedMs < streamBaselineMs,
       `Expected faster streaming flushes: baseline=${streamBaselineMs.toFixed(2)}ms, optimized=${streamOptimizedMs.toFixed(2)}ms`,
     );
+  });
+});
+
+describe("herdr-bridge: version caching & in-flight list coalescing", () => {
+  async function withFakeHc(t) {
+    const dir = await tempDirectory(t, "fake-hc");
+    const logPath = join(dir, "invocations.log");
+    const hcPath = join(dir, "hc");
+    const script = [
+      `#!${process.execPath}`,
+      `import { appendFileSync } from "node:fs";`,
+      `const args = process.argv.slice(2);`,
+      `appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + "\\n");`,
+      `const sleep = (ms) => new Promise((r) => setTimeout(r, ms));`,
+      `if (args[0] === "--version") {`,
+      `  await sleep(30);`,
+      `  process.stdout.write("hc 0.9.42\\n");`,
+      `} else if (args[0] === "ls") {`,
+      `  await sleep(60);`,
+      `  process.stdout.write(JSON.stringify([{ id: "t1", name: "dev", machine: "local", state: "idle", command: "bash" }]));`,
+      `} else if (args[0] === "machine" && args[1] === "ls") {`,
+      `  await sleep(60);`,
+      `  process.stdout.write(JSON.stringify([{ name: "m1", target: "ssh://box", status: "ready" }]));`,
+      `} else {`,
+      `  process.stdout.write("{}");`,
+      `}`,
+    ].join("\n");
+    await writeFile(hcPath, script, { mode: 0o755 });
+    await chmod(hcPath, 0o755);
+
+    const prevPath = process.env.PATH ?? "";
+    process.env.PATH = `${dir}:${prevPath}`;
+    t.after(() => {
+      process.env.PATH = prevPath;
+    });
+
+    const readLog = async () => {
+      const raw = await readFile(logPath, "utf8").catch(() => "");
+      return raw
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    };
+    return { dir, hcPath, readLog };
+  }
+
+  it("caches hc --version across concurrent and repeated status() calls", async (t) => {
+    const { hcPath, readLog } = await withFakeHc(t);
+    const bridge = await createHerdrBridge({ ptyManager: {} });
+    assert.equal(bridge.available, true);
+    assert.equal(bridge.binary, hcPath);
+
+    // Concurrent initial probes share one hc --version subprocess
+    const [s1, s2, s3] = await Promise.all([bridge.status(), bridge.status(), bridge.status()]);
+    assert.equal(s1.available, true);
+    assert.equal(s1.version, "hc 0.9.42");
+    assert.deepEqual(s2, s1);
+    assert.deepEqual(s3, s1);
+
+    // Mutating returned object must not corrupt cached status
+    s1.version = "mutated";
+
+    // Subsequent sequential probes reuse cache without spawning hc --version again
+    const s4 = await bridge.status();
+    const s5 = await bridge.status();
+    assert.equal(s4.version, "hc 0.9.42");
+    assert.deepEqual(s5, s4);
+
+    const calls = await readLog();
+    const versionCalls = calls.filter((argv) => argv[0] === "--version");
+    assert.equal(versionCalls.length, 1, `Expected hc --version to run once, got ${versionCalls.length}`);
+  });
+
+  it("coalesces concurrent listTerminals() and listMachines() across HTTP and control-socket callers", async (t) => {
+    const { dir, readLog } = await withFakeHc(t);
+    const bridge = await createHerdrBridge({ ptyManager: {} });
+    const fleetStore = createFleetStore(dir);
+    const authManager = createAuthManager({ runDir: dir, host: "127.0.0.1", enabled: false });
+    const ptyManager = {
+      listPanes: () => [],
+      getPresets: () => [],
+    };
+    const controlHandler = createControlPlaneHandler({
+      authManager,
+      fleetStore,
+      ptyManager,
+      herdrBridge: bridge,
+      runtimeMeta: { workspace: dir },
+      getFleetCursor: () => 0,
+      securityHeaders: () => ({}),
+    });
+    const runDir = join(dir, "run");
+    const socketPath = join(runDir, "control.sock");
+    const controlSocket = createControlSocket({
+      runDir,
+      socketPath,
+      ptyManager,
+      fleetStore,
+      herdrBridge: bridge,
+    });
+    await controlSocket.start();
+    t.after(() => controlSocket.close());
+    const ctlClient = createControlClient(socketPath);
+
+    // Fire concurrent listTerminals via direct bridge, HTTP route, and control socket
+    const [tDirect, tHttp, tSock] = await Promise.all([
+      bridge.listTerminals(),
+      callControl(controlHandler, "/api/herdr/list", undefined, "127.0.0.1"),
+      ctlClient.call("herdr.list"),
+    ]);
+    assert.equal(tDirect.terminals.length, 1);
+    assert.equal(tHttp.body.terminals.length, 1);
+    assert.equal(tSock.terminals.length, 1);
+
+    // Fire concurrent listMachines via direct bridge, HTTP route, and control socket
+    const [mDirect, mHttp, mSock] = await Promise.all([
+      bridge.listMachines(),
+      callControl(controlHandler, "/api/herdr/machines", undefined, "127.0.0.1"),
+      ctlClient.call("herdr.machines"),
+    ]);
+    assert.equal(mDirect.machines.length, 1);
+    assert.equal(mHttp.body.machines.length, 1);
+    assert.equal(mSock.machines.length, 1);
+
+    const callsAfterConcurrent = await readLog();
+    assert.equal(
+      callsAfterConcurrent.filter((argv) => argv[0] === "ls").length,
+      1,
+      "Concurrent listTerminals() calls must share a single hc ls subprocess",
+    );
+    assert.equal(
+      callsAfterConcurrent.filter((argv) => argv[0] === "machine").length,
+      1,
+      "Concurrent listMachines() calls must share a single hc machine ls subprocess",
+    );
+
+    // A subsequent call after settlement must execute a fresh subprocess
+    await Promise.all([bridge.listTerminals(), bridge.listMachines()]);
+    const callsAfterFollowup = await readLog();
+    assert.equal(callsAfterFollowup.filter((argv) => argv[0] === "ls").length, 2);
+    assert.equal(callsAfterFollowup.filter((argv) => argv[0] === "machine").length, 2);
   });
 });
 

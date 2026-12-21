@@ -53,6 +53,7 @@ import {
   fleetCounts,
   focusComposer,
   inspectorOpen,
+  isBotSessionActive,
   isPtyThread,
   jumpToNextBlocked,
   navigateBack,
@@ -80,7 +81,7 @@ import {
   workspace,
 } from "./src/store";
 import { focusRingClass, motionClasses, resizeHandleClass, resizeHandleThumbClass } from "./src/theme";
-import { applyDocumentLanguage, Button, focusLandmarkTarget, ModalDrawer, StatusMessage } from "./src/ui";
+import { applyDocumentLanguage, Button, focusLandmarkTarget, ModalDrawer, StatusMessage, TabPanel } from "./src/ui";
 
 function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
   const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
@@ -94,6 +95,12 @@ function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
   };
   const activeDismissableBlocked = () =>
     activeAttention()?.state === "blocked" && activeAttention()?.dismissable === true;
+
+  const activeStageTab = (): { id: string; label: string } => {
+    if (isBotSessionActive()) return { id: "main-stage-tab-dispatcher", label: "调度中心" };
+    if (effectiveStage() === "terminal") return { id: "main-stage-tab-terminal", label: "终端" };
+    return { id: "main-stage-tab-workbench", label: "工作台" };
+  };
 
   return (
     <View class="relative h-full min-w-0 flex-1 bg-background">
@@ -142,40 +149,47 @@ function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
           </View>
         </View>
       </StatusMessage>
-      <If when={effectiveStage() === "chat"}>
-        <View class="min-h-0 flex-1">
-          <Transcript />
-          <Composer />
-        </View>
-      </If>
-      <If when={effectiveStage() === "terminal"}>
-        <View class="min-h-0 flex-1">
-          <TerminalDock full />
-        </View>
-      </If>
-      <If when={effectiveStage() === "split"}>
-        <ResizablePanelGroup
-          axis="vertical"
-          class="min-h-0 flex-1"
-          handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
-        >
-          <ResizablePanel minSize={180}>
-            <View class="h-full min-h-0 flex-1">
-              <Transcript />
-              <Composer />
-            </View>
-          </ResizablePanel>
-          <ResizablePanel
-            fixed
-            size={terminalDockSize()}
-            minSize={150}
-            maxSize={560}
-            onResize={(event) => terminalDockSize.set(Math.round(event.size))}
+      <TabPanel
+        panelId="main-stage-panel"
+        labelledBy={activeStageTab().id}
+        accessibilityLabel={activeStageTab().label}
+        class="min-h-0 flex-1"
+      >
+        <If when={effectiveStage() === "chat"}>
+          <View class="min-h-0 flex-1">
+            <Transcript />
+            <Composer />
+          </View>
+        </If>
+        <If when={effectiveStage() === "terminal"}>
+          <View class="min-h-0 flex-1">
+            <TerminalDock full />
+          </View>
+        </If>
+        <If when={effectiveStage() === "split"}>
+          <ResizablePanelGroup
+            axis="vertical"
+            class="min-h-0 flex-1"
+            handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
           >
-            <TerminalDock />
-          </ResizablePanel>
-        </ResizablePanelGroup>
-      </If>
+            <ResizablePanel minSize={180}>
+              <View class="h-full min-h-0 flex-1">
+                <Transcript />
+                <Composer />
+              </View>
+            </ResizablePanel>
+            <ResizablePanel
+              fixed
+              size={terminalDockSize()}
+              minSize={150}
+              maxSize={560}
+              onResize={(event) => terminalDockSize.set(Math.round(event.size))}
+            >
+              <TerminalDock />
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </If>
+      </TabPanel>
       </View>
       <If when={dockInspector() && !inspectorOpen()}>
         <View class="pointer-events-none absolute bottom-0 right-0 top-11 z-10 justify-center">

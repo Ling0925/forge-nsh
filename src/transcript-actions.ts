@@ -477,6 +477,29 @@ export interface TranscriptSearchMatch {
   readonly entryId: string;
   readonly matchCount: number;
   readonly preview: string;
+  readonly matchedStepIds?: readonly string[];
+  readonly matchedCallIds?: readonly string[];
+}
+
+function collectToolCallText(call: {
+  readonly label: string;
+  readonly summary: string;
+  readonly command?: string;
+  readonly output?: string;
+  readonly commandResult?: { readonly stdout: string; readonly stderr: string };
+  readonly changes?: readonly { readonly path: string }[];
+}): string {
+  return [
+    call.label,
+    call.summary,
+    call.command ?? "",
+    call.output ?? "",
+    call.commandResult?.stdout ?? "",
+    call.commandResult?.stderr ?? "",
+    ...(call.changes?.map((c) => c.path) ?? []),
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 export function collectTranscriptItemText(item: TranscriptItem): string {
@@ -487,19 +510,8 @@ export function collectTranscriptItemText(item: TranscriptItem): string {
       return item.text;
     case "tool_group":
       return item.calls
-        .map((call) =>
-          [
-            call.label,
-            call.summary,
-            call.command ?? "",
-            call.output ?? "",
-            call.commandResult?.stdout ?? "",
-            call.commandResult?.stderr ?? "",
-            ...(call.changes?.map((c) => c.path) ?? []),
-          ]
-            .filter(Boolean)
-            .join("\n"),
-        )
+        .map((call) => collectToolCallText(call))
+        .filter(Boolean)
         .join("\n");
     case "bot_dispatch":
       return [item.title, item.workspace ?? "", item.preset ?? ""].filter(Boolean).join(" ");
@@ -519,20 +531,77 @@ function buildMatchPreview(haystack: string, matchIndex: number, queryLength: nu
   return `${prefix}${slice}${suffix}`;
 }
 
+interface CachedCallSearchText {
+  readonly callId: string;
+  readonly lower: string;
+}
+
+interface CachedStepSearchText {
+  readonly stepId: string;
+  readonly kind: "reasoning" | "tool_group";
+  readonly lower: string;
+  readonly calls?: readonly CachedCallSearchText[];
+}
+
 interface CachedSearchableText {
   readonly text: string;
   readonly lower: string;
+  readonly disclosureSteps?: readonly CachedStepSearchText[];
 }
 
 const searchableEntryTextCache = new WeakMap<SearchableTranscriptEntry, CachedSearchableText>();
 
+function extractItemSearchableText(
+  item: TranscriptItem,
+  disclosureSteps: CachedStepSearchText[],
+): string {
+  if (item.kind === "reasoning") {
+    const text = item.text;
+    disclosureSteps.push({
+      stepId: item.id,
+      kind: "reasoning",
+      lower: text.toLowerCase(),
+    });
+    return text;
+  }
+  if (item.kind === "tool_group") {
+    const callTexts: string[] = [];
+    const calls: CachedCallSearchText[] = [];
+    for (const call of item.calls) {
+      const callText = collectToolCallText(call);
+      if (callText) callTexts.push(callText);
+      calls.push({
+        callId: call.id,
+        lower: callText.toLowerCase(),
+      });
+    }
+    const groupText = callTexts.join("\n");
+    disclosureSteps.push({
+      stepId: item.id,
+      kind: "tool_group",
+      lower: groupText.toLowerCase(),
+      calls,
+    });
+    return groupText;
+  }
+  return collectTranscriptItemText(item);
+}
+
 function getSearchableEntryText(entry: SearchableTranscriptEntry): CachedSearchableText {
   const cached = searchableEntryTextCache.get(entry);
   if (cached !== undefined) return cached;
+  const disclosureSteps: CachedStepSearchText[] = [];
   const text = entry.kind === "trace"
-    ? (entry.steps ?? []).map(collectTranscriptItemText).filter(Boolean).join("\n")
-    : (entry.item ? collectTranscriptItemText(entry.item) : "");
-  const extracted: CachedSearchableText = { text, lower: text.toLowerCase() };
+    ? (entry.steps ?? [])
+        .map((step) => extractItemSearchableText(step, disclosureSteps))
+        .filter(Boolean)
+        .join("\n")
+    : (entry.item ? extractItemSearchableText(entry.item, disclosureSteps) : "");
+  const extracted: CachedSearchableText = {
+    text,
+    lower: text.toLowerCase(),
+    ...(disclosureSteps.length > 0 ? { disclosureSteps } : {}),
+  };
   searchableEntryTextCache.set(entry, extracted);
   return extracted;
 }
@@ -550,7 +619,7 @@ export function findTranscriptMatches(
 
   const matches: TranscriptSearchMatch[] = [];
   for (const entry of entries) {
-    const { text, lower } = getSearchableEntryText(entry);
+    const { text, lower, disclosureSteps } = getSearchableEntryText(entry);
     if (!text) continue;
     const firstIndex = lower.indexOf(needle);
     if (firstIndex < 0) continue;
@@ -562,13 +631,43 @@ export function findTranscriptMatches(
       cursor = lower.indexOf(needle, cursor + needle.length);
     }
 
+    let matchedStepIds: string[] | undefined;
+    let matchedCallIds: string[] | undefined;
+    if (disclosureSteps) {
+      for (const step of disclosureSteps) {
+        if (!step.lower.includes(needle)) continue;
+        (matchedStepIds ??= []).push(step.stepId);
+        if (step.calls) {
+          for (const call of step.calls) {
+            if (call.lower.includes(needle)) {
+              (matchedCallIds ??= []).push(call.callId);
+            }
+          }
+        }
+      }
+    }
+
     matches.push({
       entryId: entry.id,
       matchCount: count,
       preview: buildMatchPreview(text, firstIndex, needle.length),
+      ...(matchedStepIds ? { matchedStepIds } : {}),
+      ...(matchedCallIds ? { matchedCallIds } : {}),
     });
   }
   return matches;
+}
+
+/** Formats the transcript search counter, distinguishing empty query from zero matches. */
+export function formatTranscriptSearchStatus(
+  query: string,
+  matchIndex: number,
+  matchCount: number,
+): string {
+  if (query.trim().length === 0) return "";
+  if (matchCount <= 0) return "无匹配";
+  const clamped = Math.max(1, Math.min(matchIndex + 1, matchCount));
+  return `${clamped}/${matchCount}`;
 }
 
 /** Cyclic search index stepper for previous/next transcript jump controls. */
