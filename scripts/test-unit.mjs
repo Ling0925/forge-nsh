@@ -6006,3 +6006,340 @@ describe("File search index precomputation, top-K selection, streaming git ls-fi
     }
   });
 });
+
+describe("Integrations & Security settings hardening", () => {
+  let nshHooksRegistered = false;
+  let integrationsModPromise;
+  let storeModPromise;
+  let toastModPromise;
+
+  const NSH_INLINE_STUB = `
+export function signal(initial) {
+  let value = initial;
+  const fn = () => value;
+  fn.set = (next) => { value = next; };
+  fn.update = (updater) => { value = updater(value); };
+  fn.peek = () => value;
+  return fn;
+}
+export function computed(getter) {
+  const fn = () => getter();
+  fn.peek = () => getter();
+  return fn;
+}
+export function batch(fn) { return fn(); }
+export function effect() { return () => {}; }
+const storageMap = new Map();
+export const Storage = {
+  async getItem(key) { return storageMap.has(key) ? storageMap.get(key) : null; },
+  async setItem(key, value) { storageMap.set(key, String(value)); },
+  async removeItem(key) { storageMap.delete(key); },
+};
+export const UrlScheme = { url: () => "" };
+export const colorScheme = signal("light");
+export function setColorScheme(mode) { colorScheme.set(mode); }
+export function setTheme() {}
+export function token(name) { return name; }
+export const platform = "web";
+export const horizontalSizeClass = signal("regular");
+`;
+
+  function loadIntegrationsModules() {
+    if (!nshHooksRegistered) {
+      nshHooksRegistered = true;
+      const stubUrl = `data:text/javascript;base64,${Buffer.from(NSH_INLINE_STUB, "utf8").toString("base64")}`;
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === "nsh" || specifier === "nsh/base") {
+            return { url: stubUrl, shortCircuit: true };
+          }
+          if (
+            context.parentURL?.includes("/src/") &&
+            specifier.startsWith(".") &&
+            !specifier.endsWith(".ts") &&
+            !specifier.endsWith(".tsx") &&
+            !specifier.endsWith(".js") &&
+            !specifier.endsWith(".mjs")
+          ) {
+            return nextResolve(`${specifier}.ts`, context);
+          }
+          return nextResolve(specifier, context);
+        },
+      });
+    }
+    if (!globalThis.location) {
+      globalThis.location = { origin: "http://127.0.0.1:4173", href: "http://127.0.0.1:4173/" };
+    }
+    if (!globalThis.window) {
+      globalThis.window = {
+        innerWidth: 1280,
+        innerHeight: 800,
+        addEventListener() {},
+        removeEventListener() {},
+      };
+    }
+    if (!globalThis.document) {
+      globalThis.document = {
+        visibilityState: "visible",
+        addEventListener() {},
+        removeEventListener() {},
+      };
+    }
+    storeModPromise ??= import("../src/store.ts");
+    integrationsModPromise ??= import("../src/integrations.ts");
+    toastModPromise ??= import("../src/toast.ts");
+    return Promise.all([storeModPromise, integrationsModPromise, toastModPromise]);
+  }
+
+  function mockJsonResponse(data, status = 200) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: new Headers({ "content-type": "application/json" }),
+      async json() { return data; },
+      async text() { return JSON.stringify(data); },
+    };
+  }
+
+  it("propagates partial failures in refreshIntegrations and refreshHerdr without hiding successful sections", async (t) => {
+    const [store, integrations] = await loadIntegrationsModules();
+    const prevFetch = globalThis.fetch;
+    const prevRpc = store.client.rpc;
+    const prevConn = store.connectionState();
+    t.after(() => {
+      globalThis.fetch = prevFetch;
+      store.client.rpc = prevRpc;
+      store.connectionState.set(prevConn);
+    });
+
+    store.connectionState.set("online");
+    integrations.mcpServers.set([]);
+    integrations.plugins.set([]);
+    integrations.runtimeInfo.set(undefined);
+
+    const samplePlugin = {
+      manifest: { id: "plug-1", name: "Plugin One", version: "1.0.0", description: "", builtin: false, capabilities: [] },
+      enabled: true,
+      status: "running",
+      activeSessions: 0,
+    };
+    const sampleRuntime = {
+      controlSocketPath: "/tmp/forge.sock",
+      ctlScriptPath: "/app/scripts/ctl.mjs",
+      nodePath: "/usr/bin/node",
+      workspace: "/repo",
+      herdrAvailable: true,
+    };
+
+    store.client.rpc = async (method) => {
+      if (method === "listMcpServers") {
+        throw new Error("MCP registry offline");
+      }
+      if (method === "listPlugins") {
+        return [samplePlugin];
+      }
+      return null;
+    };
+
+    let herdrListDeferred;
+    globalThis.fetch = async (url) => {
+      const pathname = new URL(String(url), "http://127.0.0.1:4173").pathname;
+      if (pathname === "/api/fleet/runtime") {
+        return mockJsonResponse(sampleRuntime, 200);
+      }
+      if (pathname === "/api/herdr/status") {
+        return mockJsonResponse({ available: true, version: "hc 1.2.0" }, 200);
+      }
+      if (pathname === "/api/herdr/list") {
+        return await new Promise((resolve) => {
+          herdrListDeferred = () => resolve(mockJsonResponse({ error: "herdr list timeout" }, 500));
+        });
+      }
+      if (pathname === "/api/herdr/machines") {
+        return mockJsonResponse({ machines: [{ id: "gpu-1", target: "ssh://gpu-1", status: "online" }] }, 200);
+      }
+      return mockJsonResponse({}, 200);
+    };
+
+    const refreshPromise = integrations.refreshIntegrations();
+    // Wait until refreshHerdr starts and herdrListDeferred is captured
+    while (!herdrListDeferred) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.equal(integrations.herdrLoading(), true, "herdrLoading should be true while refreshHerdr is in flight");
+    herdrListDeferred();
+    await refreshPromise;
+
+    assert.equal(integrations.herdrLoading(), false);
+    assert.equal(integrations.integrationsLoading(), false);
+    // Partial successes are preserved
+    assert.equal(integrations.plugins().length, 1);
+    assert.equal(integrations.runtimeInfo()?.ctlScriptPath, "/app/scripts/ctl.mjs");
+    assert.equal(integrations.herdrAvailable(), true);
+    assert.equal(integrations.herdrMachines().length, 1);
+    // Failed sections record explicit errors
+    assert.match(integrations.mcpLoadError() ?? "", /MCP registry offline/);
+    assert.equal(integrations.pluginsLoadError(), undefined);
+    assert.equal(integrations.runtimeLoadError(), undefined);
+    assert.match(integrations.herdrLoadError() ?? "", /herdr list timeout/);
+    assert.match(integrations.integrationsError() ?? "", /MCP registry offline/);
+    assert.match(integrations.integrationsError() ?? "", /herdr list timeout/);
+  });
+
+  it("tracks per-item pending state for checkMcpHealth and checkPlugin without blocking unrelated rows", async (t) => {
+    const [store, integrations] = await loadIntegrationsModules();
+    const prevRpc = store.client.rpc;
+    const prevConn = store.connectionState();
+    t.after(() => {
+      store.client.rpc = prevRpc;
+      store.connectionState.set(prevConn);
+    });
+
+    store.connectionState.set("online");
+    const deferreds = new Map();
+    const calls = [];
+    store.client.rpc = async (method, fields = {}) => {
+      const key = `${method}:${fields.serverId ?? fields.pluginId}`;
+      calls.push(key);
+      return await new Promise((resolve) => {
+        deferreds.set(key, resolve);
+      });
+    };
+
+    const mcpA = integrations.checkMcpHealth("srv-a");
+    // Duplicate call for same serverId must be ignored while in flight
+    const mcpADup = integrations.checkMcpHealth("srv-a");
+    const mcpB = integrations.checkMcpHealth("srv-b");
+    const plugA = integrations.checkPlugin("plug-a");
+
+    assert.equal(integrations.mcpCheckingMap()["srv-a"], true);
+    assert.equal(integrations.mcpCheckingMap()["srv-b"], true);
+    assert.equal(integrations.pluginCheckingMap()["plug-a"], true);
+    assert.equal(integrations.integrationsBusy(), false, "Per-item health checks must not block unrelated rows via integrationsBusy");
+
+    deferreds.get("getMcpHealth:srv-a")({ serverId: "srv-a", status: "ready", message: "3 tools available" });
+    await Promise.all([mcpA, mcpADup]);
+    assert.equal(Boolean(integrations.mcpCheckingMap()["srv-a"]), false);
+    assert.equal(integrations.mcpCheckingMap()["srv-b"], true, "Other row check must remain pending independently");
+    assert.equal(integrations.mcpHealthMap()["srv-a"]?.message, "3 tools available");
+
+    deferreds.get("getMcpHealth:srv-b")({ serverId: "srv-b", status: "error", message: "connection refused" });
+    deferreds.get("checkPlugin:plug-a")({ pluginId: "plug-a", status: "unavailable", message: "missing binary" });
+    await Promise.all([mcpB, plugA]);
+
+    assert.equal(Boolean(integrations.mcpCheckingMap()["srv-b"]), false);
+    assert.equal(Boolean(integrations.pluginCheckingMap()["plug-a"]), false);
+    assert.equal(integrations.pluginHealthMap()["plug-a"]?.message, "missing binary");
+    assert.equal(calls.filter((c) => c === "getMcpHealth:srv-a").length, 1);
+  });
+
+  it("returns boolean from runHerdrTerminal and formats health badges semantically in Chinese", async (t) => {
+    const [, integrations] = await loadIntegrationsModules();
+    const prevFetch = globalThis.fetch;
+    t.after(() => {
+      globalThis.fetch = prevFetch;
+    });
+
+    integrations.runtimeInfo.set({
+      controlSocketPath: "/tmp/forge.sock",
+      ctlScriptPath: "/app/scripts/ctl.mjs",
+      nodePath: "/usr/bin/node",
+      workspace: "/repo",
+      herdrAvailable: false,
+    });
+
+    globalThis.fetch = async (url) => {
+      const pathname = new URL(String(url), "http://127.0.0.1:4173").pathname;
+      if (pathname === "/api/herdr/run") {
+        return mockJsonResponse({ error: "hc spawn failed" }, 500);
+      }
+      return mockJsonResponse({}, 200);
+    };
+
+    const failedOk = await integrations.runHerdrTerminal({ command: "npm test", machine: "local" });
+    assert.equal(failedOk, false);
+    assert.match(integrations.integrationsError() ?? "", /hc spawn failed/);
+    assert.equal(integrations.integrationsBusy(), false);
+
+    globalThis.fetch = async (url) => {
+      const pathname = new URL(String(url), "http://127.0.0.1:4173").pathname;
+      if (pathname === "/api/herdr/run") {
+        return mockJsonResponse({ ok: true }, 200);
+      }
+      return mockJsonResponse({}, 200);
+    };
+
+    const succeededOk = await integrations.runHerdrTerminal({ command: "npm test", machine: "local" });
+    assert.equal(succeededOk, true);
+    assert.equal(integrations.integrationsError(), undefined);
+    assert.match(integrations.integrationsNotice() ?? "", /npm test/);
+
+    assert.deepEqual(integrations.formatHealthBadge("ready"), { tone: "success", label: "就绪" });
+    assert.deepEqual(integrations.formatHealthBadge("disabled"), { tone: "neutral", label: "已停用" });
+    assert.deepEqual(integrations.formatHealthBadge("degraded"), { tone: "warning", label: "异常" });
+    assert.deepEqual(integrations.formatHealthBadge("unavailable"), { tone: "danger", label: "不可用" });
+    assert.deepEqual(integrations.formatHealthBadge("error"), { tone: "danger", label: "异常" });
+  });
+
+  it("reports clipboard success, failed result, and rejected promises via showToast and enforces settings UI contracts", async () => {
+    const [, , toast] = await loadIntegrationsModules();
+    toast.clearAllToasts();
+
+    async function runCopyFlow(writeText, text, successMessage, failureMessage) {
+      try {
+        const result = await writeText(text);
+        if (result === "failed") {
+          toast.showToast(failureMessage, { tone: "danger" });
+          return false;
+        }
+        toast.showToast(successMessage, { tone: "primary" });
+        return true;
+      } catch {
+        toast.showToast(failureMessage, { tone: "danger" });
+        return false;
+      }
+    }
+
+    assert.equal(await runCopyFlow(async () => "copied", "123456", "已复制 6 位配对码", "复制配对码失败"), true);
+    assert.equal(toast.toasts().at(-1)?.message, "已复制 6 位配对码");
+    assert.equal(toast.toasts().at(-1)?.tone, "primary");
+
+    assert.equal(await runCopyFlow(async () => "failed", "123456", "已复制 6 位配对码", "复制配对码失败"), false);
+    assert.equal(toast.toasts().at(-1)?.message, "复制配对码失败");
+    assert.equal(toast.toasts().at(-1)?.tone, "danger");
+
+    assert.equal(
+      await runCopyFlow(async () => { throw new Error("clipboard denied"); }, "cmd", "已复制 CLI 命令", "复制命令失败"),
+      false,
+    );
+    assert.equal(toast.toasts().at(-1)?.message, "复制命令失败");
+    assert.equal(toast.toasts().at(-1)?.tone, "danger");
+    toast.clearAllToasts();
+
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+    const integrationsSrc = await readFile(join(repoRoot, "src/components/settings/IntegrationsSettings.tsx"), "utf8");
+    const securitySrc = await readFile(join(repoRoot, "src/components/settings/SecuritySettings.tsx"), "utf8");
+
+    // IntegrationsSettings contracts
+    assert.equal((integrationsSrc.match(/<SettingsGroup\b/g) ?? []).length, 3, "All three IntegrationsSettings sections must use SettingsGroup");
+    assert.ok(integrationsSrc.includes("pluginsLoadError()"), "Plugins section must handle pluginsLoadError");
+    assert.ok(integrationsSrc.includes('integrationsLoading() ? "加载中…" : "未发现已安装插件"'), "Plugins empty state must guard on integrationsLoading");
+    assert.ok(integrationsSrc.includes("!orchestratorReady()"), "Orchestrator MCP button must be disabled when runtimeInfo is missing");
+    assert.ok(integrationsSrc.includes("if (ok) {\n        herdrCmd.set(\"\");"), "Herdr command input must only clear on successful launch");
+    assert.ok(integrationsSrc.includes("formatHealthBadge("), "Health badges must use formatHealthBadge");
+    assert.ok(integrationsSrc.includes("health()?.message?.trim()"), "Health diagnostic message must be rendered");
+    assert.ok(integrationsSrc.includes("mcpCheckingMap()"), "MCP check button must track per-item pending state");
+    assert.ok(integrationsSrc.includes("pluginCheckingMap()"), "Plugin check button must track per-item pending state");
+    assert.ok(integrationsSrc.includes("herdrBusy()"), "Herdr refresh button must disable while loading");
+
+    // SecuritySettings contracts
+    assert.equal((securitySrc.match(/<SettingsGroup\b/g) ?? []).length, 3, "All three SecuritySettings sections must use SettingsGroup");
+    assert.equal((securitySrc.match(/void Clipboard\.writeText\(/g) ?? []).length, 0, "SecuritySettings must never fire-and-forget Clipboard.writeText");
+    assert.equal((securitySrc.match(/await Clipboard\.writeText\(/g) ?? []).length, 2, "Every Clipboard.writeText call in SecuritySettings must be awaited");
+    assert.ok(securitySrc.includes('result === "failed"'), "Clipboard helper must check for 'failed' return value");
+    assert.equal(securitySrc.includes('notice.set("已复制'), false, "Copy actions must report via showToast instead of notice.set");
+    assert.ok(securitySrc.includes('label={busy() ? "轮换中…" : "轮换配对码"}'), "Pairing code rotation button must show pending label while busy");
+    assert.ok(securitySrc.includes('notifPermission() === "unavailable"'), "Notifications must distinguish unavailable state");
+    assert.ok(securitySrc.includes("disabled={!cliScriptPath()}"), "CLI copy button must be disabled when ctlScriptPath is missing");
+  });
+});
