@@ -2888,6 +2888,35 @@ export function closeSettings(): void {
   settingsOpen.set(false);
 }
 
+type SettingsCloseGuard = () => Promise<boolean>;
+let settingsCloseGuard: SettingsCloseGuard | undefined;
+
+export function registerSettingsCloseGuard(guard: SettingsCloseGuard): void {
+  settingsCloseGuard = guard;
+}
+
+export async function confirmLeaveSettingsIfOpen(): Promise<boolean> {
+  if (!settingsOpen()) return true;
+  if (settingsCloseGuard) {
+    const closed = await settingsCloseGuard();
+    return closed && !settingsOpen();
+  }
+  closeSettings();
+  return !settingsOpen();
+}
+
+export async function navigateToSessionFromToast(sessionId: string): Promise<boolean> {
+  if (!(await confirmLeaveSettingsIfOpen())) return false;
+  await selectSession(sessionId);
+  return true;
+}
+
+export async function navigateToBotSessionFromToast(): Promise<boolean> {
+  if (!(await confirmLeaveSettingsIfOpen())) return false;
+  await openBotSession();
+  return true;
+}
+
 export async function createSession(
   targetWorkspace?: string,
   targetProjectId?: string,
@@ -3020,8 +3049,11 @@ export async function archiveSession(sessionId: string, archived: boolean): Prom
       showToast(`已归档「${targetTitle}」`, {
         durationMs: 6000,
         actionLabel: "撤销",
-        onAction: () => {
-          void archiveSession(sessionId, false).then(() => selectSession(sessionId));
+        onAction: async () => {
+          if (!(await confirmLeaveSettingsIfOpen())) return false;
+          await archiveSession(sessionId, false);
+          await selectSession(sessionId);
+          return true;
         },
       });
     }
@@ -3036,8 +3068,11 @@ export async function archiveSession(sessionId: string, archived: boolean): Prom
       showToast(`已归档「${targetTitle}」`, {
         durationMs: 6000,
         actionLabel: "撤销",
-        onAction: () => {
-          void archiveSession(sessionId, false).then(() => selectSession(sessionId));
+        onAction: async () => {
+          if (!(await confirmLeaveSettingsIfOpen())) return false;
+          await archiveSession(sessionId, false);
+          await selectSession(sessionId);
+          return true;
         },
       });
     }
@@ -3536,12 +3571,13 @@ export async function cancelQueuedInput(sessionId: string, inputId: string): Pro
       ...(removedPrompt
         ? {
             actionLabel: "撤销",
-            onAction: () => {
+            onAction: async () => {
+              if (!(await confirmLeaveSettingsIfOpen())) return false;
               if (activeSessionId() !== sessionId) {
-                void selectSession(sessionId).then(() => insertTextIntoComposer(removedPrompt, { focus: true }));
-              } else {
-                insertTextIntoComposer(removedPrompt, { focus: true });
+                await selectSession(sessionId);
               }
+              insertTextIntoComposer(removedPrompt, { focus: true });
+              return true;
             },
           }
         : {}),
@@ -3858,12 +3894,12 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
         }
         queueRefresh(pending, disp.dispatcherSessionId, true);
         queueRefresh(pending, disp.notice.childSessionId, true);
-        const active = activeSessionId();
+        const active = settingsOpen() ? undefined : activeSessionId();
         if (disp.notice.kind === "approval_requested" && active !== disp.notice.childSessionId) {
           showToast(`待审批 · ${disp.notice.title}`, {
             tone: "danger",
             actionLabel: "打开调度中心",
-            onAction: () => void openBotSession(),
+            onAction: () => navigateToBotSessionFromToast(),
           });
         } else if (
           (disp.notice.kind === "completed" || disp.notice.kind === "failed") &&
@@ -3875,7 +3911,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
             {
               tone: disp.notice.kind === "failed" ? "danger" : "primary",
               actionLabel: "打开",
-              onAction: () => void selectSession(disp.notice.childSessionId),
+              onAction: () => navigateToSessionFromToast(disp.notice.childSessionId),
             },
           );
         }
@@ -4366,6 +4402,9 @@ async function reconnect(options?: { readonly forceFull?: boolean }): Promise<bo
   return run;
 }
 
+export const manualReconnecting = signal(false);
+let manualReconnectInFlight: Promise<boolean> | undefined;
+
 export async function reconnectNow(): Promise<boolean> {
   reconnectAttempt = 0;
   if (reconnectTimer !== undefined) {
@@ -4374,6 +4413,27 @@ export async function reconnectNow(): Promise<boolean> {
   }
   reconnectFleetEventsNow(true);
   return reconnect();
+}
+
+export function triggerManualReconnect(): Promise<boolean> {
+  if (manualReconnectInFlight) return manualReconnectInFlight;
+  manualReconnecting.set(true);
+  const run = reconnectNow()
+    .then((ok) => {
+      if (ok) showToast("已重新连接", { tone: "primary" });
+      else showToast("重连失败，请检查网络或服务状态", { tone: "danger" });
+      return ok;
+    })
+    .catch(() => {
+      showToast("重连失败，请检查网络或服务状态", { tone: "danger" });
+      return false;
+    })
+    .finally(() => {
+      manualReconnectInFlight = undefined;
+      manualReconnecting.set(false);
+    });
+  manualReconnectInFlight = run;
+  return run;
 }
 
 function scheduleReconnect(): void {

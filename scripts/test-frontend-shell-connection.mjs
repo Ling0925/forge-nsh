@@ -1,0 +1,444 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+globalThis.__FORGE_TEST_ALERT_DIALOG__ = {
+  calls: [],
+  nextAction: "stay",
+};
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "nsh") {
+      return { url: "nsh-shell-test-runtime:nsh", shortCircuit: true };
+    }
+    if (specifier === "nsh/base") {
+      return { url: "nsh-shell-test-runtime:nsh-base", shortCircuit: true };
+    }
+    if (
+      context.parentURL?.includes("/src/") &&
+      specifier.startsWith(".") &&
+      !specifier.endsWith(".ts") &&
+      !specifier.endsWith(".tsx") &&
+      !specifier.endsWith(".js") &&
+      !specifier.endsWith(".mjs")
+    ) {
+      const parentDir = dirname(fileURLToPath(context.parentURL));
+      const directTs = join(parentDir, `${specifier}.ts`);
+      if (existsSync(directTs)) {
+        return { url: pathToFileURL(directTs).href, shortCircuit: true };
+      }
+      const indexTs = join(parentDir, specifier, "index.ts");
+      if (existsSync(indexTs)) {
+        return { url: pathToFileURL(indexTs).href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url === "nsh-shell-test-runtime:nsh") {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `
+let activeObserver = null;
+let batchDepth = 0;
+const pendingEffects = new Set();
+
+function runEffect(eff) {
+  for (const deps of eff.deps) deps.delete(eff);
+  eff.deps.clear();
+  if (eff.disposed) return;
+  const prev = activeObserver;
+  activeObserver = eff;
+  try {
+    if (typeof eff.cleanup === "function") eff.cleanup();
+    eff.cleanup = eff.fn();
+  } finally {
+    activeObserver = prev;
+  }
+}
+
+function flushEffects() {
+  if (batchDepth > 0) return;
+  while (pendingEffects.size > 0) {
+    const queue = Array.from(pendingEffects);
+    pendingEffects.clear();
+    for (const eff of queue) {
+      if (!eff.disposed) runEffect(eff);
+    }
+  }
+}
+
+export function signal(initial, options) {
+  let value = initial;
+  const subs = new Set();
+  const equals = options && "equals" in options ? options.equals : Object.is;
+  function read() {
+    if (activeObserver) {
+      subs.add(activeObserver);
+      activeObserver.deps.add(subs);
+    }
+    return value;
+  }
+  read.set = (next) => {
+    if (equals !== false && (typeof equals === "function" ? equals(value, next) : value === next)) return;
+    value = next;
+    for (const sub of Array.from(subs)) pendingEffects.add(sub);
+    flushEffects();
+  };
+  read.update = (fn) => read.set(fn(value));
+  return read;
+}
+
+export function computed(fn) {
+  return () => fn(undefined);
+}
+
+export function effect(fn) {
+  const eff = { fn, deps: new Set(), cleanup: undefined, disposed: false };
+  runEffect(eff);
+  return () => {
+    eff.disposed = true;
+    for (const deps of eff.deps) deps.delete(eff);
+    eff.deps.clear();
+    if (typeof eff.cleanup === "function") eff.cleanup();
+  };
+}
+
+export function batch(fn) {
+  batchDepth += 1;
+  try {
+    return fn();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0) flushEffects();
+  }
+}
+
+export function setTheme() {}
+export function setColorScheme() {}
+export function token() { return ""; }
+export const colorScheme = signal("light");
+export const horizontalSizeClass = signal("regular");
+export const keymap = { bind() { return () => {}; } };
+export const UrlScheme = { getInitialURL: async () => null, onURL: () => () => {} };
+export const Clipboard = { writeText: async () => {} };
+export const Notifications = { permission: async () => "denied", show: async () => {} };
+export const LocalStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+export const Storage = { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} };
+export const App = { onForeground: () => () => {} };
+`,
+      };
+    }
+    if (url === "nsh-shell-test-runtime:nsh-base") {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `
+export const AlertDialog = {
+  async show(options) {
+    const state = globalThis.__FORGE_TEST_ALERT_DIALOG__;
+    state.calls.push(options);
+    return { action: state.nextAction };
+  },
+};
+`,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const shellLayout = await import("../src/shell-layout.ts");
+const store = await import("../src/store.ts");
+const toast = await import("../src/toast.ts");
+const settingsMod = await import("../src/settings/index.ts");
+
+describe("shell-layout.ts pure-TS contracts", () => {
+  it("keeps src/shell-layout.ts pure TS with zero nsh imports", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/shell-layout.ts"), "utf8");
+    assert.doesNotMatch(src, /from\s+["']nsh(?:\/[^"']*)?["']/);
+    assert.doesNotMatch(src, /\btext-primary(?!-foreground)\b/);
+  });
+
+  it("shows connection banner only when not online and pairing gate is inactive", () => {
+    assert.equal(shellLayout.shouldShowConnectionBanner({ connectionState: "online", needsPairing: false }), false);
+    assert.equal(shellLayout.shouldShowConnectionBanner({ connectionState: "offline", needsPairing: false }), true);
+    assert.equal(shellLayout.shouldShowConnectionBanner({ connectionState: "connecting", needsPairing: false }), true);
+    assert.equal(shellLayout.shouldShowConnectionBanner({ connectionState: "offline", needsPairing: true }), false);
+    assert.equal(shellLayout.shouldShowConnectionBanner({ connectionState: "connecting", needsPairing: true }), false);
+  });
+
+  it("maps offline/connecting/reconnecting states to banner copy and button state", () => {
+    assert.deepEqual(
+      shellLayout.resolveConnectionBannerModel({ connectionState: "offline", reconnecting: false }),
+      { tone: "danger", message: "连接已断开", actionLabel: "立即重连", actionDisabled: false },
+    );
+    assert.deepEqual(
+      shellLayout.resolveConnectionBannerModel({ connectionState: "connecting", reconnecting: false }),
+      { tone: "neutral", message: "正在重连…", actionLabel: "立即重连", actionDisabled: false },
+    );
+    assert.deepEqual(
+      shellLayout.resolveConnectionBannerModel({ connectionState: "offline", reconnecting: true }),
+      { tone: "danger", message: "连接已断开", actionLabel: "重连中…", actionDisabled: true },
+    );
+  });
+
+  it("offsets ToastHost cleanly below the connection banner and headers on regular and compact layouts", () => {
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({ isRegular: true, bannerVisible: false, settingsOpen: false }),
+      "top-14",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({ isRegular: true, bannerVisible: true, settingsOpen: false }),
+      "top-24",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({ isRegular: true, bannerVisible: true, settingsOpen: true }),
+      "top-24",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({ isRegular: false, bannerVisible: false, settingsOpen: false }),
+      "top-14",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({ isRegular: false, bannerVisible: true, settingsOpen: false }),
+      "top-24",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({ isRegular: false, bannerVisible: false, settingsOpen: true }),
+      "top-28",
+    );
+    assert.equal(
+      shellLayout.resolveToastHostTopClass({ isRegular: false, bannerVisible: true, settingsOpen: true }),
+      "top-36",
+    );
+  });
+
+  it("enables SettingsUnavailable primary action while offline and switches to retry when online", () => {
+    assert.deepEqual(
+      shellLayout.resolveSettingsUnavailableAction({ connectionState: "offline", loading: false, reconnecting: false }),
+      { mode: "reconnect", label: "立即重连", busy: false, disabled: false },
+    );
+    assert.deepEqual(
+      shellLayout.resolveSettingsUnavailableAction({ connectionState: "offline", loading: false, reconnecting: true }),
+      { mode: "reconnect", label: "重连中…", busy: true, disabled: true },
+    );
+    assert.deepEqual(
+      shellLayout.resolveSettingsUnavailableAction({ connectionState: "online", loading: false, reconnecting: false }),
+      { mode: "retry", label: "重试", busy: false, disabled: false },
+    );
+    assert.deepEqual(
+      shellLayout.resolveSettingsUnavailableAction({ connectionState: "online", loading: true, reconnecting: false }),
+      { mode: "retry", label: "加载中…", busy: true, disabled: true },
+    );
+  });
+
+  it("triggers Settings auto-reload only on non-online -> online transitions when Settings is open and config is missing", () => {
+    assert.equal(
+      shellLayout.shouldAutoReloadSettingsOnReconnect({
+        prevConnectionState: "offline",
+        nextConnectionState: "online",
+        settingsOpen: true,
+        hasCoreSettings: false,
+      }),
+      true,
+    );
+    assert.equal(
+      shellLayout.shouldAutoReloadSettingsOnReconnect({
+        prevConnectionState: "connecting",
+        nextConnectionState: "online",
+        settingsOpen: true,
+        hasCoreSettings: false,
+      }),
+      true,
+    );
+    assert.equal(
+      shellLayout.shouldAutoReloadSettingsOnReconnect({
+        prevConnectionState: "offline",
+        nextConnectionState: "online",
+        settingsOpen: true,
+        hasCoreSettings: true,
+      }),
+      false,
+    );
+    assert.equal(
+      shellLayout.shouldAutoReloadSettingsOnReconnect({
+        prevConnectionState: "offline",
+        nextConnectionState: "online",
+        settingsOpen: false,
+        hasCoreSettings: false,
+      }),
+      false,
+    );
+    assert.equal(
+      shellLayout.shouldAutoReloadSettingsOnReconnect({
+        prevConnectionState: "online",
+        nextConnectionState: "online",
+        settingsOpen: true,
+        hasCoreSettings: false,
+      }),
+      false,
+    );
+  });
+});
+
+describe("Runtime store & Settings close-guard behavior", () => {
+  it("guards toast navigation when Settings has unsaved changes and preserves dirty drafts on cancel", async () => {
+    const dialogState = globalThis.__FORGE_TEST_ALERT_DIALOG__;
+    dialogState.calls.length = 0;
+    toast.clearAllToasts();
+
+    const sampleSettings = {
+      isConfigured: true,
+      defaultPermission: "workspace",
+      theme: "system",
+      contextBudgetTokens: 120000,
+      contextBudgetChars: 240000,
+      providerSources: [],
+      superAgent: {
+        enabled: false,
+        model: "",
+        reasoningEffort: "default",
+        maxConcurrent: 2,
+        profiles: [],
+      },
+    };
+    store.coreSettings.set(sampleSettings);
+    settingsMod.adoptGeneralSettings(sampleSettings, true);
+    settingsMod.updateGeneralDraft({ defaultPermission: "unrestricted" });
+    assert.equal(settingsMod.generalDirty(), true);
+
+    store.openSettings("general");
+    assert.equal(store.settingsOpen(), true);
+
+    // User cancels leaving Settings -> stays open, draft preserved, returns false.
+    dialogState.nextAction = "stay";
+    const stayed = await store.navigateToSessionFromToast("session-target-1");
+    assert.equal(stayed, false);
+    assert.equal(dialogState.calls.length, 1);
+    assert.equal(store.settingsOpen(), true);
+    assert.equal(settingsMod.generalDirty(), true);
+    assert.equal(settingsMod.generalDraft().defaultPermission, "unrestricted");
+
+    // User confirms discarding unsaved edits -> closes Settings, resets draft, returns true.
+    dialogState.nextAction = "discard";
+    const left = await store.confirmLeaveSettingsIfOpen();
+    assert.equal(left, true);
+    assert.equal(dialogState.calls.length, 2);
+    assert.equal(store.settingsOpen(), false);
+    assert.equal(settingsMod.generalDirty(), false);
+  });
+
+  it("preserves dirty Settings drafts when adoptGeneralSettings runs after reconnect", () => {
+    const sampleSettings = {
+      isConfigured: true,
+      defaultPermission: "workspace",
+      theme: "system",
+      contextBudgetTokens: 120000,
+      contextBudgetChars: 240000,
+      providerSources: [],
+    };
+    settingsMod.adoptGeneralSettings(sampleSettings, true);
+    settingsMod.updateGeneralDraft({ contextBudgetChars: "500000" });
+    assert.equal(settingsMod.generalDirty(), true);
+
+    const adopted = settingsMod.adoptGeneralSettings(sampleSettings);
+    assert.equal(adopted, false);
+    assert.equal(settingsMod.generalDraft().contextBudgetChars, "500000");
+    settingsMod.resetGeneralDraft();
+  });
+
+  it("deduplicates concurrent triggerManualReconnect calls and emits a single failure toast when offline", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    toast.clearAllToasts();
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    let rejectPending;
+    globalThis.fetch = () => {
+      fetchCalls += 1;
+      return new Promise((_, reject) => {
+        rejectPending = () => reject(new Error("network down"));
+      });
+    };
+
+    try {
+      const p1 = store.triggerManualReconnect();
+      const p2 = store.triggerManualReconnect();
+      assert.equal(p1, p2, "concurrent manual reconnects must share the in-flight promise");
+      assert.equal(store.manualReconnecting(), true);
+
+      rejectPending?.();
+      const [r1, r2] = await Promise.all([p1, p2]);
+      assert.equal(r1, false);
+      assert.equal(r2, false);
+      assert.equal(store.manualReconnecting(), false);
+      assert.equal(fetchCalls, 1);
+
+      const items = toast.toasts();
+      assert.equal(items.length, 1);
+      assert.equal(items[0].tone, "danger");
+      assert.match(items[0].message, /重连失败/);
+    } finally {
+      globalThis.fetch = originalFetch;
+      toast.clearAllToasts();
+    }
+  });
+});
+
+describe("Shell ConnectionBanner, ToastHost, Settings, and Composer wiring contracts", () => {
+  it("mounts ConnectionBanner and ToastHost at the App shell root rather than inside Workbench", async () => {
+    const appSrc = await readFile(join(REPO_ROOT, "App.tsx"), "utf8");
+    const workbenchStart = appSrc.indexOf("function Workbench()");
+    const appStart = appSrc.indexOf("function App()");
+    assert.ok(workbenchStart >= 0 && appStart > workbenchStart);
+
+    const workbenchBody = appSrc.slice(workbenchStart, appStart);
+    const appBody = appSrc.slice(appStart);
+
+    assert.doesNotMatch(workbenchBody, /<ToastHost\b/);
+    assert.match(appBody, /<ConnectionBanner\b/);
+    assert.match(appBody, /<ToastHost\b/);
+    assert.match(appBody, /shouldShowConnectionBanner\(/);
+  });
+
+  it("wires ConnectionBanner, ToastHost, Settings, and Composer cleanly and obeys DESIGN.md guardrails", async () => {
+    const [bannerSrc, toastHostSrc, settingsSrc, composerSrc] = await Promise.all([
+      readFile(join(REPO_ROOT, "src/components/ConnectionBanner.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/ToastHost.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/Settings.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8"),
+    ]);
+
+    // ConnectionBanner
+    assert.match(bannerSrc, /shouldShowConnectionBanner\(/);
+    assert.match(bannerSrc, /resolveConnectionBannerModel\(/);
+    assert.match(bannerSrc, /triggerManualReconnect\(/);
+    assert.match(bannerSrc, /ARIA_LABELS\.reconnectNow/);
+    assert.doesNotMatch(bannerSrc, /\btext-primary(?!-foreground)\b/);
+    assert.doesNotMatch(bannerSrc, /\bbg-gradient-/);
+
+    // ToastHost
+    assert.match(toastHostSrc, /resolveToastHostTopClass\(/);
+    assert.match(toastHostSrc, /if \(outcome !== false\) dismissToast\(props\.item\.id\)/);
+
+    // Settings
+    assert.match(settingsSrc, /resolveSettingsUnavailableAction\(/);
+    assert.match(settingsSrc, /shouldAutoReloadSettingsOnReconnect\(/);
+    assert.match(settingsSrc, /triggerManualReconnect\(/);
+    assert.doesNotMatch(settingsSrc, /disabled=\{loading\(\) \|\| connectionState\(\) !== "online"\}/);
+
+    // Composer keeps run errors and stream status without duplicate offline reconnect button
+    assert.match(composerSrc, /if \(connectionState\(\) === "online" && socketState\(\) !== "live"\) return "正在连接事件流…"/);
+    assert.match(composerSrc, /if \(run\(\)\.error\) return run\(\)\.error \?\? ""/);
+    assert.doesNotMatch(composerSrc, /立即重连/);
+    assert.doesNotMatch(composerSrc, /reconnectNow\(/);
+  });
+});

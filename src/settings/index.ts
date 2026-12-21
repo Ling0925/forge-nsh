@@ -1,5 +1,5 @@
 import { AlertDialog } from "nsh/base";
-import { closeSettings, coreSettings, refreshCoreConfig } from "../store";
+import { closeSettings, coreSettings, refreshCoreConfig, registerSettingsCloseGuard } from "../store";
 import { adoptGeneralSettings, generalDirty, resetGeneralDraft } from "./general";
 import {
   adoptProviderSettings,
@@ -43,8 +43,8 @@ export function seedSettingsFormsFromCache(): void {
 let closingSettings = false;
 
 /** Confirm discarding unsaved edits and clear any typed write-only secrets before leaving. */
-export async function requestCloseSettings(): Promise<void> {
-  if (closingSettings) return;
+export async function requestCloseSettings(): Promise<boolean> {
+  if (closingSettings) return false;
   if (providerDirty() || generalDirty() || superAgentDirty()) {
     closingSettings = true;
     try {
@@ -58,7 +58,7 @@ export async function requestCloseSettings(): Promise<void> {
         closeOnEscape: true,
         closeOnBackdropPress: true,
       });
-      if (result.action !== "discard") return;
+      if (result.action !== "discard") return false;
     } finally {
       closingSettings = false;
     }
@@ -67,4 +67,7 @@ export async function requestCloseSettings(): Promise<void> {
   resetProviderDraft();
   resetSuperAgentDraft();
   closeSettings();
+  return true;
 }
+
+registerSettingsCloseGuard(requestCloseSettings);

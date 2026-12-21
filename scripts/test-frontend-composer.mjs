@@ -356,8 +356,8 @@ describe("Composer & ShortcutsDialog Phase 2B wiring & design compliance", () =>
     assert.match(src, /openSettings\("provider"\)/);
     assert.match(src, /shouldShowContextCompactPill\(/);
     assert.match(src, /formatContextCompactPillLabel\(/);
-    assert.match(src, /立即重连/);
-    assert.match(src, /reconnectNow\(/);
+    assert.doesNotMatch(src, /立即重连/);
+    assert.doesNotMatch(src, /reconnectNow\(/);
     assert.match(src, /<Kbd>⌘⇧Y<\/Kbd>/);
     assert.match(src, /<Kbd>⌘⇧N<\/Kbd>/);
     assert.match(src, /transcriptSearchOpen\.set\(true\)/);
