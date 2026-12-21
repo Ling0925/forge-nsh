@@ -508,4 +508,15 @@ describe("Effective diff layout gating & ChangesTab session form reset", () => {
       assert.ok(resetBody.includes(resetCall), `session reset effect should include ${resetCall}`);
     }
   });
+
+  it("memoizes fileList, activeFile, selectedStageSet, and hunkCount with computed in ChangesTab", async () => {
+    const changesSrc = await readFile(join(REPO_ROOT, "src/components/review/ChangesTab.tsx"), "utf8");
+    assert.match(changesSrc, /import\s*\{[^}]*\bcomputed\b[^}]*\}\s*from\s*"nsh"/);
+    assert.match(changesSrc, /const\s+fileList\s*=\s*computed\(\s*\(\)\s*=>/);
+    assert.match(changesSrc, /const\s+activeFile\s*=\s*computed\(\s*\(\)\s*=>/);
+    assert.match(changesSrc, /const\s+selectedStageSet\s*=\s*computed\(\s*\(\)\s*=>\s*new Set\(selectedStagePaths\(\)\)\s*\)/);
+    assert.match(changesSrc, /const\s+hunkCount\s*=\s*computed\(\s*\(\)\s*=>/);
+    assert.match(changesSrc, /selectedStageSet\(\)\.has\(file\(\)\.path\)/);
+    assert.doesNotMatch(changesSrc, /selectedStagePaths\(\)\.includes\(file\(\)\.path\)/);
+  });
 });
