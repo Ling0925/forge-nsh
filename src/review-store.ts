@@ -13,6 +13,7 @@ import {
 import { errorText } from "./format";
 import {
   canCoalesceGitRefresh,
+  type GitActionKind,
   isGitRefreshFresh,
   resolveGitCommitScope,
   resolveGitRefreshSettlement,
@@ -102,7 +103,8 @@ export const projectScriptsData = signal<readonly ProjectScript[]>([]);
 export const gitThreadSummaries = signal<Record<string, GitThreadSummary>>({});
 export const gitLoading = signal(false);
 export const commitDiffLoading = signal(false);
-export const gitActionBusy = signal(false);
+export const activeGitAction = signal<GitActionKind | null>(null);
+export const gitActionBusy = computed(() => activeGitAction() !== null);
 export const gitActionMessage = signal<string | undefined>();
 export const gitActionError = signal<string | undefined>();
 export const lastCreatedPrUrl = signal<string | undefined>();
@@ -518,7 +520,7 @@ export async function refreshGitForActive(options?: {
 export async function checkoutGitBranch(branch: string, force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set("checkout");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -540,7 +542,7 @@ export async function checkoutGitBranch(branch: string, force = false): Promise<
     lastError.set(message);
     return false;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
@@ -578,7 +580,7 @@ export async function selectCommitForDiff(hash: string | undefined): Promise<voi
 export async function removeRepoWorktree(worktreePath: string): Promise<boolean> {
   const repoRoot = gitRepoData()?.repoRoot;
   if (!worktreePath || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set("remove-worktree");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -592,14 +594,14 @@ export async function removeRepoWorktree(worktreePath: string): Promise<boolean>
     handleGitActionError(error);
     return false;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
 export async function createActiveGitBranch(branch: string, force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || !branch.trim() || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set("create-branch");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -620,14 +622,14 @@ export async function createActiveGitBranch(branch: string, force = false): Prom
     handleGitActionError(error, force ? undefined : () => void createActiveGitBranch(branch, true));
     return false;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
 export async function pullActiveGit(force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set("pull");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -642,14 +644,14 @@ export async function pullActiveGit(force = false): Promise<boolean> {
     handleGitActionError(error, force ? undefined : () => void pullActiveGit(true));
     return false;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
 export async function stashActiveGit(action: "push" | "pop", message?: string, force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set(action === "push" ? "stash-push" : "stash-pop");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -664,14 +666,71 @@ export async function stashActiveGit(action: "push" | "pop", message?: string, f
     handleGitActionError(error, force ? undefined : () => void stashActiveGit(action, message, true));
     return false;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
+  }
+}
+
+async function performCommitActiveGit(
+  path: string,
+  message: string,
+  scope: { stageAll: boolean; paths?: readonly string[] },
+): Promise<boolean> {
+  try {
+    const result = await gitCommit({
+      path,
+      message: message.trim(),
+      stageAll: scope.stageAll,
+      ...(scope.paths ? { paths: scope.paths } : {}),
+    });
+    selectedStagePaths.set([]);
+    invalidateWorkspaceFileIndex(path);
+    gitActionMessage.set(`已提交 ${result.commitHash}`);
+    showToast(`已提交 ${result.commitHash}`, { tone: "primary" });
+    await refreshGitForActive({ includeDeferred: true, fresh: true });
+    return true;
+  } catch (error) {
+    const msg = errorText(error);
+    gitActionError.set(msg);
+    showToast(msg, { tone: "danger" });
+    return false;
+  }
+}
+
+async function performPushActiveGit(path: string): Promise<boolean> {
+  try {
+    const result = await gitPush({ path });
+    gitActionMessage.set(`已推送 ${result.branch} → ${result.remote}`);
+    await refreshGitForActive({ forceNetwork: true });
+    return true;
+  } catch (error) {
+    gitActionError.set(errorText(error));
+    return false;
   }
 }
 
 export async function commitAndPushActiveGit(message: string): Promise<boolean> {
-  const committed = await commitActiveGit(message);
-  if (!committed) return false;
-  return await pushActiveGit();
+  const path = activeCheckoutPath();
+  if (!path || !message.trim() || gitActionBusy()) return false;
+  const scope = resolveGitCommitScope({
+    selectedStagePaths: selectedStagePaths(),
+    gitDiffAvailable: gitDiffData() !== undefined,
+    gitDiffError: gitDiffError(),
+  });
+  if (!scope.ok) {
+    gitActionError.set(scope.reason);
+    showToast(scope.reason, { tone: "danger" });
+    return false;
+  }
+  activeGitAction.set("commit-and-push");
+  gitActionError.set(undefined);
+  gitActionMessage.set(undefined);
+  try {
+    const committed = await performCommitActiveGit(path, message, scope);
+    if (!committed) return false;
+    return await performPushActiveGit(path);
+  } finally {
+    activeGitAction.set(null);
+  }
 }
 
 export async function refreshGitSummaryBatch(paths: readonly string[]): Promise<void> {
@@ -742,55 +801,33 @@ export async function commitActiveGit(message: string): Promise<boolean> {
     showToast(scope.reason, { tone: "danger" });
     return false;
   }
-  gitActionBusy.set(true);
+  activeGitAction.set("commit");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
-    const result = await gitCommit({
-      path,
-      message: message.trim(),
-      stageAll: scope.stageAll,
-      ...(scope.paths ? { paths: scope.paths } : {}),
-    });
-    selectedStagePaths.set([]);
-    invalidateWorkspaceFileIndex(path);
-    gitActionMessage.set(`已提交 ${result.commitHash}`);
-    showToast(`已提交 ${result.commitHash}`, { tone: "primary" });
-    await refreshGitForActive({ includeDeferred: true, fresh: true });
-    return true;
-  } catch (error) {
-    const msg = errorText(error);
-    gitActionError.set(msg);
-    showToast(msg, { tone: "danger" });
-    return false;
+    return await performCommitActiveGit(path, message, scope);
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
 export async function pushActiveGit(): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set("push");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
-    const result = await gitPush({ path });
-    gitActionMessage.set(`已推送 ${result.branch} → ${result.remote}`);
-    await refreshGitForActive({ forceNetwork: true });
-    return true;
-  } catch (error) {
-    gitActionError.set(errorText(error));
-    return false;
+    return await performPushActiveGit(path);
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
 export async function createActiveGitPr(input: { title: string; body?: string; base?: string; draft?: boolean }): Promise<string | undefined> {
   const path = activeCheckoutPath();
   if (!path || !input.title.trim() || gitActionBusy()) return undefined;
-  gitActionBusy.set(true);
+  activeGitAction.set("create-pr");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -809,14 +846,14 @@ export async function createActiveGitPr(input: { title: string; body?: string; b
     gitActionError.set(errorText(error));
     return undefined;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
 export async function discardActiveGitFile(filePath: string, force = false): Promise<boolean> {
   const path = activeCheckoutPath();
   if (!path || !filePath.trim() || gitActionBusy()) return false;
-  gitActionBusy.set(true);
+  activeGitAction.set("discard");
   gitActionError.set(undefined);
   gitActionMessage.set(undefined);
   try {
@@ -830,7 +867,7 @@ export async function discardActiveGitFile(filePath: string, force = false): Pro
     handleGitActionError(error, force ? undefined : () => void discardActiveGitFile(filePath, true));
     return false;
   } finally {
-    gitActionBusy.set(false);
+    activeGitAction.set(null);
   }
 }
 
