@@ -454,10 +454,27 @@ describe("Modal error propagation & busy states", () => {
     assert.match(storeSrc, /try \{\s*await createSession\(targetWorkspace, targetProjectId\);\s*\} catch \(error\) \{\s*showToast\(errorText\(error\), \{ tone: "danger" \}\);\s*\}/);
   });
 
-  it("wires inline role=alert errors and busy states in NewThreadDialog, PendingBoardDialog, WorkspaceBrowserDialog, and RenameThreadDialog", async () => {
+  it("wires inline role=alert errors and busy states in ProjectDialog, NewThreadDialog, PendingBoardDialog, WorkspaceBrowserDialog, and RenameThreadDialog", async () => {
+    const projectSrc = await readFile(join(REPO_ROOT, "src/components/ProjectDialog.tsx"), "utf8");
+    const projectAlertIndex = projectSrc.indexOf('role="alert"');
+    const projectScrollIndex = projectSrc.indexOf("<Scroll");
+    assert.ok(projectAlertIndex >= 0 && projectScrollIndex > projectAlertIndex, "ProjectDialog must render role=alert outside and above Scroll");
+    assert.equal(projectSrc.lastIndexOf('role="alert"') < projectScrollIndex, true, "ProjectDialog must not render role=alert inside Scroll");
+    assert.match(projectSrc, /onPress=\{\(\) => localError\.set\(undefined\)\}/);
+    assert.match(projectSrc, /chromeHeight:[^\n]*localError\(\) !== undefined/);
+
     const newThreadSrc = await readFile(join(REPO_ROOT, "src/components/NewThreadDialog.tsx"), "utf8");
     assert.doesNotMatch(newThreadSrc, /if \(engine\(\) === "forge" && connectionState\(\) !== "online"\) return;/);
-    assert.match(newThreadSrc, /role="alert"/);
+    const newThreadAlertIndex = newThreadSrc.indexOf('role="alert"');
+    const newThreadScrollIndex = newThreadSrc.indexOf("<Scroll");
+    assert.ok(newThreadAlertIndex >= 0 && newThreadScrollIndex > newThreadAlertIndex, "NewThreadDialog must render role=alert outside and above Scroll");
+    assert.equal(newThreadSrc.lastIndexOf('role="alert"') < newThreadScrollIndex, true, "NewThreadDialog must not render role=alert inside Scroll");
+    assert.match(newThreadSrc, /onPress=\{\(\) => localError\.set\(undefined\)\}/);
+    assert.match(newThreadSrc, /chromeHeight:[^\n]*localError\(\) !== undefined/);
+    assert.match(newThreadSrc, /let repoRequestSeq = 0;/);
+    assert.match(newThreadSrc, /const requestSeq = \+\+repoRequestSeq;/);
+    assert.match(newThreadSrc, /if \(requestSeq !== repoRequestSeq \|\| !newThreadDialogOpen\(\)\) return;/);
+    assert.match(newThreadSrc, /if \(requestSeq === repoRequestSeq && newThreadDialogOpen\(\)\) \{\s*repoLoading\.set\(false\);\s*\}/);
     assert.match(newThreadSrc, /busy=\{isBusy\("create"\)\}/);
 
     const pendingSrc = await readFile(join(REPO_ROOT, "src/components/PendingBoardDialog.tsx"), "utf8");
