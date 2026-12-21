@@ -1,7 +1,7 @@
 import { colorScheme, computed, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
-import { ARIA_LABELS, ariaQuickSettleThread } from "../copy";
-import { attentionDotClass, summarizeSessionDiffCounts, workspaceDisplayName } from "../fleet";
+import { ARIA_LABELS, ariaQuickSettleThread, attentionLabelZh } from "../copy";
+import { summarizeSessionDiffCounts, workspaceDisplayName } from "../fleet";
 import type { SessionSummary } from "../protocol";
 import { closePane, focusPane, setStageMode, stageMode, standalonePanes } from "../pty-store";
 import { gitThreadSummaries } from "../review-store";
@@ -68,7 +68,7 @@ import {
   resolveWorkspaceCardDiffStat,
   type SidebarQuickFilterMode,
 } from "../triage-model";
-import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu, SegmentedControl, StatusMessage } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu, SegmentedControl, StatusIndicator, StatusMessage } from "../ui";
 
 function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   const att = attentionFor(session);
@@ -176,7 +176,7 @@ function ThreadRow(props: { session: SessionSummary; compact?: boolean; cardWork
               isRegular() ? "min-h-8" : "min-h-9"
             } ${focusRingClass}`}
           >
-            <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(attention().state)}`} />
+            <StatusIndicator state={attention().state} size="sm" />
             <View class="min-w-0 flex-1 gap-0.5">
               <View class="min-w-0 flex-row items-center gap-1.5">
                 <If when={isPinned()}>
@@ -597,8 +597,13 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
               label: "调度中心",
               icon: "bot",
               disabled: botOpening() || connectionState() !== "online",
-              iconBadgeClass: botCounts().blocked > 0 ? "bg-danger" : botCounts().working > 0 ? "bg-primary" : undefined,
-              accessibilityLabel: "调度中心模式",
+              iconStatus: botCounts().blocked > 0 ? "blocked" : botCounts().working > 0 ? "working" : undefined,
+              accessibilityLabel:
+                botCounts().blocked > 0
+                  ? `调度中心模式（${attentionLabelZh("blocked")}）`
+                  : botCounts().working > 0
+                    ? `调度中心模式（${attentionLabelZh("working")}）`
+                    : "调度中心模式",
             },
           ]}
           onChange={(next) => {
@@ -628,7 +633,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           <If when={fleetCounts().total > 0}>
             <View class="shrink-0 flex-row items-center gap-1.5">
               <If when={fleetCounts().blocked > 0}>
-                <View class="size-1.5 rounded-full bg-danger" />
+                <StatusIndicator state="blocked" size="sm" />
               </If>
               <Text class={`${textClasses.stat} text-muted-foreground`}>
                 {fleetCounts().total}
@@ -707,7 +712,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
               <View class={`flex-row items-center justify-between gap-2 ${cards().length > 1 ? "pt-2" : "pt-1"}`}>
                 <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
                   <If when={currentCard()!.attention !== "idle"}>
-                    <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(currentCard()!.attention)}`} />
+                    <StatusIndicator state={currentCard()!.attention} size="sm" />
                   </If>
                   <Text class="shrink-0 text-[12px] leading-4 tabular-nums text-muted-foreground" style={{ numberOfLines: 1 }}>
                     {currentCard()!.subtitle}
@@ -920,7 +925,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
                       isRegular() ? "min-h-8" : "min-h-9"
                     } ${focusRingClass}`}
                   >
-                    <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane().state)}`} />
+                    <StatusIndicator state={pane().state} size="sm" />
                     <Text class="min-w-0 flex-1 text-[13px] leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {pane().title}
                     </Text>

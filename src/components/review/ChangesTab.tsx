@@ -868,9 +868,11 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
                         : ARIA_LABELS.citeDiffSelection
                     }
                     tooltip="引用此行到对话"
-                    class={`size-4 items-center justify-center rounded-[4px] bg-foreground text-background hover:bg-foreground/85 ${motionClasses.color} ${focusRingClass}`}
+                    class={`group size-6 min-h-6 min-w-6 items-center justify-center rounded-[6px] bg-transparent ${motionClasses.color} ${focusRingClass}`}
                   >
-                    <Text class="font-mono text-[12px] font-semibold leading-none text-background">+</Text>
+                    <View class={`size-4 items-center justify-center rounded-[4px] bg-foreground group-hover:bg-foreground/85 ${motionClasses.color}`}>
+                      <Text class="font-mono text-[12px] font-semibold leading-none text-background">+</Text>
+                    </View>
                   </BaseButton>
                 );
               }}

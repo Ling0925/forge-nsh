@@ -1,6 +1,5 @@
 import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { attentionDotClass } from "../../fleet";
 import type { PtyPaneSummary } from "../../pty-client";
 import {
   activePaneId,
@@ -24,6 +23,7 @@ import { activeSessionId, activeSnapshot, activeThreadMeta, isPtyThread, workspa
 import { focusRingClass, motionClasses } from "../../theme";
 import { Icon } from "../../ui/icon";
 import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
+import { StatusIndicator } from "../../ui/status-indicator";
 import { TerminalPane } from "./TerminalPane";
 
 function termBtnClass(regular: boolean, active = false): string {
@@ -214,7 +214,7 @@ export function TerminalDock(props: { full?: boolean }) {
                         selected() ? "bg-terminal-border text-terminal-fg" : "bg-transparent text-terminal-muted hover:bg-terminal-border/60 hover:text-terminal-fg"
                       }`}
                     >
-                      <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane().state)}`} />
+                      <StatusIndicator state={pane().state} size="sm" />
                       <Text class={`text-[12px] leading-4 ${selected() ? "font-semibold text-terminal-fg" : "text-terminal-muted group-hover:text-terminal-fg"}`}>
                         {pane().title}
                       </Text>
