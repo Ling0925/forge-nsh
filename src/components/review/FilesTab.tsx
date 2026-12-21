@@ -1,11 +1,10 @@
-import { effect, horizontalSizeClass, type KeyEvent, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { computed, effect, horizontalSizeClass, type KeyEvent, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import {
   Button as BaseButton,
   Editor,
   type EditorRef,
   type EditorSearchResult,
   ResizablePanel,
-  ResizablePanelGroup,
   Tree,
   type TreeItem,
 } from "nsh/base";
@@ -40,6 +39,7 @@ import {
   filePreview,
   fileRootPath,
   filesLoading,
+  loadWorkspaceDirectories,
   loadWorkspaceDirectory,
   openWorkspaceFile,
   pendingJumpLine,
@@ -53,7 +53,7 @@ import {
 import { activeProject, activeSessionId, inspectorOpen, quickOpenDialogOpen, reviewTab, workspace } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
 import { showToast } from "../../toast";
-import { Button, EmptyState, Icon, SearchInput } from "../../ui";
+import { Button, EmptyState, Icon, SearchInput, SplitPanelGroup } from "../../ui";
 
 function buildTreeItems(dirPath: string): TreeItem[] {
   const entries = fileEntriesByDir()[dirPath];
@@ -184,13 +184,12 @@ export function FilesTab() {
     return root.startsWith("/");
   };
 
-  // Sync-expand ancestor directories sequentially when a file is opened via Ctrl+P or openWorkspaceFileAtLine.
+  // Sync-expand ancestor directories in parallel when a file is opened via Ctrl+P or openWorkspaceFileAtLine.
   effect(() => {
     const open = inspectorOpen();
     const tab = reviewTab();
     const sel = selectedFilePath();
     const root = fileRootPath();
-    const entriesMap = fileEntriesByDir();
     if (root !== lastSyncedRoot) {
       lastSyncedRoot = root;
       requestedAncestorDirs.clear();
@@ -203,28 +202,37 @@ export function FilesTab() {
       });
       return;
     }
-    const ancestors = ancestorDirectoriesForFile(sel, root, treeUsesAbsolutePaths());
-    if (ancestors.length === 0) return;
+    const missingDirs = untracked(() => {
+      const entriesMap = fileEntriesByDir();
+      const ancestors = ancestorDirectoriesForFile(sel, root, treeUsesAbsolutePaths());
+      if (ancestors.length === 0) return [];
 
-    const currentExpanded = fileExpandedDirs();
-    const missingExpanded = ancestors.filter((dir) => !currentExpanded.includes(dir));
-    if (missingExpanded.length > 0) {
-      fileExpandedDirs.set([...currentExpanded, ...missingExpanded]);
-    }
-    const missingDirs = ancestors.filter((dir) => !entriesMap[dir] && !requestedAncestorDirs.has(dir));
+      const currentExpanded = fileExpandedDirs();
+      const missingExpanded = ancestors.filter((dir) => !currentExpanded.includes(dir));
+      if (missingExpanded.length > 0) {
+        fileExpandedDirs.set([...currentExpanded, ...missingExpanded]);
+      }
+      return ancestors.filter((dir) => !entriesMap[dir] && !requestedAncestorDirs.has(dir));
+    });
     if (missingDirs.length === 0) return;
 
-    const syncSeq = ++ancestorSyncSeq;
+    for (const dir of missingDirs) {
+      requestedAncestorDirs.add(dir);
+    }
+    const syncSeq = ancestorSyncSeq;
     queueMicrotask(() => {
       void (async () => {
-        for (const dir of missingDirs) {
-          if (syncSeq !== ancestorSyncSeq) return;
-          if (fileEntriesByDir()[dir] || requestedAncestorDirs.has(dir)) continue;
-          requestedAncestorDirs.add(dir);
-          try {
-            await loadWorkspaceDirectory(dir);
-          } finally {
-            if (!fileEntriesByDir()[dir]) requestedAncestorDirs.delete(dir);
+        if (syncSeq !== ancestorSyncSeq) return;
+        const toLoad = missingDirs.filter((dir) => !untracked(() => fileEntriesByDir())[dir]);
+        if (toLoad.length === 0) return;
+        try {
+          await loadWorkspaceDirectories(toLoad);
+        } finally {
+          if (syncSeq === ancestorSyncSeq) {
+            const latestEntries = untracked(() => fileEntriesByDir());
+            for (const dir of missingDirs) {
+              if (!latestEntries[dir]) requestedAncestorDirs.delete(dir);
+            }
           }
         }
       })();
@@ -233,10 +241,10 @@ export function FilesTab() {
 
   const isDirty = () => fileEditorDirty();
 
-  const treeItems = (): TreeItem[] => {
+  const treeItems = computed<TreeItem[]>(() => {
     const root = fileRootPath();
     return root ? buildTreeItems(root) : [];
-  };
+  });
 
   const resolvedTreeSelectedPath = () =>
     resolveTreeFileId(selectedFilePath(), fileRootPath(), treeUsesAbsolutePaths());
@@ -616,10 +624,9 @@ export function FilesTab() {
           when={treeDrawerOpen()}
           else={renderPreview()}
         >
-          <ResizablePanelGroup
+          <SplitPanelGroup
             axis="vertical"
             class="min-h-0 flex-1"
-            handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
           >
             <ResizablePanel fixed size={172} minSize={100} maxSize={280}>
               {renderTree()}
@@ -629,7 +636,7 @@ export function FilesTab() {
                 {renderPreview()}
               </View>
             </ResizablePanel>
-          </ResizablePanelGroup>
+          </SplitPanelGroup>
         </If>
       </If>
     </View>
