@@ -1,5 +1,5 @@
 import { Clipboard, effect, horizontalSizeClass, type InputRef, type JSX, type KeyEvent, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
-import { Button as BaseButton, Input, Terminal, type TerminalRef, Toggle } from "nsh/base";
+import { Button as BaseButton, Terminal, type TerminalRef, Toggle } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh } from "../../copy";
 import { attentionDotClass } from "../../fleet";
 import {
@@ -46,6 +46,8 @@ import { showToast } from "../../toast";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
+import { InlineConfirm } from "../../ui/inline-confirm";
+import { Input } from "../../ui/input";
 import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
 
 function paneBtnClass(regular: boolean, active = false): string {
@@ -111,6 +113,11 @@ export function TerminalPane(props: {
   const paneWidth = signal(0);
   const actionsMenuOpen = signal(false);
   const escapeExitArmed = signal(false);
+  const confirmCloseArmed = signal(false);
+  effect(() => {
+    props.paneId;
+    confirmCloseArmed.set(false);
+  });
   const pane = (): PtyPaneSummary | undefined => ptyPanes().find((p) => p.id === props.paneId);
   const paneBusy = () => isPaneBusy(props.paneId);
   const isRegular = () => horizontalSizeClass() === "regular";
@@ -761,15 +768,23 @@ export function TerminalPane(props: {
                 <Icon name="check" size="xs" tone="inverse" class="opacity-85 group-hover:opacity-100" />
               </BaseButton>
             </If>
-            <BaseButton
+            <InlineConfirm
+              armed={confirmCloseArmed()}
+              onArmedChange={(armed) => confirmCloseArmed.set(armed)}
+              variant="ghost"
+              size="icon"
+              confirmSize="xs"
+              surface="terminal"
+              confirmLabel="确认关闭"
+              busy={paneBusy()}
               disabled={paneBusy()}
-              onPress={() => void closePane(props.paneId)}
               accessibilityLabel="关闭并终止终端"
               tooltip="关闭并终止终端进程"
-              class={paneIconBtnClass(isRegular())}
-            >
-              <Icon name="close" size="xs" tone="inverse" class="opacity-65 group-hover:opacity-100" />
-            </BaseButton>
+              class="shrink-0 flex-nowrap gap-1"
+              triggerClass={paneIconBtnClass(isRegular())}
+              triggerChildren={<Icon name="close" size="xs" tone="inverse" class="opacity-65 group-hover:opacity-100" />}
+              onConfirm={() => void closePane(props.paneId)}
+            />
             {props.dockControls}
           </View>
         </View>
@@ -935,7 +950,7 @@ export function TerminalPane(props: {
               submitBehavior="submit"
               placeholder="输入命令或消息…"
               accessibilityLabel={ARIA_LABELS.terminalInput}
-              class="min-w-0 flex-1 rounded-(--radius) border border-terminal-border bg-terminal-bg px-2.5 py-1 font-mono text-[12px] leading-4 text-terminal-fg placeholder:text-terminal-muted focus-visible:outline-2 focus-visible:outline-ring"
+              class="min-w-0 flex-1 border-terminal-border bg-terminal-bg py-1 font-mono text-[12px] text-terminal-fg placeholder:text-terminal-muted"
               style={{ minHeight: isRegular() ? 32 : 36 }}
             />
             <Button

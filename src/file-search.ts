@@ -123,29 +123,60 @@ function basenameStartIndex(path: string): number {
   return idx >= 0 ? idx + 1 : 0;
 }
 
-/**
- * Fast, deterministic subsequence + contiguous/boundary/basename fuzzy scorer.
- * Returns null when query does not match candidate; higher score means better match.
- */
-export function scoreFuzzyFileMatch(candidate: string, rawQuery: string): number | null {
-  const q = rawQuery.trim().toLowerCase();
-  if (!q) return 0;
-  const lower = candidate.toLowerCase();
-  const baseStart = basenameStartIndex(candidate);
-  const baseLower = lower.slice(baseStart);
+interface PreparedFileEntry {
+  readonly path: string;
+  readonly lower: string;
+  readonly baseStart: number;
+  readonly baseLower: string;
+}
+
+interface ScoredFileMatch {
+  readonly path: string;
+  readonly score: number;
+}
+
+const preparedFileIndexCache = new WeakMap<readonly string[], readonly PreparedFileEntry[]>();
+
+function prepareFileEntry(path: string): PreparedFileEntry {
+  const lower = path.toLowerCase();
+  const baseStart = basenameStartIndex(path);
+  return {
+    path,
+    lower,
+    baseStart,
+    baseLower: lower.slice(baseStart),
+  };
+}
+
+function getPreparedFiles(files: readonly string[]): readonly PreparedFileEntry[] {
+  const cached = preparedFileIndexCache.get(files);
+  if (cached && cached.length === files.length) {
+    return cached;
+  }
+  const prepared = new Array<PreparedFileEntry>(files.length);
+  for (let i = 0; i < files.length; i += 1) {
+    prepared[i] = prepareFileEntry(files[i]!);
+  }
+  preparedFileIndexCache.set(files, prepared);
+  return prepared;
+}
+
+function scorePreparedFileMatch(entry: PreparedFileEntry, normalizedQuery: string): number | null {
+  if (!normalizedQuery) return 0;
+  const { path: candidate, lower, baseStart, baseLower } = entry;
 
   // Fast exact / prefix / substring bonuses on basename and full path
-  if (baseLower === q) return 10_000 - candidate.length;
-  if (lower === q) return 9_800 - candidate.length;
+  if (baseLower === normalizedQuery) return 10_000 - candidate.length;
+  if (lower === normalizedQuery) return 9_800 - candidate.length;
 
   let baseScore = 0;
-  const baseIdx = baseLower.indexOf(q);
+  const baseIdx = baseLower.indexOf(normalizedQuery);
   if (baseIdx === 0) {
     baseScore = 8_000 - candidate.length;
   } else if (baseIdx > 0) {
     baseScore = (isWordBoundary(candidate, baseStart + baseIdx) ? 6_800 : 6_000) - baseIdx * 8 - candidate.length;
   } else {
-    const fullIdx = lower.indexOf(q);
+    const fullIdx = lower.indexOf(normalizedQuery);
     if (fullIdx >= 0) {
       baseScore = (isWordBoundary(candidate, fullIdx) ? 5_200 : 4_600) - fullIdx * 4 - candidate.length;
     }
@@ -160,8 +191,8 @@ export function scoreFuzzyFileMatch(candidate: string, rawQuery: string): number
   let lastMatch = -2;
   let matchedInBase = 0;
 
-  for (let ci = 0; ci < lower.length && qi < q.length; ci += 1) {
-    if (lower.charCodeAt(ci) !== q.charCodeAt(qi)) continue;
+  for (let ci = 0; ci < lower.length && qi < normalizedQuery.length; ci += 1) {
+    if (lower.charCodeAt(ci) !== normalizedQuery.charCodeAt(qi)) continue;
     if (ci === lastMatch + 1) {
       consecutive += 1;
       score += 40 + consecutive * 12;
@@ -182,9 +213,19 @@ export function scoreFuzzyFileMatch(candidate: string, rawQuery: string): number
     qi += 1;
   }
 
-  if (qi < q.length) return null;
-  if (matchedInBase === q.length) score += 260;
+  if (qi < normalizedQuery.length) return null;
+  if (matchedInBase === normalizedQuery.length) score += 260;
   return score - candidate.length;
+}
+
+/**
+ * Fast, deterministic subsequence + contiguous/boundary/basename fuzzy scorer.
+ * Returns null when query does not match candidate; higher score means better match.
+ */
+export function scoreFuzzyFileMatch(candidate: string, rawQuery: string): number | null {
+  const normalizedQuery = rawQuery.trim().toLowerCase();
+  if (!normalizedQuery) return 0;
+  return scorePreparedFileMatch(prepareFileEntry(candidate), normalizedQuery);
 }
 
 export interface FuzzyFilterFilesOptions {
@@ -198,10 +239,47 @@ export interface FuzzyFilterFilesResult {
   readonly total: number;
 }
 
-function toPathSet(input: ReadonlySet<string> | readonly string[] | undefined): ReadonlySet<string> {
-  if (!input) return new Set();
-  if (input instanceof Set) return input;
-  return new Set(input);
+function toPathSet(input: ReadonlySet<string> | readonly string[] | undefined): ReadonlySet<string> | null {
+  if (!input) return null;
+  if (input instanceof Set) return input.size > 0 ? input : null;
+  return input.length > 0 ? new Set(input) : null;
+}
+
+function compareScoredFileMatches(a: ScoredFileMatch, b: ScoredFileMatch): number {
+  if (b.score !== a.score) return b.score - a.score;
+  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+}
+
+function siftUpWorst(heap: ScoredFileMatch[], index: number): void {
+  let i = index;
+  const item = heap[i]!;
+  while (i > 0) {
+    const parent = (i - 1) >> 1;
+    const parentItem = heap[parent]!;
+    if (compareScoredFileMatches(item, parentItem) <= 0) break;
+    heap[i] = parentItem;
+    i = parent;
+  }
+  heap[i] = item;
+}
+
+function siftDownWorst(heap: ScoredFileMatch[], index: number): void {
+  const len = heap.length;
+  let i = index;
+  const item = heap[i]!;
+  while (true) {
+    const left = (i << 1) + 1;
+    if (left >= len) break;
+    const right = left + 1;
+    let worstChild = left;
+    if (right < len && compareScoredFileMatches(heap[right]!, heap[left]!) > 0) {
+      worstChild = right;
+    }
+    if (compareScoredFileMatches(heap[worstChild]!, item) <= 0) break;
+    heap[i] = heap[worstChild]!;
+    i = worstChild;
+  }
+  heap[i] = item;
 }
 
 /**
@@ -215,33 +293,64 @@ export function fuzzyFilterFiles(
 ): FuzzyFilterFilesResult {
   const limit = Math.max(1, Math.floor(options.limit ?? 40));
   const modifiedSet = toPathSet(options.modifiedPaths);
-  const recentRank = new Map<string, number>();
-  const recents = options.recentPaths ?? [];
-  for (let i = 0; i < recents.length; i += 1) {
-    const p = recents[i];
-    if (p && !recentRank.has(p)) recentRank.set(p, recents.length - i);
+  const recents = options.recentPaths;
+  let recentRank: Map<string, number> | null = null;
+  if (recents && recents.length > 0) {
+    recentRank = new Map<string, number>();
+    for (let i = 0; i < recents.length; i += 1) {
+      const p = recents[i];
+      if (p && !recentRank.has(p)) recentRank.set(p, recents.length - i);
+    }
+    if (recentRank.size === 0) recentRank = null;
   }
 
-  const trimmedQuery = query.trim();
-  const scored: { path: string; score: number }[] = [];
+  const normalizedQuery = query.trim().toLowerCase();
+  const hasQuery = normalizedQuery.length > 0;
+  const modifiedBoost = hasQuery ? 320 : 2_000;
+  const recentBaseBoost = hasQuery ? 180 : 1_000;
 
-  for (const file of files) {
-    const matchScore = scoreFuzzyFileMatch(file, trimmedQuery);
+  const prepared = getPreparedFiles(files);
+  const topMatches: ScoredFileMatch[] = [];
+  let total = 0;
+
+  for (let i = 0; i < prepared.length; i += 1) {
+    const entry = prepared[i]!;
+    const matchScore = scorePreparedFileMatch(entry, normalizedQuery);
     if (matchScore === null) continue;
-    let boost = 0;
-    if (modifiedSet.has(file)) boost += trimmedQuery ? 320 : 2_000;
-    const recency = recentRank.get(file);
-    if (recency !== undefined) boost += (trimmedQuery ? 180 : 1_000) + recency * 20;
-    scored.push({ path: file, score: matchScore + boost });
+    total += 1;
+
+    let score = matchScore;
+    if (modifiedSet !== null && modifiedSet.has(entry.path)) {
+      score += modifiedBoost;
+    }
+    if (recentRank !== null) {
+      const recency = recentRank.get(entry.path);
+      if (recency !== undefined) {
+        score += recentBaseBoost + recency * 20;
+      }
+    }
+
+    if (topMatches.length < limit) {
+      topMatches.push({ path: entry.path, score });
+      siftUpWorst(topMatches, topMatches.length - 1);
+    } else {
+      const worst = topMatches[0]!;
+      if (score > worst.score || (score === worst.score && entry.path < worst.path)) {
+        topMatches[0] = { path: entry.path, score };
+        siftDownWorst(topMatches, 0);
+      }
+    }
   }
 
-  scored.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    return a.path.localeCompare(b.path);
-  });
+  topMatches.sort(compareScoredFileMatches);
+
+  const resultFiles = new Array<string>(topMatches.length);
+  for (let i = 0; i < topMatches.length; i += 1) {
+    resultFiles[i] = topMatches[i]!.path;
+  }
 
   return {
-    files: scored.slice(0, limit).map((item) => item.path),
-    total: scored.length,
+    files: resultFiles,
+    total,
   };
 }

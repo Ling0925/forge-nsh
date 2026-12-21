@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { lstatSync, statSync } from "node:fs";
+import { lstatSync, promises as fsPromises, statSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { registerHooks } from "node:module";
@@ -14,6 +15,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
+import { precompressDirectory } from "./build.mjs";
 import { createFleetEventBroadcaster, serveStatic } from "./forge-nsh.mjs";
 import { acceptWebSocket, encodeJsonFrame, encodeTextFrame } from "../server/ws.mjs";
 import { createAuthManager } from "../server/auth.mjs";
@@ -21,8 +23,10 @@ import { createControlPlaneHandler } from "../server/control-routes.mjs";
 import { createControlSocket } from "../server/control-socket.mjs";
 import { createAllowedRoots, createFleetStore } from "../server/fleet-store.mjs";
 import {
+  assertOutsideGitMetadata,
   createGitService,
   createNulPathDecoder,
+  hasGitMetadataSegment,
   parseSafeHttpUrl,
   selectTopSearchMatches,
   toSearchEntry,
@@ -362,6 +366,88 @@ describe("PTY 4-state detector", () => {
     const capped = stripAnsiForTail(huge, { maxLines: 500 });
     assert.ok(capped.length <= 32 * 1024);
     assert.ok(capped.includes("row-449:"));
+  });
+
+  it("stripAnsiForTail matches full-buffer stripping across clear-screen, OSC newlines, overwrites, and clamping", () => {
+    const FULL_TOKEN_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|(\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?)?$)|\x1b[^\r\n]|\r|\n|[^\x1b\r\n]+/g;
+    function referenceStripAnsiForTail(rawText, { maxLines = 500, maxChars = 32 * 1024 } = {}) {
+      if (!rawText) return "";
+      const lines = [""];
+      let carriageReturn = false;
+      for (const [token, incomplete] of rawText.matchAll(FULL_TOKEN_RE)) {
+        if (incomplete) continue;
+        if (token === "\x1b[2J" || token === "\x1b[3J") {
+          lines.length = 1;
+          lines[0] = "";
+          carriageReturn = false;
+        } else if (token === "\x1b[2K" || (carriageReturn && /^\x1b\[0?K$/.test(token))) {
+          lines[lines.length - 1] = "";
+          carriageReturn = false;
+        } else if (token.startsWith("\x1b")) {
+          continue;
+        } else if (token === "\r") {
+          carriageReturn = true;
+        } else if (token === "\n") {
+          carriageReturn = false;
+          lines.push("");
+        } else {
+          if (carriageReturn) {
+            lines[lines.length - 1] = "";
+            carriageReturn = false;
+          }
+          lines[lines.length - 1] += token;
+        }
+      }
+      const clampedLines = Math.max(1, Math.min(500, Number(maxLines) || 80));
+      let joined = lines.slice(-clampedLines).join("\n");
+      if (joined.length > maxChars) {
+        joined = joined.slice(-maxChars);
+        const firstNewline = joined.indexOf("\n");
+        if (firstNewline >= 0 && firstNewline < joined.length - 1) {
+          joined = joined.slice(firstNewline + 1);
+        }
+      }
+      return joined;
+    }
+
+    const cases = [
+      // Clear-screen resets (\x1b[2J and \x1b[3J)
+      "old-1\nold-2\nold-3\x1b[2Jafter-2J-1\nafter-2J-2",
+      "old-1\nold-2\nold-3\x1b[3Jafter-3J-1\nafter-3J-2\nafter-3J-3",
+      "\x1b[2Jonly-after-leading-clear",
+      // Escaped \x1b\x1b[2J must stay intact; triple \x1b\x1b\x1b[2J clears
+      "before-1\nbefore-2\n\x1b\x1b[2Jkept-line\nlast-line",
+      "before-1\nbefore-2\n\x1b\x1b\x1b[2Jcleared-to-here\nlast-line",
+      // OSC payloads with embedded newlines (BEL, ST, mid-line, and incomplete trailing)
+      "L0\nL1\nL2\x1b]0;title-a\ntitle-b\ntitle-c\x07L3\nL4",
+      "L0\nL1\nL2\x1b]777;notify;part1\npart2\npart3\x1b\\L3\nL4\nL5",
+      "L0\nL1\nL2\nL3\x1b]0;unterminated\nwith\nnewlines",
+      "L0\n\x1b]0;a\nb\x07\nL1\n\x1b]0;c\nd\x1b\\\nL2\nL3",
+      // Heavy >32 KiB raw \r and \x1b[2K overwrites collapsing to short clean output
+      "header-1\nheader-2\n" + Array.from({ length: 1200 }, (_, i) => `\x1b[33mprogress-${String(i).padStart(4, "0")}-${"=".repeat(24)}\x1b[0m\r\x1b[0K`).join("") + "done-line\nfinal-line",
+      "a\nb\nc\ntemp-line\x1b[2Kreplaced-line\nnext-line",
+      // Trailing newlines and edge inputs
+      "\n\n\n\n",
+      "\nleading-newline",
+      "single-line-without-newline",
+    ];
+
+    for (const sample of cases) {
+      for (const maxLines of [1, 2, 3, 5, 80, 500, 0, -5, 999]) {
+        assert.equal(
+          stripAnsiForTail(sample, { maxLines }),
+          referenceStripAnsiForTail(sample, { maxLines }),
+          `mismatch for maxLines=${maxLines} on sample=${JSON.stringify(sample.slice(0, 60))}`,
+        );
+      }
+      for (const maxChars of [16, 64, 32 * 1024]) {
+        assert.equal(
+          stripAnsiForTail(sample, { maxLines: 5, maxChars }),
+          referenceStripAnsiForTail(sample, { maxLines: 5, maxChars }),
+          `mismatch for maxChars=${maxChars}`,
+        );
+      }
+    }
   });
 
   it("matches exact 4096-char screenTail semantics across chunked ANSI, overwrites, >4096-char lines, split escapes, and OSC notices", () => {
@@ -1498,6 +1584,100 @@ describe("Git/file and PTY workspace boundary", () => {
     assert.equal(await readFile(external, "utf8"), "unchanged");
   });
 
+  it("rejects .git metadata directories, nested .git subdirectories, and symlinks to .git as file API rootPath", async (t) => {
+    const { launchWorkspace: rootPath, gitService } = await workspaceFixture(t, { repo: true });
+    const dotGitDir = join(rootPath, ".git");
+    const hooksDir = join(dotGitDir, "hooks");
+    await mkdir(hooksDir, { recursive: true });
+    const gitAlias = join(rootPath, "git-root-alias");
+    await symlink(dotGitDir, gitAlias);
+    const hooksAlias = join(rootPath, "git-hooks-alias");
+    await symlink(hooksDir, hooksAlias);
+    await writeFile(join(rootPath, ".gitignore"), "dist/\n");
+    await writeFile(join(rootPath, ".gitattributes"), "* text=auto\n");
+    await writeFile(join(rootPath, ".gitmodules"), "");
+
+    // Direct helper verification: rejects .git segments even when root itself is inside .git.
+    assert.equal(hasGitMetadataSegment(dotGitDir), true);
+    assert.equal(hasGitMetadataSegment(hooksDir), true);
+    assert.equal(hasGitMetadataSegment(join(rootPath, ".gitignore")), false);
+    assert.equal(hasGitMetadataSegment(join(rootPath, ".gitattributes")), false);
+    assert.equal(hasGitMetadataSegment(join(rootPath, ".gitmodules")), false);
+    assert.throws(
+      () => assertOutsideGitMetadata(join(dotGitDir, "HEAD"), dotGitDir),
+      { statusCode: 403, message: /Accessing \.git is forbidden/ },
+    );
+    assert.throws(
+      () => assertOutsideGitMetadata(join(hooksDir, "pre-commit"), hooksDir),
+      { statusCode: 403, message: /Accessing \.git is forbidden/ },
+    );
+    assert.doesNotThrow(() => assertOutsideGitMetadata(join(rootPath, ".gitignore"), rootPath));
+
+    // Service-level verification across all four file methods.
+    for (const badRoot of [dotGitDir, hooksDir, gitAlias, hooksAlias]) {
+      await assert.rejects(
+        gitService.listFiles({ rootPath: badRoot }),
+        { statusCode: 403, message: /Accessing \.git is forbidden/ },
+      );
+      await assert.rejects(
+        gitService.searchFiles({ rootPath: badRoot, query: "HEAD" }),
+        { statusCode: 403, message: /Accessing \.git is forbidden/ },
+      );
+      await assert.rejects(
+        gitService.readFilePreview({ rootPath: badRoot, filePath: "HEAD" }),
+        { statusCode: 403, message: /Accessing \.git is forbidden/ },
+      );
+      await assert.rejects(
+        gitService.writeFileContent({
+          rootPath: badRoot,
+          filePath: "forge-security-probe.txt",
+          content: "security-test-marker",
+        }),
+        { statusCode: 403, message: /Accessing \.git is forbidden/ },
+      );
+    }
+
+    // Control-plane HTTP verification across all five /api/git/files/* routes.
+    const handler = createControlPlaneHandler({ gitService, securityHeaders: () => ({}) });
+    for (const badRoot of [dotGitDir, hooksDir, gitAlias]) {
+      const listRes = await callControl(handler, "/api/git/files/list", { rootPath: badRoot });
+      assert.equal(listRes.status, 403);
+      assert.match(listRes.body.error, /Accessing \.git is forbidden/);
+
+      const searchRes = await callControl(handler, "/api/git/files/search", { rootPath: badRoot, query: "HEAD" });
+      assert.equal(searchRes.status, 403);
+      assert.match(searchRes.body.error, /Accessing \.git is forbidden/);
+
+      const indexRes = await callControl(handler, "/api/git/files/index", { rootPath: badRoot });
+      assert.equal(indexRes.status, 403);
+      assert.match(indexRes.body.error, /Accessing \.git is forbidden/);
+
+      const readRes = await callControl(handler, "/api/git/files/read", { rootPath: badRoot, filePath: "HEAD" });
+      assert.equal(readRes.status, 403);
+      assert.match(readRes.body.error, /Accessing \.git is forbidden/);
+
+      const writeRes = await callControl(handler, "/api/git/files/write", {
+        rootPath: badRoot,
+        filePath: "forge-security-probe.txt",
+        content: "security-test-marker",
+      });
+      assert.equal(writeRes.status, 403);
+      assert.match(writeRes.body.error, /Accessing \.git is forbidden/);
+    }
+
+    // Probe file must never have been created inside .git or .git/hooks.
+    await assert.rejects(lstat(join(dotGitDir, "forge-security-probe.txt")), { code: "ENOENT" });
+    await assert.rejects(lstat(join(hooksDir, "forge-security-probe.txt")), { code: "ENOENT" });
+
+    // Legitimate dotfiles starting with .git remain accessible.
+    assert.equal((await gitService.readFilePreview({ rootPath, filePath: ".gitignore" })).content, "dist/\n");
+    assert.equal((await gitService.readFilePreview({ rootPath, filePath: ".gitattributes" })).content, "* text=auto\n");
+    assert.equal((await gitService.readFilePreview({ rootPath, filePath: ".gitmodules" })).content, "");
+    const searchDotfiles = await gitService.searchFiles({ rootPath, query: ".git" });
+    assert.equal(searchDotfiles.files.includes(".gitignore"), true);
+    assert.equal(searchDotfiles.files.some((f) => f === ".git" || f.startsWith(".git/")), false);
+  });
+
   it("does not let Git discover an unauthorized parent checkout", async (t) => {
     const { runDir, launchWorkspace, fleetStore, outside } = await workspaceFixture(t);
     const child = join(outside, "allowed-child");
@@ -2321,6 +2501,163 @@ describe("PTY bridge lifecycle and terminal bytes", () => {
     pty.attachClient(pane.id, staleClient, { offset: lastOffset });
     assert.equal(staleClient.messages[0].type, "snapshot");
     assert.ok(staleClient.messages[0].offset > afterDeltaOffset + 256 * 1024);
+  });
+
+  it("readTail matches full-ring stripping on 256 KiB wrapped ring buffers, split UTF-8, clear-screen, and OSC newlines", { timeout: 10000 }, async (t) => {
+    const FULL_TOKEN_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|(\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?)?$)|\x1b[^\r\n]|\r|\n|[^\x1b\r\n]+/g;
+    function referenceStripAnsiForTail(rawText, { maxLines = 80, maxChars = 32 * 1024 } = {}) {
+      if (!rawText) return "";
+      const lines = [""];
+      let carriageReturn = false;
+      for (const [token, incomplete] of rawText.matchAll(FULL_TOKEN_RE)) {
+        if (incomplete) continue;
+        if (token === "\x1b[2J" || token === "\x1b[3J") {
+          lines.length = 1;
+          lines[0] = "";
+          carriageReturn = false;
+        } else if (token === "\x1b[2K" || (carriageReturn && /^\x1b\[0?K$/.test(token))) {
+          lines[lines.length - 1] = "";
+          carriageReturn = false;
+        } else if (token.startsWith("\x1b")) {
+          continue;
+        } else if (token === "\r") {
+          carriageReturn = true;
+        } else if (token === "\n") {
+          carriageReturn = false;
+          lines.push("");
+        } else {
+          if (carriageReturn) {
+            lines[lines.length - 1] = "";
+            carriageReturn = false;
+          }
+          lines[lines.length - 1] += token;
+        }
+      }
+      const clampedLines = Math.max(1, Math.min(500, Number(maxLines) || 80));
+      let joined = lines.slice(-clampedLines).join("\n");
+      if (joined.length > maxChars) {
+        joined = joined.slice(-maxChars);
+        const firstNewline = joined.indexOf("\n");
+        if (firstNewline >= 0 && firstNewline < joined.length - 1) {
+          joined = joined.slice(firstNewline + 1);
+        }
+      }
+      return joined;
+    }
+
+    const { launchWorkspace } = await workspaceFixture(t);
+    const pty = createPtyManager({ launchWorkspace });
+    t.after(() => pty.disposeAll());
+
+    const program = [
+      "import sys",
+      // Phase 1: Overflow 256 KiB ring buffer with ANSI + multi-byte UTF-8 (wrapping boundary)
+      "for i in range(2800):",
+      "    sys.stdout.write(f'\\x1b[32mwrap-{i:04d}\\x1b[0m 🚀日本語 ' + 'x'*70 + '\\n')",
+      "sys.stdout.write('PHASE_1_DONE\\n')",
+      "sys.stdout.flush()",
+      "sys.stdin.readline()",
+      // Phase 2: Escaped \x1b\x1b[2J must stay intact (not clear earlier lines)
+      "sys.stdout.write('BEFORE_ESC_ESC\\n\\x1b\\x1b[2JAFTER_ESC_ESC\\nPHASE_2_DONE\\n')",
+      "sys.stdout.flush()",
+      "sys.stdin.readline()",
+      // Phase 3: Real \x1b[2J and \x1b[3J clear-screen resets
+      "sys.stdout.write('\\x1b[2JPOST_2J_1\\nPOST_2J_2\\nPHASE_3A_DONE\\n')",
+      "sys.stdout.flush()",
+      "sys.stdin.readline()",
+      "sys.stdout.write('\\x1b[3JPOST_3J_1\\nPOST_3J_2\\nPHASE_3B_DONE\\n')",
+      "sys.stdout.flush()",
+      "sys.stdin.readline()",
+      // Phase 4: Re-fill >256 KiB + OSC payloads with embedded newlines (BEL and ST)
+      "for i in range(2700):",
+      "    sys.stdout.write(f'\\x1b[36mosc-bg-{i:04d}\\x1b[0m ' + 'y'*80 + '\\n')",
+      "sys.stdout.write('KEEP_A\\nKEEP_B\\x1b]0;osc-line1\\nosc-line2\\nosc-line3\\x07_CONT\\nKEEP_C\\x1b]777;notify;n1\\nn2\\x1b\\\\_END\\nPHASE_4_DONE\\n')",
+      "sys.stdout.flush()",
+      "sys.stdin.readline()",
+      // Phase 5: >40 KiB raw \r / \x1b[2K overwrites on a single line
+      "sys.stdout.write('BEFORE_PROGRESS\\n')",
+      "for i in range(1000):",
+      "    sys.stdout.write(f'\\x1b[33mstep-{i:04d}-' + '='*30 + '\\x1b[0m\\r\\x1b[2K')",
+      "sys.stdout.write('FINAL_PROGRESS\\nPHASE_5_DONE\\n')",
+      "sys.stdout.flush()",
+    ].join("\n");
+
+    const pane = await pty.spawnPane({ argv: ["python3", "-c", program] });
+
+    function getSnapshot() {
+      const client = new TestPtyClient();
+      pty.attachClient(pane.id, client);
+      const snap = client.messages[0].data;
+      client.close();
+      return snap;
+    }
+
+    async function waitForMarker(marker) {
+      for (let i = 0; i < 400; i += 1) {
+        if ((pty.readTail(pane.id, 20) || "").includes(marker)) return;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      throw new Error(`Timed out waiting for marker ${marker}`);
+    }
+
+    function assertMatchesFullRing(lineCounts, label) {
+      const snap = getSnapshot();
+      for (const n of lineCounts) {
+        assert.equal(
+          pty.readTail(pane.id, n),
+          referenceStripAnsiForTail(snap, { maxLines: n, maxChars: 32 * 1024 }),
+          `${label}: readTail(${n}) mismatch`,
+        );
+      }
+      return snap;
+    }
+
+    // Phase 1: full 256 KiB wrapped ANSI + UTF-8 ring
+    await waitForMarker("PHASE_1_DONE");
+    const snap1 = assertMatchesFullRing([1, 20, 60, 80, 200, 500], "phase1-wrapped-utf8");
+    assert.ok(Buffer.byteLength(snap1) >= 250 * 1024);
+    assert.ok(pty.readTail(pane.id, 10).includes("🚀日本語"));
+
+    // Phase 2: \x1b\x1b[2J
+    pty.writeInput(pane.id, "\n");
+    await waitForMarker("PHASE_2_DONE");
+    assertMatchesFullRing([2, 5, 80], "phase2-double-esc-2J");
+    const tail2 = pty.readTail(pane.id, 10);
+    assert.ok(tail2.includes("BEFORE_ESC_ESC"));
+    assert.ok(tail2.includes("[2JAFTER_ESC_ESC"));
+
+    // Phase 3A: \x1b[2J
+    pty.writeInput(pane.id, "\n");
+    await waitForMarker("PHASE_3A_DONE");
+    assertMatchesFullRing([1, 5, 80], "phase3a-clear-2J");
+    const tail3a = pty.readTail(pane.id, 80);
+    assert.ok(!tail3a.includes("PHASE_2_DONE"));
+    assert.ok(tail3a.includes("POST_2J_1"));
+
+    // Phase 3B: \x1b[3J
+    pty.writeInput(pane.id, "\n");
+    await waitForMarker("PHASE_3B_DONE");
+    assertMatchesFullRing([1, 5, 80], "phase3b-clear-3J");
+    const tail3b = pty.readTail(pane.id, 80);
+    assert.ok(!tail3b.includes("POST_2J_1"));
+    assert.ok(tail3b.includes("POST_3J_1"));
+
+    // Phase 4: OSC payloads with embedded newlines on a wrapped 256 KiB ring
+    pty.writeInput(pane.id, "\n");
+    await waitForMarker("PHASE_4_DONE");
+    assertMatchesFullRing([2, 3, 4, 5, 60, 80], "phase4-osc-newlines");
+    const tail4 = pty.readTail(pane.id, 5);
+    assert.ok(tail4.includes("KEEP_A"));
+    assert.ok(tail4.includes("KEEP_B_CONT"));
+    assert.ok(tail4.includes("KEEP_C_END"));
+
+    // Phase 5: >40 KiB raw \r / \x1b[2K overwrites
+    pty.writeInput(pane.id, "\n");
+    await waitForMarker("PHASE_5_DONE");
+    assertMatchesFullRing([2, 5, 80], "phase5-heavy-overwrites");
+    const tail5 = pty.readTail(pane.id, 5);
+    assert.ok(tail5.includes("BEFORE_PROGRESS"));
+    assert.ok(tail5.includes("FINAL_PROGRESS"));
   });
 
   async function spawnNonProcBridge(t, { argv, psDelaySeconds = 0, trackStarted = false }) {
@@ -3151,7 +3488,7 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
     ]);
     assert.ok(!selectSearchTokens.has("focus-visible:outline-offset-2"));
 
-    // 4. ResizablePanelGroup splitter handle and thumb builders.
+    // 4. ResizablePanelGroup / SplitPanelGroup splitter handle and thumb builders.
     const handle = buildResizeHandleClass();
     hasTokens(handle, [
       "bg-border-subtle",
@@ -3164,13 +3501,57 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
       "motion-reduce:transition-none",
     ]);
 
+    const terminalHandle = buildResizeHandleClass({ tone: "terminal", extraClass: "z-10" });
+    hasTokens(terminalHandle, [
+      "bg-terminal-border",
+      "group-hover:bg-terminal-muted",
+      "group-active:bg-primary",
+      "focus-visible:bg-ring",
+      "focus-visible:outline-2",
+      "focus-visible:outline-ring",
+      "focus-visible:outline-offset-2",
+      "motion-reduce:transition-none",
+      "z-10",
+    ]);
+
     const thumb = buildResizeHandleThumbClass();
-    hasTokens(thumb, [
+    const horizontalThumbTokens = hasTokens(thumb, [
+      "h-6",
+      "w-[3px]",
+      "rounded-full",
+      "bg-muted-foreground",
       "opacity-0",
       "group-hover:opacity-40",
       "group-focus-visible:opacity-100",
       "motion-reduce:transition-none",
     ]);
+    assert.ok(!horizontalThumbTokens.has("w-6"), "horizontal thumb must not emit vertical width token w-6");
+
+    const verticalThumb = buildResizeHandleThumbClass({ axis: "vertical" });
+    const verticalThumbTokens = hasTokens(verticalThumb, [
+      "w-6",
+      "h-[3px]",
+      "rounded-full",
+      "bg-muted-foreground",
+      "opacity-0",
+      "group-hover:opacity-40",
+      "group-focus-visible:opacity-100",
+      "motion-reduce:transition-none",
+    ]);
+    assert.ok(!verticalThumbTokens.has("h-6"), "vertical thumb must not emit horizontal height token h-6");
+
+    const terminalVerticalThumb = buildResizeHandleThumbClass({ axis: "vertical", tone: "terminal" });
+    hasTokens(terminalVerticalThumb, [
+      "w-6",
+      "h-[3px]",
+      "bg-terminal-muted",
+      "group-focus-visible:opacity-100",
+      "motion-reduce:transition-none",
+    ]);
+
+    // Backwards-compatible string extraClass argument still works.
+    hasTokens(buildResizeHandleClass("custom-track"), ["bg-border-subtle", "custom-track"]);
+    hasTokens(buildResizeHandleThumbClass("custom-thumb"), ["h-6", "w-[3px]", "custom-thumb"]);
   });
 
   it("enforces adoption of shared Input, SearchInput, OptionSelect search focus, and splitter focus tokens", async () => {
@@ -3247,12 +3628,156 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
     );
     assert.match(agentsTabSrc, /<Input\b/, "src/components/review/AgentsTab.tsx must render shared Input");
 
-    // 6. Both ResizablePanelGroup blocks in App.tsx use resizeHandleClass & resizeHandleThumbClass.
+    // 6. SplitPanelGroup primitive exists, is re-exported from src/ui/index.ts, and is adopted by all 5 splitter sites.
+    const splitPrimitiveSrc = await readSrc("src/ui/split-panel-group.tsx");
+    assert.match(splitPrimitiveSrc, /export function SplitPanelGroup\b/);
+    assert.match(splitPrimitiveSrc, /buildResizeHandleClass/);
+    assert.match(splitPrimitiveSrc, /buildResizeHandleThumbClass/);
+    assert.match(uiIndexSrc, /export\s*\{[^}]*\bSplitPanelGroup\b[^}]*\}\s*from\s*"\.\/split-panel-group"/);
+
+    const formFieldSrc = await readSrc("src/ui/form-field.tsx");
+    assert.match(formFieldSrc, /\bheaderAction\?:/, "FormFieldProps must support optional headerAction slot");
+
     const appSrc = await readSrc("App.tsx");
-    const handleMatches = appSrc.match(/handleClass=\{resizeHandleClass\}/g) ?? [];
-    const thumbMatches = appSrc.match(/handleThumbClass=\{resizeHandleThumbClass\}/g) ?? [];
-    assert.equal(handleMatches.length, 2, "App.tsx must apply resizeHandleClass to both ResizablePanelGroup blocks");
-    assert.equal(thumbMatches.length, 2, "App.tsx must apply resizeHandleThumbClass to both ResizablePanelGroup blocks");
+    assert.equal(
+      (appSrc.match(/<SplitPanelGroup\b/g) ?? []).length,
+      3,
+      "App.tsx must render all 3 split-pane groups via SplitPanelGroup",
+    );
+
+    const filesTabSrc = await readSrc("src/components/review/FilesTab.tsx");
+    assert.equal(
+      (filesTabSrc.match(/<SplitPanelGroup\b/g) ?? []).length,
+      1,
+      "FilesTab.tsx must render its vertical splitter via SplitPanelGroup",
+    );
+
+    const terminalDockSrc = await readSrc("src/components/terminal/TerminalDock.tsx");
+    assert.equal(
+      (terminalDockSrc.match(/<SplitPanelGroup\b/g) ?? []).length,
+      1,
+      "TerminalDock.tsx must render its terminal splitter via SplitPanelGroup",
+    );
+    assert.match(
+      terminalDockSrc,
+      /<SplitPanelGroup[\s\S]*?axis=\{paneSplitAxis\(\)\}[\s\S]*?tone="terminal"/,
+      "TerminalDock.tsx SplitPanelGroup must pass dynamic paneSplitAxis() and tone='terminal'",
+    );
+
+    // 7. Dialog and terminal inputs adopt FormField / FormInput / shared Input with per-field ARIA wiring.
+    const projectDialogSrc = await readSrc("src/components/ProjectDialog.tsx");
+    assert.equal(
+      (projectDialogSrc.match(/<FormField\b/g) ?? []).length,
+      5,
+      "ProjectDialog.tsx must wrap all 5 inputs in FormField",
+    );
+    assert.equal(
+      (projectDialogSrc.match(/<FormInput\b/g) ?? []).length,
+      5,
+      "ProjectDialog.tsx must render all 5 inputs via FormInput",
+    );
+    assert.match(projectDialogSrc, /error=\{fieldErrors\(\)\.name\}/);
+    assert.match(projectDialogSrc, /error=\{fieldErrors\(\)\.projectId\}/);
+    assert.match(projectDialogSrc, /error=\{fieldErrors\(\)\.primaryWorkspace\}/);
+    assert.match(projectDialogSrc, /error=\{fieldErrors\(\)\.additionalFolder\}/);
+    assert.match(projectDialogSrc, /invalid=\{field\.invalid\(\)\}/);
+    assert.match(projectDialogSrc, /labelledBy=\{field\.labelId\}/);
+    assert.match(projectDialogSrc, /describedBy=\{field\.describedBy\(\)\}/);
+    assert.match(projectDialogSrc, /headerAction=\{/);
+
+    const newThreadDialogSrc = await readSrc("src/components/NewThreadDialog.tsx");
+    assert.equal(
+      (newThreadDialogSrc.match(/<FormField\b/g) ?? []).length,
+      4,
+      "NewThreadDialog.tsx must wrap all 4 inputs in FormField",
+    );
+    assert.equal(
+      (newThreadDialogSrc.match(/<FormInput\b/g) ?? []).length,
+      4,
+      "NewThreadDialog.tsx must render all 4 inputs via FormInput",
+    );
+    assert.match(
+      newThreadDialogSrc,
+      /<FormField[^>]*label="远程执行命令"[\s\S]*?value=\{remoteCommand\(\)\}/,
+      "NewThreadDialog.tsx must render a persistent visible label for remoteCommand",
+    );
+    assert.match(
+      newThreadDialogSrc,
+      /<FormInput[\s\S]*?\bmultiline\b[\s\S]*?value=\{initialPrompt\(\)\}/,
+      "NewThreadDialog.tsx must preserve multiline FormInput for initialPrompt",
+    );
+
+    const dialogsSrc = await readSrc("src/components/Dialogs.tsx");
+    assert.match(
+      dialogsSrc,
+      /<FormField[\s\S]*?label="线程名称"[\s\S]*?error=\{localError\(\)\}/,
+      "RenameThreadDialog must wrap its input in FormField with visible label and error linking",
+    );
+    assert.match(
+      dialogsSrc,
+      /<FormInput[\s\S]*?invalid=\{field\.invalid\(\)\}[\s\S]*?labelledBy=\{field\.labelId\}[\s\S]*?describedBy=\{field\.describedBy\(\)\}/,
+      "RenameThreadDialog FormInput must wire invalid, labelledBy, and describedBy",
+    );
+
+    const terminalPaneSrc = await readSrc("src/components/terminal/TerminalPane.tsx");
+    assert.match(
+      terminalPaneSrc,
+      /import\s*\{[^}]*\bInput\b[^}]*\}\s*from\s*["']\.\.\/\.\.\/ui(?:\/input)?["']/,
+      "TerminalPane.tsx must import shared Input from src/ui/input.tsx",
+    );
+    assert.match(
+      terminalPaneSrc,
+      /<Input[\s\S]*?border-terminal-border[\s\S]*?bg-terminal-bg[\s\S]*?text-terminal-fg/,
+      "TerminalPane.tsx must preserve terminal surface colors on shared Input",
+    );
+
+    // 8. AgentsTab terminal pane selector BaseButton includes focus ring, motion guard, hover state, and responsive min-height.
+    assert.match(
+      agentsTabSrc,
+      /<BaseButton[\s\S]*?onPress=\{\(\) => focusPane\(pane\(\)\.id, "split"\)\}[\s\S]*?rounded-\(--radius\)[\s\S]*?min-h-8[\s\S]*?min-h-9[\s\S]*?hover:bg-surface-hover[\s\S]*?\$\{motionClasses\.color\}[\s\S]*?\$\{focusRingClass\}/,
+      "AgentsTab.tsx terminal pane selector must include rounded corners, responsive min-height, hover feedback, motionClasses.color, and focusRingClass",
+    );
+
+    // 9. Repo-wide import guards: reject direct nsh/base Input (except allowlisted borderless Composer.tsx)
+    // and reject direct nsh/base ResizablePanelGroup anywhere outside src/ui/.
+    async function collectSourceFiles(dirRel) {
+      const entries = await readdir(join(repoRoot, dirRel), { withFileTypes: true });
+      const files = [];
+      for (const entry of entries) {
+        const rel = dirRel === "." ? entry.name : `${dirRel}/${entry.name}`;
+        if (entry.isDirectory()) {
+          files.push(...await collectSourceFiles(rel));
+        } else if (entry.isFile() && /\.(?:ts|tsx)$/.test(entry.name)) {
+          files.push(rel);
+        }
+      }
+      return files;
+    }
+
+    const guardedFiles = ["App.tsx", ...(await collectSourceFiles("src"))].filter(
+      (rel) => !rel.startsWith("src/ui/"),
+    );
+    const ALLOWLISTED_RAW_INPUT_FILES = new Set(["src/components/Composer.tsx"]);
+    const rawNshBaseImportRe = /import\s*\{([\s\S]*?)\}\s*from\s*["']nsh\/base["']/g;
+
+    for (const rel of guardedFiles) {
+      const content = await readSrc(rel);
+      for (const match of content.matchAll(rawNshBaseImportRe)) {
+        const importedSpecifiers = match[1];
+        if (!ALLOWLISTED_RAW_INPUT_FILES.has(rel)) {
+          assert.doesNotMatch(
+            importedSpecifiers,
+            /\bInput\b/,
+            `${rel} must not import Input directly from "nsh/base"; use FormField/FormInput or src/ui/input.tsx`,
+          );
+        }
+        assert.doesNotMatch(
+          importedSpecifiers,
+          /\bResizablePanelGroup\b/,
+          `${rel} must not import ResizablePanelGroup directly from "nsh/base"; use SplitPanelGroup from src/ui`,
+        );
+      }
+    }
   });
 });
 
@@ -3449,8 +3974,8 @@ async function startStaticServer(t, appRoot) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const { port } = server.address();
-  const get = (path, headers = {}) => new Promise((resolve, reject) => {
-    const req = httpRequest({ host: "127.0.0.1", port, path, method: "GET", headers }, (res) => {
+  const send = (method, path, headers = {}) => new Promise((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path, method, headers }, (res) => {
       const chunks = [];
       res.on("data", (chunk) => chunks.push(chunk));
       res.on("end", () => {
@@ -3461,7 +3986,8 @@ async function startStaticServer(t, appRoot) {
     req.on("error", reject);
     req.end();
   });
-  return { get };
+  const get = (path, headers = {}) => send("GET", path, headers);
+  return { get, send };
 }
 
 describe("Static asset precompressed sidecar containment", () => {
@@ -3546,6 +4072,212 @@ describe("Static asset precompressed sidecar containment", () => {
     assert.equal(gzRes.headers["content-encoding"], "gzip");
     assert.equal(gzRes.headers["content-length"], String(validGz.length));
     assert.equal(gunzipSync(gzRes.raw).toString("utf8"), validText);
+  });
+
+  it("emits weak ETags, handles If-None-Match 304 (weak comparison, *, comma lists), and uses encoding-specific ETags", async (t) => {
+    const appRoot = await tempDirectory(t, "static-etag");
+    const htmlContent = "<!doctype html><html><body>hello-etag</body></html>";
+    const jsContent = "export const value = 'hello-js-etag';\n".repeat(40);
+    const jsBr = brotliCompressSync(Buffer.from(jsContent));
+    const jsGz = gzipSync(Buffer.from(jsContent));
+
+    await writeFile(join(appRoot, "index.html"), htmlContent);
+    await writeFile(join(appRoot, "app.js"), jsContent);
+    await writeFile(join(appRoot, "app.js.br"), jsBr);
+    await writeFile(join(appRoot, "app.js.gz"), jsGz);
+
+    const { get, send } = await startStaticServer(t, appRoot);
+
+    // HTML 200 emits weak ETag, no-cache, CSP, and security headers
+    const html200 = await get("/");
+    assert.equal(html200.status, 200);
+    assert.match(html200.headers.etag ?? "", /^W\/"\d+-\d+"$/);
+    assert.equal(html200.headers["cache-control"], "no-cache");
+    assert.equal(html200.headers.vary, "Accept-Encoding");
+    assert.equal(html200.headers["content-security-policy"], "default-src 'self'");
+    assert.equal(html200.headers["x-content-type-options"], "nosniff");
+    assert.equal(html200.headers["x-frame-options"], "DENY");
+    assert.equal(html200.headers["referrer-policy"], "no-referrer");
+    assert.equal(html200.body, htmlContent);
+
+    // Exact weak ETag match -> 304 with no body, preserving CSP and security headers
+    const html304 = await get("/", { "If-None-Match": html200.headers.etag });
+    assert.equal(html304.status, 304);
+    assert.equal(html304.raw.length, 0);
+    assert.equal(html304.headers.etag, html200.headers.etag);
+    assert.equal(html304.headers["cache-control"], "no-cache");
+    assert.equal(html304.headers.vary, "Accept-Encoding");
+    assert.equal(html304.headers["content-security-policy"], "default-src 'self'");
+    assert.equal(html304.headers["x-content-type-options"], "nosniff");
+    assert.equal(html304.headers["x-frame-options"], "DENY");
+    assert.equal(html304.headers["referrer-policy"], "no-referrer");
+
+    // RFC 9110 weak comparison: strong-form ETag matches weak ETag
+    const strongForm = html200.headers.etag.slice(2);
+    const html304Strong = await get("/index.html", { "If-None-Match": strongForm });
+    assert.equal(html304Strong.status, 304);
+    assert.equal(html304Strong.raw.length, 0);
+
+    // Wildcard '*' and comma-separated ETag lists
+    const html304Star = await get("/index.html", { "If-None-Match": "*" });
+    assert.equal(html304Star.status, 304);
+    const html304List = await get("/index.html", { "If-None-Match": `W/"1-2", ${html200.headers.etag}, "3-4"` });
+    assert.equal(html304List.status, 304);
+
+    // Non-matching ETag returns 200 with full body
+    const htmlMiss = await get("/index.html", { "If-None-Match": 'W/"999999-1"' });
+    assert.equal(htmlMiss.status, 200);
+    assert.equal(htmlMiss.body, htmlContent);
+
+    // HEAD request returns 200 with ETag and no body, and 304 on matching If-None-Match
+    const head200 = await send("HEAD", "/index.html");
+    assert.equal(head200.status, 200);
+    assert.equal(head200.raw.length, 0);
+    assert.equal(head200.headers.etag, html200.headers.etag);
+    assert.equal(head200.headers["content-length"], String(Buffer.byteLength(htmlContent)));
+    const head304 = await send("HEAD", "/index.html", { "If-None-Match": html200.headers.etag });
+    assert.equal(head304.status, 304);
+    assert.equal(head304.raw.length, 0);
+
+    // Encoding-specific ETags for identity, gzip, and br
+    const jsIdentity = await get("/app.js");
+    const jsGzip = await get("/app.js", { "Accept-Encoding": "gzip" });
+    const jsBrotli = await get("/app.js", { "Accept-Encoding": "gzip, deflate, br" });
+    assert.equal(jsIdentity.status, 200);
+    assert.equal(jsIdentity.headers["content-encoding"], undefined);
+    assert.equal(jsGzip.status, 200);
+    assert.equal(jsGzip.headers["content-encoding"], "gzip");
+    assert.equal(jsBrotli.status, 200);
+    assert.equal(jsBrotli.headers["content-encoding"], "br");
+    assert.notEqual(jsIdentity.headers.etag, jsGzip.headers.etag);
+    assert.notEqual(jsIdentity.headers.etag, jsBrotli.headers.etag);
+    assert.notEqual(jsGzip.headers.etag, jsBrotli.headers.etag);
+    assert.match(jsBrotli.headers.etag ?? "", /^W\/"\d+-\d+-br"$/);
+    assert.match(jsGzip.headers.etag ?? "", /^W\/"\d+-\d+-gzip"$/);
+
+    // Matching br ETag -> 304 without CSP (non-HTML)
+    const jsBr304 = await get("/app.js", {
+      "Accept-Encoding": "gzip, deflate, br",
+      "If-None-Match": jsBrotli.headers.etag,
+    });
+    assert.equal(jsBr304.status, 304);
+    assert.equal(jsBr304.raw.length, 0);
+    assert.equal(jsBr304.headers.etag, jsBrotli.headers.etag);
+    assert.equal(jsBr304.headers["cache-control"], "public, max-age=31536000, immutable");
+    assert.equal(jsBr304.headers["content-security-policy"], undefined);
+
+    // Stale gzip ETag sent with Accept-Encoding: br, gzip must NOT falsely 304
+    const jsCrossEncoding = await get("/app.js", {
+      "Accept-Encoding": "br, gzip",
+      "If-None-Match": jsGzip.headers.etag,
+    });
+    assert.equal(jsCrossEncoding.status, 200);
+    assert.equal(jsCrossEncoding.headers["content-encoding"], "br");
+    assert.equal(jsCrossEncoding.headers.etag, jsBrotli.headers.etag);
+    assert.equal(brotliDecompressSync(jsCrossEncoding.raw).toString("utf8"), jsContent);
+  });
+
+  it("avoids per-request realpath calls after indexing, rejects escaping symlinks, and preserves error/missing-file handling", async (t) => {
+    const base = await tempDirectory(t, "static-index-regression");
+    const appRoot = join(base, "app");
+    const outsideDir = join(base, "outside");
+    await Promise.all([mkdir(appRoot), mkdir(outsideDir)]);
+
+    const secretPath = join(outsideDir, "secret.txt");
+    await writeFile(secretPath, "SECRET_OUTSIDE");
+    await writeFile(join(appRoot, "index.html"), "<html>ok</html>");
+    await writeFile(join(appRoot, "vanishing.txt"), "here-today-gone-tomorrow");
+    await symlink(secretPath, join(appRoot, "escape.txt"));
+    await symlink(secretPath, join(appRoot, "index.html.br"));
+
+    const realpathSpy = t.mock.method(fsPromises, "realpath");
+    const { get, send } = await startStaticServer(t, appRoot);
+
+    // First request triggers one-time indexing
+    const first = await get("/", { "Accept-Encoding": "br, gzip" });
+    assert.equal(first.status, 200);
+    assert.equal(first.headers["content-encoding"], undefined);
+    assert.equal(first.body, "<html>ok</html>");
+    const callsAfterIndex = realpathSpy.mock.callCount();
+    assert.ok(callsAfterIndex > 0, "expected realpath calls during initial indexing");
+
+    // Subsequent requests must not invoke realpath at all
+    for (let i = 0; i < 15; i += 1) {
+      const res = await get("/", { "Accept-Encoding": "br, gzip" });
+      assert.equal(res.status, 200);
+      const res304 = await get("/", { "Accept-Encoding": "br, gzip", "If-None-Match": first.headers.etag });
+      assert.equal(res304.status, 304);
+    }
+    assert.equal((await get("/escape.txt")).status, 404);
+    assert.equal((await get("/missing.js")).status, 404);
+    assert.equal((await get("/../outside/secret.txt")).status, 403);
+    assert.equal((await get("/%E0%A4%A")).status, 400);
+    assert.equal((await send("POST", "/")).status, 405);
+    assert.equal(
+      realpathSpy.mock.callCount(),
+      callsAfterIndex,
+      "serveStatic should not call realpath on requests after indexing",
+    );
+
+    // If a cached file disappears from disk before streaming, return 404 cleanly without crashing
+    await rm(join(appRoot, "vanishing.txt"));
+    const vanished = await get("/vanishing.txt");
+    assert.equal(vanished.status, 404);
+    const stillAlive = await get("/");
+    assert.equal(stillAlive.status, 200);
+  });
+});
+
+describe("Build-time static asset precompression", () => {
+  it("generates .br and .gz sidecars for compressible files >= 1024B and skips small, excluded, or incompressible files", async (t) => {
+    const outDir = await tempDirectory(t, "build-precompress");
+    const nested = join(outDir, "assets");
+    await mkdir(nested, { recursive: true });
+
+    const htmlBody = "<!doctype html><html><body>" + "<p>forge-nsh</p>".repeat(120) + "</body></html>";
+    const jsBody = "export const msg = 'compressible-javascript-payload';\n".repeat(40);
+    const cssBody = ".panel { display: flex; gap: 8px; }\n".repeat(50);
+    const smallJs = "console.log('small');";
+    const fakePng = Buffer.alloc(4096, 0x41);
+    const incompressibleWasm = randomBytes(4096);
+
+    await Promise.all([
+      writeFile(join(outDir, "index.html"), htmlBody),
+      writeFile(join(nested, "app.js"), jsBody),
+      writeFile(join(nested, "styles.css"), cssBody),
+      writeFile(join(nested, "tiny.js"), smallJs),
+      writeFile(join(nested, "logo.png"), fakePng),
+      writeFile(join(nested, "random.wasm"), incompressibleWasm),
+    ]);
+
+    const summary = await precompressDirectory(outDir);
+    assert.equal(summary.brotli, 3);
+    assert.equal(summary.gzip, 3);
+
+    for (const [relPath, original] of [
+      ["index.html", htmlBody],
+      ["assets/app.js", jsBody],
+      ["assets/styles.css", cssBody],
+    ]) {
+      const brBuf = await readFile(join(outDir, `${relPath}.br`));
+      const gzBuf = await readFile(join(outDir, `${relPath}.gz`));
+      assert.ok(brBuf.length < Buffer.byteLength(original), `${relPath}.br should be smaller than original`);
+      assert.ok(gzBuf.length < Buffer.byteLength(original), `${relPath}.gz should be smaller than original`);
+      assert.equal(brotliDecompressSync(brBuf).toString("utf8"), original);
+      assert.equal(gunzipSync(gzBuf).toString("utf8"), original);
+    }
+
+    // Small, excluded, and incompressible files must not produce sidecars
+    for (const absent of [
+      "assets/tiny.js.br",
+      "assets/tiny.js.gz",
+      "assets/logo.png.br",
+      "assets/logo.png.gz",
+      "assets/random.wasm.br",
+      "assets/random.wasm.gz",
+    ]) {
+      await assert.rejects(() => stat(join(outDir, absent)), { code: "ENOENT" });
+    }
   });
 });
 
@@ -6206,6 +6938,372 @@ describe("ChangesTab bounded git footer, typed busy state, and TerminalPane scop
 
     // TerminalDock.tsx: single reused TerminalPane instance preserved in single-pane mode
     assert.match(terminalDockSrc, /<TerminalPane\s+paneId=\{zoomedId\(\) \?\? primaryId\(\)!\}/);
+  });
+});
+
+describe("Super Agent settings validation, draft cleanup, and offline guards", () => {
+  let superAgentModPromise;
+  let mockStoreState;
+
+  function loadSuperAgentModule() {
+    if (!superAgentModPromise) {
+      function createSignal(initial) {
+        let value = initial;
+        const read = () => value;
+        read.set = (next) => {
+          value = next;
+        };
+        read.update = (updater) => {
+          value = updater(value);
+        };
+        return read;
+      }
+
+      mockStoreState = {
+        coreSettings: createSignal(undefined),
+        settingsWritable: createSignal(true),
+        workspace: createSignal("/repo/workspace"),
+        saveCalls: [],
+        saveImpl: async (input) => {
+          const current = mockStoreState.coreSettings() ?? {
+            theme: "system",
+            defaultPermission: "workspace",
+            requestTimeoutMs: 60000,
+            contextBudgetChars: 100000,
+            agentProfiles: [],
+          };
+          if (input?.settings?.superAgent) {
+            const sa = input.settings.superAgent;
+            const next = {
+              ...current,
+              superAgent: {
+                enabled: sa.enabled,
+                workspace: sa.workspace,
+                routerProfileId: sa.routerProfileId,
+                workerProfileId: sa.workerProfileId,
+                maxWorkers: sa.maxWorkers,
+                workItems: sa.workItems,
+                github: sa.github
+                  ? {
+                      login: sa.github.login,
+                      repos: sa.github.repos,
+                      webhook: sa.github.webhook,
+                      hasWebhookSecret: Boolean(sa.github.webhookSecret || current.superAgent?.github?.hasWebhookSecret),
+                    }
+                  : undefined,
+                board: sa.board
+                  ? {
+                      url: sa.board.url,
+                      projectId: sa.board.projectId,
+                      accountable: sa.board.accountable,
+                      hasToken: Boolean(sa.board.token || current.superAgent?.board?.hasToken),
+                    }
+                  : undefined,
+              },
+            };
+            mockStoreState.coreSettings.set(next);
+            return next;
+          }
+          return current;
+        },
+      };
+
+      const nshVirtualUrl = "data:text/javascript;base64," + Buffer.from(`
+        export function signal(initial) {
+          let value = initial;
+          const read = () => value;
+          read.set = (next) => { value = next; };
+          read.update = (fn) => { value = fn(value); };
+          return read;
+        }
+        export function computed(fn) { return () => fn(); }
+        export function batch(fn) { return fn(); }
+      `).toString("base64");
+
+      globalThis.__superAgentTestStore = mockStoreState;
+      const storeVirtualUrl = "data:text/javascript;base64," + Buffer.from(`
+        const s = globalThis.__superAgentTestStore;
+        export const coreSettings = s.coreSettings;
+        export const settingsWritable = s.settingsWritable;
+        export const workspace = s.workspace;
+        export async function saveSettings(input) {
+          s.saveCalls.push(input);
+          return s.saveImpl(input);
+        }
+      `).toString("base64");
+
+      const hooks = registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (context.parentURL?.includes("/src/settings/")) {
+            if (specifier === "nsh") return { url: nshVirtualUrl, shortCircuit: true };
+            if (specifier === "../store") return { url: storeVirtualUrl, shortCircuit: true };
+            if (
+              specifier.startsWith(".") &&
+              !specifier.endsWith(".ts") &&
+              !specifier.endsWith(".tsx") &&
+              !specifier.endsWith(".js") &&
+              !specifier.endsWith(".mjs")
+            ) {
+              return nextResolve(`${specifier}.ts`, context);
+            }
+          }
+          return nextResolve(specifier, context);
+        },
+      });
+
+      superAgentModPromise = import("../src/settings/super-agent.ts").finally(() => {
+        hooks.deregister();
+      });
+    }
+    return superAgentModPromise;
+  }
+
+  function baseSettings(overrides = {}) {
+    return {
+      theme: "system",
+      defaultPermission: "workspace",
+      requestTimeoutMs: 60000,
+      contextBudgetChars: 100000,
+      agentProfiles: [
+        {
+          id: "sa-router",
+          name: "Router",
+          description: "Routes events",
+          whenToUse: "Always",
+          instructions: "Route events",
+          enabled: true,
+          isolation: "shared",
+          permission: "workspace",
+          revision: 1,
+        },
+      ],
+      superAgent: {
+        enabled: false,
+        workspace: "/repo/workspace",
+        routerProfileId: "sa-router",
+        workerProfileId: "sa-worker",
+        maxWorkers: 2,
+        workItems: { backend: "local" },
+        github: {
+          login: "octocat",
+          repos: ["owner/repo"],
+          webhook: { port: 8787 },
+          hasWebhookSecret: true,
+        },
+        ...overrides,
+      },
+    };
+  }
+
+  it("blocks save on invalid maxWorkers, webhookPort, and role IDs without reverting draft values", async () => {
+    const mod = await loadSuperAgentModule();
+    try {
+      mockStoreState.saveCalls.length = 0;
+      mockStoreState.settingsWritable.set(true);
+      const initial = baseSettings();
+      mockStoreState.coreSettings.set(initial);
+      mod.adoptSuperAgentSettings(initial, true);
+
+      const invalidCases = [
+        { maxWorkers: "0", webhookPort: "8787" },
+        { maxWorkers: "-3", webhookPort: "8787" },
+        { maxWorkers: "65", webhookPort: "8787" },
+        { maxWorkers: "2.5", webhookPort: "8787" },
+        { maxWorkers: "abc", webhookPort: "8787" },
+        { maxWorkers: "", webhookPort: "8787" },
+        { maxWorkers: "2", webhookPort: "0" },
+        { maxWorkers: "2", webhookPort: "-80" },
+        { maxWorkers: "2", webhookPort: "65536" },
+        { maxWorkers: "2", webhookPort: "80.5" },
+        { maxWorkers: "2", webhookPort: "port" },
+        { maxWorkers: "2", webhookPort: "" },
+      ];
+
+      for (const tc of invalidCases) {
+        mod.updateSuperAgentDraft({
+          maxWorkers: tc.maxWorkers,
+          webhookPort: tc.webhookPort,
+          routerProfileId: "sa-router",
+          workerProfileId: "sa-worker",
+        });
+        const ok = await mod.saveSuperAgentConfig();
+        assert.equal(ok, false, `Expected save failure for ${JSON.stringify(tc)}`);
+        assert.equal(mockStoreState.saveCalls.length, 0, "Invalid values must not call saveSettings");
+        assert.equal(mod.superAgentConfigStatus().state, "error");
+        assert.ok(mod.superAgentValidation().length >= 1);
+        assert.equal(mod.superAgentDraft().maxWorkers, tc.maxWorkers, "Typed maxWorkers must not be reverted");
+        assert.equal(mod.superAgentDraft().webhookPort, tc.webhookPort, "Typed webhookPort must not be reverted");
+        if (tc.maxWorkers !== "2") {
+          assert.ok(mod.superAgentFieldErrors().maxWorkers, `Expected field error for maxWorkers=${tc.maxWorkers}`);
+        }
+        if (tc.webhookPort !== "8787") {
+          assert.ok(mod.superAgentFieldErrors().webhookPort, `Expected field error for webhookPort=${tc.webhookPort}`);
+        }
+      }
+
+      // Multiple simultaneous errors populate both ValidationList and each field error.
+      mod.updateSuperAgentDraft({
+        routerProfileId: "9invalid",
+        workerProfileId: "bad id!",
+        maxWorkers: "99",
+        webhookPort: "70000",
+      });
+      assert.equal(await mod.saveSuperAgentConfig(), false);
+      assert.equal(mod.superAgentValidation().length, 4);
+      assert.ok(mod.superAgentFieldErrors().routerProfileId);
+      assert.ok(mod.superAgentFieldErrors().workerProfileId);
+      assert.ok(mod.superAgentFieldErrors().maxWorkers);
+      assert.ok(mod.superAgentFieldErrors().webhookPort);
+      assert.equal(mockStoreState.saveCalls.length, 0);
+
+      // Editing clears validation errors and resets error status to idle.
+      mod.updateSuperAgentDraft({
+        routerProfileId: "sa-router",
+        workerProfileId: "sa-worker",
+        maxWorkers: "4",
+        webhookPort: "9090",
+      });
+      assert.deepEqual(mod.superAgentValidation(), []);
+      assert.deepEqual(mod.superAgentFieldErrors(), {});
+      assert.equal(mod.superAgentConfigStatus().state, "idle");
+
+      // Valid values save cleanly and preserve wire schema.
+      assert.equal(await mod.saveSuperAgentConfig(), true);
+      assert.equal(mockStoreState.saveCalls.length, 1);
+      assert.equal(mockStoreState.saveCalls[0].settings.superAgent.maxWorkers, 4);
+      assert.equal(mockStoreState.saveCalls[0].settings.superAgent.github.webhook.port, 9090);
+      assert.equal(mod.superAgentConfigStatus().state, "saved");
+      assert.equal(mod.superAgentConfigDirty(), false);
+    } finally {
+      mod.resetSuperAgentDraft();
+    }
+  });
+
+  it("resets config draft without wiping an open role draft and clears role dirty state on collapse", async () => {
+    const mod = await loadSuperAgentModule();
+    try {
+      mockStoreState.saveCalls.length = 0;
+      mockStoreState.settingsWritable.set(true);
+      const initial = baseSettings();
+      mockStoreState.coreSettings.set(initial);
+      mod.adoptSuperAgentSettings(initial, true);
+
+      // Edit both config (including write-only secrets) and role draft.
+      mod.updateSuperAgentDraft({
+        maxWorkers: "8",
+        webhookSecret: "new-secret",
+        boardToken: "new-token",
+      });
+      mod.toggleAgentProfileDraft();
+      mod.updateAgentProfileDraft({
+        id: "reviewer",
+        name: "Code Reviewer",
+        instructions: "Review PRs",
+      });
+      assert.equal(mod.superAgentConfigDirty(), true);
+      assert.equal(mod.agentProfileDirty(), true);
+      assert.equal(mod.superAgentDirty(), true);
+
+      // Config footer reset restores config & clears secrets but preserves open role draft.
+      mod.resetSuperAgentConfigDraft();
+      assert.equal(mod.superAgentConfigDirty(), false);
+      assert.equal(mod.superAgentDraft().maxWorkers, "2");
+      assert.equal(mod.superAgentDraft().webhookSecret, "");
+      assert.equal(mod.superAgentDraft().boardToken, "");
+      assert.equal(mod.agentProfileDraft().open, true);
+      assert.equal(mod.agentProfileDraft().id, "reviewer");
+      assert.equal(mod.agentProfileDirty(), true);
+      assert.equal(mod.superAgentDirty(), true);
+
+      // Collapsing the role form clears hidden dirty edits so settings close sees clean state.
+      mod.toggleAgentProfileDraft();
+      assert.equal(mod.agentProfileDraft().open, false);
+      assert.equal(mod.agentProfileDraft().id, "");
+      assert.equal(mod.agentProfileDraft().name, "");
+      assert.equal(mod.agentProfileDirty(), false);
+      assert.equal(mod.superAgentDirty(), false);
+
+      // Reopening starts with a fresh clean draft.
+      mod.toggleAgentProfileDraft();
+      assert.equal(mod.agentProfileDraft().open, true);
+      assert.equal(mod.agentProfileDraft().id, "");
+      assert.equal(mod.agentProfileDirty(), false);
+    } finally {
+      mod.resetSuperAgentDraft();
+    }
+  });
+
+  it("blocks config and role mutations when offline or busy and separates role status feedback", async () => {
+    const mod = await loadSuperAgentModule();
+    try {
+      mockStoreState.saveCalls.length = 0;
+      const initial = baseSettings();
+      mockStoreState.coreSettings.set(initial);
+      mod.adoptSuperAgentSettings(initial, true);
+
+      // Offline guard blocks saveSuperAgentConfig, saveAgentProfile, removeAgentProfile.
+      mockStoreState.settingsWritable.set(false);
+      mod.updateSuperAgentDraft({ maxWorkers: "4" });
+      assert.equal(await mod.saveSuperAgentConfig(), false);
+      assert.equal(
+        await mod.saveAgentProfile({
+          id: "reviewer",
+          name: "Reviewer",
+          description: "Desc",
+          whenToUse: "Desc",
+          instructions: "Check",
+          isolation: "worktree",
+          permission: "workspace",
+        }),
+        false,
+      );
+      assert.equal(await mod.removeAgentProfile("sa-router"), false);
+      assert.equal(mockStoreState.saveCalls.length, 0);
+
+      // Invalid role ID sets agentProfileStatus & agentProfileFieldErrors without touching config status.
+      mockStoreState.settingsWritable.set(true);
+      assert.equal(
+        await mod.saveAgentProfile({
+          id: "1bad-role",
+          name: "Bad",
+          description: "Desc",
+          whenToUse: "Desc",
+          instructions: "Check",
+          isolation: "worktree",
+          permission: "workspace",
+        }),
+        false,
+      );
+      assert.equal(mod.agentProfileStatus().state, "error");
+      assert.ok(mod.agentProfileFieldErrors().id);
+      assert.equal(mod.superAgentConfigStatus().state, "idle");
+    } finally {
+      mockStoreState.settingsWritable.set(true);
+      mod.resetSuperAgentDraft();
+    }
+  });
+
+  it("wires SuperAgentSettings.tsx with shared validation, SaveStatusLine, SegmentedControl, numeric keyboardType, and offline guards", async () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const src = await readFile(join(repoRoot, "src/components/settings/SuperAgentSettings.tsx"), "utf8");
+
+    assert.doesNotMatch(src, /controlHeightClass/);
+    assert.doesNotMatch(src, /superAgentError/);
+    assert.doesNotMatch(src, /superAgentNotice/);
+    assert.match(src, /<ValidationList\s+errors=\{superAgentValidation\(\)\}\s*\/>/);
+    assert.match(src, /<SaveStatusLine\s+status=\{agentProfileStatus\(\)\}\s*\/>/);
+    assert.match(src, /<SaveStatusLine[\s\S]*?status=\{superAgentConfigStatus\(\)\}[\s\S]*?idleText=\{superAgentConfigDirty\(\) \? "有未保存更改" : ""\}/);
+    assert.match(src, /onPress=\{\(\) => resetSuperAgentConfigDraft\(\)\}/);
+    assert.match(src, /disabled=\{!superAgentConfigDirty\(\) \|\| disabled\(\)\}/);
+    assert.match(src, /const disabled = \(\) => !settingsWritable\(\) \|\| superAgentBusy\(\);/);
+    assert.match(src, /<Switch[\s\S]*?disabled=\{disabled\(\)\}/);
+    assert.equal((src.match(/<SegmentedControl\b/g) ?? []).length, 3, "Expected 3 SegmentedControl usages (isolation, permission, backend)");
+    assert.equal((src.match(/keyboardType="numeric"/g) ?? []).length, 2, "Expected numeric keyboardType on maxWorkers and webhookPort");
+    assert.match(src, /error=\{superAgentFieldErrors\(\)\.maxWorkers\}/);
+    assert.match(src, /error=\{superAgentFieldErrors\(\)\.webhookPort\}/);
+    assert.match(src, /error=\{superAgentFieldErrors\(\)\.routerProfileId\}/);
+    assert.match(src, /error=\{superAgentFieldErrors\(\)\.workerProfileId\}/);
+    assert.match(src, /error=\{agentProfileFieldErrors\(\)\.id\}/);
   });
 });
 

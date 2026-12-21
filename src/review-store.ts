@@ -582,13 +582,16 @@ export async function removeRepoWorktree(worktreePath: string): Promise<boolean>
   if (!worktreePath || gitActionBusy()) return false;
   activeGitAction.set("remove-worktree");
   gitActionError.set(undefined);
+  gitActionMessage.set(undefined);
   try {
     await gitRemoveWorktree({ worktreePath, repoRoot });
-    gitActionMessage.set(`已移除工作树 ${worktreePath.split("/").pop() ?? worktreePath}`);
+    const msg = `已移除工作树 ${worktreePath.split("/").pop() ?? worktreePath}`;
+    gitActionMessage.set(msg);
+    showToast(msg, { tone: "primary" });
     await refreshGitForActive({ includeDeferred: true, fresh: true });
     return true;
   } catch (error) {
-    gitActionError.set(errorText(error));
+    handleGitActionError(error);
     return false;
   } finally {
     activeGitAction.set(null);
@@ -1015,6 +1018,84 @@ export async function loadWorkspaceDirectory(dirPath?: string, asRoot = false): 
     if (epoch === filesListEpoch && filesListSeqByDir.get(dirKey) === seq) {
       lastError.set(errorText(error));
     }
+  } finally {
+    endFilesLoading();
+  }
+}
+
+export async function loadWorkspaceDirectories(dirPaths: readonly string[]): Promise<void> {
+  const uniqueDirs: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of dirPaths) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    uniqueDirs.push(trimmed);
+  }
+  if (uniqueDirs.length === 0) return;
+
+  const ctx = untracked(() => {
+    const id = activeSessionId();
+    const fallbackRoot = activeCheckoutPath();
+    const useGateway = !id || isPtyThread(id) || connectionState() !== "online";
+    return { id, fallbackRoot, useGateway };
+  });
+  if (ctx.useGateway && !ctx.fallbackRoot) return;
+
+  const epoch = filesListEpoch;
+  const requests = uniqueDirs.map((dir) => {
+    const seq = (filesListSeqByDir.get(dir) ?? 0) + 1;
+    filesListSeqByDir.set(dir, seq);
+    return { dir, seq };
+  });
+
+  beginFilesLoading();
+  try {
+    const settled = await Promise.allSettled(
+      requests.map(({ dir }) =>
+        ctx.useGateway
+          ? gatewayListFiles({ rootPath: ctx.fallbackRoot!, dirPath: dir })
+          : client.rpc<WorkspaceDirectoryListingDto>("listWorkspaceEntries", {
+              sessionId: ctx.id!,
+              path: dir,
+            }),
+      ),
+    );
+    const stillCurrentEpoch = untracked(
+      () => epoch === filesListEpoch && activeSessionId() === ctx.id,
+    );
+    if (!stillCurrentEpoch) return;
+
+    const merged: Record<string, readonly WorkspaceFileEntryDto[]> = {};
+    let hasUpdates = false;
+    let firstActiveError: unknown;
+
+    for (let i = 0; i < settled.length; i += 1) {
+      const outcome = settled[i]!;
+      const { dir, seq } = requests[i]!;
+      if (filesListSeqByDir.get(dir) !== seq) continue;
+      if (outcome.status === "fulfilled") {
+        merged[outcome.value.path] = outcome.value.entries;
+        hasUpdates = true;
+      } else if (firstActiveError === undefined) {
+        firstActiveError = outcome.reason;
+      }
+    }
+
+    if (!hasUpdates && firstActiveError === undefined) return;
+    untracked(() => {
+      batch(() => {
+        if (hasUpdates) {
+          fileEntriesByDir.set({
+            ...fileEntriesByDir(),
+            ...merged,
+          });
+        }
+        if (firstActiveError !== undefined) {
+          lastError.set(errorText(firstActiveError));
+        }
+      });
+    });
   } finally {
     endFilesLoading();
   }

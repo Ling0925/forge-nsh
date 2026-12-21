@@ -1,5 +1,5 @@
 import { effect, horizontalSizeClass, type InputRef, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Button as BaseButton, Input } from "nsh/base";
+import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS, ariaRemoveFolder } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { compactPath, errorText } from "../format";
@@ -21,7 +21,7 @@ import {
 } from "../store";
 import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
-import { Badge, Button, Checkbox, Heading, Icon, ModalDialog, restoreFocus, scheduleFocus } from "../ui";
+import { Badge, Button, Checkbox, FormField, FormInput, Heading, Icon, ModalDialog, restoreFocus, scheduleFocus } from "../ui";
 
 function slugifyProjectId(name: string): string {
   const cleaned = name
@@ -37,6 +37,8 @@ function slugifyProjectId(name: string): string {
 const PROJECT_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 
 type BrowseTarget = "primary" | "additional" | undefined;
+type ProjectFieldErrorKey = "name" | "projectId" | "primaryWorkspace" | "additionalFolder";
+type ProjectFieldErrors = Partial<Record<ProjectFieldErrorKey, string>>;
 
 export function ProjectDialog() {
   const name = signal("");
@@ -47,6 +49,16 @@ export function ProjectDialog() {
   const additionalFolders = signal<readonly string[]>([]);
   const extraInput = signal("");
   const localError = signal<string | undefined>();
+  const fieldErrors = signal<ProjectFieldErrors>({});
+
+  const clearFieldError = (field: ProjectFieldErrorKey) => {
+    const current = fieldErrors();
+    if (current[field] !== undefined) {
+      const next = { ...current };
+      delete next[field];
+      fieldErrors.set(next);
+    }
+  };
 
   // Inline directory browser (avoids nested modal dialogs).
   const browseTarget = signal<BrowseTarget>(undefined);
@@ -76,6 +88,7 @@ export function ProjectDialog() {
     confirmDelete.set(false);
     deleteMemory.set(false);
     localError.set(undefined);
+    fieldErrors.set({});
     extraInput.set("");
 
     if (existing) {
@@ -139,18 +152,19 @@ export function ProjectDialog() {
     const trimmed = raw.trim();
     if (!trimmed) return;
     if (!trimmed.startsWith("/")) {
-      localError.set("附加目录必须为绝对路径（以 / 开头）。");
+      fieldErrors.set({ ...fieldErrors(), additionalFolder: "附加目录必须为绝对路径（以 / 开头）。" });
       return;
     }
     if (trimmed === primaryWorkspace().trim()) {
-      localError.set("附加目录不能与主工作区重复。");
+      fieldErrors.set({ ...fieldErrors(), additionalFolder: "附加目录不能与主工作区重复。" });
       return;
     }
     if (additionalFolders().includes(trimmed)) {
+      clearFieldError("additionalFolder");
       extraInput.set("");
       return;
     }
-    localError.set(undefined);
+    clearFieldError("additionalFolder");
     additionalFolders.set([...additionalFolders(), trimmed]);
     extraInput.set("");
   };
@@ -165,6 +179,7 @@ export function ProjectDialog() {
     if (!currentPath || !target) return;
     if (target === "primary") {
       primaryWorkspace.set(currentPath);
+      clearFieldError("primaryWorkspace");
       if (additionalFolders().includes(currentPath)) {
         additionalFolders.set(additionalFolders().filter((item) => item !== currentPath));
       }
@@ -183,18 +198,21 @@ export function ProjectDialog() {
     const trimmedPrimary = primaryWorkspace().trim();
     const trimmedDesc = description().trim();
 
+    const nextErrors: ProjectFieldErrors = {};
     if (!trimmedName) {
-      localError.set("请输入项目名称。");
-      return;
+      nextErrors.name = "请输入项目名称。";
     }
     if (!PROJECT_ID_RE.test(trimmedId)) {
-      localError.set("项目标识必须以小写字母开头，仅允许小写字母、数字、下划线或连字符。");
-      return;
+      nextErrors.projectId = "项目标识必须以小写字母开头，仅允许小写字母、数字、下划线或连字符。";
     }
     if (!trimmedPrimary.startsWith("/")) {
-      localError.set("主工作区路径必须为绝对目录路径。");
+      nextErrors.primaryWorkspace = "主工作区路径必须为绝对目录路径。";
+    }
+    if (Object.keys(nextErrors).length > 0) {
+      fieldErrors.set(nextErrors);
       return;
     }
+    fieldErrors.set({});
 
     const existing = existingProject();
     try {
@@ -377,58 +395,83 @@ export function ProjectDialog() {
           </If>
 
           <View class={isRegular() ? "flex-row gap-3" : "flex-col gap-3"}>
-            <View class="min-w-0 flex-1 gap-1.5">
-              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">项目名称</Text>
-              <Input
-                ref={(el) => { nameInputRef = el; }}
-                autoFocus
-                value={name()}
-                onChange={(event) => {
-                  name.set(event.value);
-                  if (!isEditing() && !idTouched()) {
-                    projectId.set(slugifyProjectId(event.value));
-                  }
-                }}
-                placeholder="例如：支付平台"
-                accessibilityLabel={ARIA_LABELS.projectName}
-                class={`${controlHeightClass()} rounded-(--radius) border border-input bg-background px-3 py-1.5 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
-              />
-            </View>
-            <View class="min-w-0 flex-1 gap-1.5">
-              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">
-                项目标识 {isEditing() ? "（不可修改）" : ""}
-              </Text>
-              <Input
-                value={projectId()}
-                disabled={isEditing()}
-                onChange={(event) => {
-                  idTouched.set(true);
-                  projectId.set(event.value.toLowerCase());
-                }}
-                placeholder="例如 payments-platform"
-                accessibilityLabel={ARIA_LABELS.projectId}
-                class={`${controlHeightClass()} rounded-(--radius) border border-input bg-background px-3 py-1.5 font-mono text-[13px] leading-5 text-foreground placeholder:text-dim-foreground disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-ring`}
-              />
-            </View>
+            <FormField
+              id="project-name"
+              label="项目名称"
+              required
+              error={fieldErrors().name}
+              class="min-w-0 flex-1"
+            >
+              {(field) => (
+                <FormInput
+                  ref={(el) => { nameInputRef = el; }}
+                  autoFocus
+                  value={name()}
+                  invalid={field.invalid()}
+                  required={field.required()}
+                  labelledBy={field.labelId}
+                  describedBy={field.describedBy()}
+                  onChange={(event) => {
+                    name.set(event.value);
+                    clearFieldError("name");
+                    if (!isEditing() && !idTouched()) {
+                      projectId.set(slugifyProjectId(event.value));
+                      clearFieldError("projectId");
+                    }
+                  }}
+                  placeholder="例如：支付平台"
+                  accessibilityLabel={ARIA_LABELS.projectName}
+                />
+              )}
+            </FormField>
+            <FormField
+              id="project-id"
+              label={`项目标识${isEditing() ? "（不可修改）" : ""}`}
+              required={!isEditing()}
+              error={fieldErrors().projectId}
+              class="min-w-0 flex-1"
+            >
+              {(field) => (
+                <FormInput
+                  value={projectId()}
+                  disabled={isEditing()}
+                  invalid={field.invalid()}
+                  required={field.required()}
+                  labelledBy={field.labelId}
+                  describedBy={field.describedBy()}
+                  onChange={(event) => {
+                    idTouched.set(true);
+                    projectId.set(event.value.toLowerCase());
+                    clearFieldError("projectId");
+                  }}
+                  placeholder="例如 payments-platform"
+                  accessibilityLabel={ARIA_LABELS.projectId}
+                  class="font-mono disabled:opacity-60"
+                />
+              )}
+            </FormField>
           </View>
 
-          <View class="gap-1.5">
-            <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">项目简介（可选）</Text>
-            <Input
-              value={description()}
-              onChange={(event) => description.set(event.value)}
-              placeholder="简要描述该项目的职责范围…"
-              accessibilityLabel={ARIA_LABELS.projectDescription}
-              class={`${controlHeightClass()} rounded-(--radius) border border-input bg-background px-3 py-1.5 text-[13px] leading-5 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
-            />
-          </View>
+          <FormField id="project-description" label="项目简介（可选）">
+            {(field) => (
+              <FormInput
+                value={description()}
+                labelledBy={field.labelId}
+                describedBy={field.describedBy()}
+                onChange={(event) => description.set(event.value)}
+                placeholder="简要描述该项目的职责范围…"
+                accessibilityLabel={ARIA_LABELS.projectDescription}
+              />
+            )}
+          </FormField>
 
           <View class="gap-1.5">
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">
-                主工作区（核心仓库根目录）
-              </Text>
-              <If when={canBrowse()}>
+            <FormField
+              id="project-primary-workspace"
+              label="主工作区（核心仓库根目录）"
+              required
+              error={fieldErrors().primaryWorkspace}
+              headerAction={canBrowse() ? (
                 <Button
                   ref={(el) => { primaryBrowseButtonRef = el; }}
                   variant="ghost"
@@ -436,15 +479,25 @@ export function ProjectDialog() {
                   label="浏览…"
                   onPress={() => void openBrowser("primary")}
                 />
-              </If>
-            </View>
-            <Input
-              value={primaryWorkspace()}
-              onChange={(event) => primaryWorkspace.set(event.value)}
-              placeholder="/workspace/primary-repo"
-              accessibilityLabel={ARIA_LABELS.primaryWorkspace}
-              class={`${controlHeightClass()} rounded-(--radius) border border-input bg-background px-3 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
-            />
+              ) : undefined}
+            >
+              {(field) => (
+                <FormInput
+                  value={primaryWorkspace()}
+                  invalid={field.invalid()}
+                  required={field.required()}
+                  labelledBy={field.labelId}
+                  describedBy={field.describedBy()}
+                  onChange={(event) => {
+                    primaryWorkspace.set(event.value);
+                    clearFieldError("primaryWorkspace");
+                  }}
+                  placeholder="/workspace/primary-repo"
+                  accessibilityLabel={ARIA_LABELS.primaryWorkspace}
+                  class="font-mono text-[12px] leading-4"
+                />
+              )}
+            </FormField>
             <If when={allWorkspaces().length > 0 && canBrowse()}>
               <Scroll horizontal contentClass="flex-row gap-1.5">
                 <Each of={allWorkspaces()} key={(ws) => `prim:${ws}`}>
@@ -455,6 +508,7 @@ export function ProjectDialog() {
                         selected={active()}
                         onPress={() => {
                           primaryWorkspace.set(ws());
+                          clearFieldError("primaryWorkspace");
                           if (additionalFolders().includes(ws())) {
                             additionalFolders.set(additionalFolders().filter((item) => item !== ws()));
                           }
@@ -475,11 +529,12 @@ export function ProjectDialog() {
           </View>
 
           <View class="gap-2">
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground tabular-nums">
-                附加目录 ({additionalFolders().length})
-              </Text>
-              <If when={canBrowse()}>
+            <FormField
+              id="project-additional-folder"
+              label={`附加目录 (${additionalFolders().length})`}
+              error={fieldErrors().additionalFolder}
+              class="gap-2"
+              headerAction={canBrowse() ? (
                 <Button
                   ref={(el) => { additionalBrowseButtonRef = el; }}
                   variant="ghost"
@@ -488,56 +543,66 @@ export function ProjectDialog() {
                   label="浏览目录…"
                   onPress={() => void openBrowser("additional")}
                 />
-              </If>
-            </View>
-
-            <If when={additionalFolders().length > 0}>
-              <View>
-                <Each of={additionalFolders()} key={(folder) => folder}>
-                  {(folder, index) => (
-                    <View class={`flex-row items-center justify-between gap-2 px-1 py-2 ${index() > 0 ? "border-t border-border-subtle" : ""}`}>
-                      <View class="min-w-0 flex-1 gap-0.5">
-                        <Text class="text-[12px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-                          {workspaceDisplayName(folder())}
-                        </Text>
-                        <Text class="font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-                          {compactPath(folder(), 48)}
-                        </Text>
-                      </View>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        class="shrink-0"
-                        onPress={() => removeAdditionalFolder(folder())}
-                        accessibilityLabel={ariaRemoveFolder(folder())}
-                        tooltip="移除目录"
-                      >
-                        <Icon name="close" size="xs" tone="muted" />
-                      </Button>
+              ) : undefined}
+            >
+              {(field) => (
+                <View class="gap-2">
+                  <If when={additionalFolders().length > 0}>
+                    <View>
+                      <Each of={additionalFolders()} key={(folder) => folder}>
+                        {(folder, index) => (
+                          <View class={`flex-row items-center justify-between gap-2 px-1 py-2 ${index() > 0 ? "border-t border-border-subtle" : ""}`}>
+                            <View class="min-w-0 flex-1 gap-0.5">
+                              <Text class="text-[12px] font-medium leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                                {workspaceDisplayName(folder())}
+                              </Text>
+                              <Text class="font-mono text-[12px] leading-4 text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+                                {compactPath(folder(), 48)}
+                              </Text>
+                            </View>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              class="shrink-0"
+                              onPress={() => removeAdditionalFolder(folder())}
+                              accessibilityLabel={ariaRemoveFolder(folder())}
+                              tooltip="移除目录"
+                            >
+                              <Icon name="close" size="xs" tone="muted" />
+                            </Button>
+                          </View>
+                        )}
+                      </Each>
                     </View>
-                  )}
-                </Each>
-              </View>
-            </If>
+                  </If>
 
-            <View class="flex-row items-center gap-2">
-              <Input
-                value={extraInput()}
-                onChange={(event) => extraInput.set(event.value)}
-                onSubmit={() => addAdditionalFolder(extraInput())}
-                placeholder="输入绝对路径（按 Enter 添加）"
-                accessibilityLabel={ARIA_LABELS.addFolder}
-                class={`${controlHeightClass()} min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-3 py-1.5 font-mono text-[12px] leading-4 text-foreground placeholder:text-dim-foreground focus-visible:outline-2 focus-visible:outline-ring`}
-              />
-              <Button
-                variant="secondary"
-                size="xs"
-                icon="plus"
-                label="添加"
-                disabled={!extraInput().trim()}
-                onPress={() => addAdditionalFolder(extraInput())}
-              />
-            </View>
+                  <View class="flex-row items-center gap-2">
+                    <FormInput
+                      value={extraInput()}
+                      invalid={field.invalid()}
+                      labelledBy={field.labelId}
+                      describedBy={field.describedBy()}
+                      onChange={(event) => {
+                        extraInput.set(event.value);
+                        clearFieldError("additionalFolder");
+                      }}
+                      onSubmit={() => addAdditionalFolder(extraInput())}
+                      placeholder="输入绝对路径（按 Enter 添加）"
+                      accessibilityLabel={ARIA_LABELS.addFolder}
+                      class="min-w-0 flex-1 font-mono text-[12px] leading-4"
+                    />
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      icon="plus"
+                      label="添加"
+                      disabled={!extraInput().trim()}
+                      onPress={() => addAdditionalFolder(extraInput())}
+                    />
+                  </View>
+                </View>
+              )}
+            </FormField>
 
             <If when={quickAdditionalCandidates().length > 0}>
               <Scroll horizontal contentClass="flex-row gap-1.5">
