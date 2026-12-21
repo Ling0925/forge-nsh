@@ -28,7 +28,7 @@ import {
 } from "./git-client";
 import {
   allAttentionPanes,
-  authState,
+  authPhase,
   blockedPaneForThread,
   checkAuthAndAutoPair,
   closePane,
@@ -2541,7 +2541,7 @@ function bindComposerPersistence(): void {
   effect(() => {
     composerText();
     recentPrompts();
-    if (!bootStarted) return;
+    if (!localHydrated) return;
     schedulePersistComposerDrafts();
   });
 }
@@ -4240,7 +4240,9 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
 let reconnectTimer: number | undefined;
 let reconnectAttempt = 0;
 let reconnectInFlight: Promise<boolean> | undefined;
-let bootStarted = false;
+let localHydrated = false;
+let localHydrationInFlight: Promise<void> | undefined;
+let bootInFlight: Promise<void> | undefined;
 let networkLifecycleBound = false;
 
 function nextReconnectDelayMs(): number {
@@ -4406,12 +4408,14 @@ function bindNetworkLifecycle(): void {
     socketState.set("offline");
   });
   win?.window?.addEventListener?.("online", () => {
+    if (authPhase() !== "ready") return;
     void reconnectNow();
   });
   win?.window?.addEventListener?.("resize", syncViewportFromWindow);
   win?.window?.visualViewport?.addEventListener?.("resize", syncViewportFromWindow);
   win?.document?.addEventListener?.("visibilitychange", () => {
     if (win.document?.visibilityState !== "visible") return;
+    if (authPhase() !== "ready") return;
     if (connectionState() !== "online" || socketState() !== "live") {
       void reconnectNow();
     } else {
@@ -4455,53 +4459,66 @@ function bindFleetSync(): void {
   });
 }
 
+async function ensureLocalHydrated(): Promise<void> {
+  if (localHydrated) return;
+  if (localHydrationInFlight) return localHydrationInFlight;
+  const run = (async () => {
+    await Promise.all([hydrateFleetMeta(), hydrateComposerState()]);
+    for (const dir of registeredWorkspaces()) {
+      if (dir) void fleetAllowWorkspace(dir).catch(() => {});
+    }
+    localHydrated = true;
+  })().finally(() => {
+    localHydrationInFlight = undefined;
+  });
+  localHydrationInFlight = run;
+  return run;
+}
+
 export async function boot(): Promise<void> {
   syncRuntimeThemePreset(themePreset());
   bindFleetSync();
   bindNetworkLifecycle();
   bindComposerPersistence();
-  if (bootStarted && connectionState() === "online") return;
-  const authed = await checkAuthAndAutoPair();
-  if (!authed) {
-    if (authState().required && !authState().authenticated) {
+  if (localHydrated && connectionState() === "online") return;
+  if (bootInFlight) return bootInFlight;
+  const run = (async () => {
+    const authed = await checkAuthAndAutoPair();
+    if (!authed) {
+      connectionState.set("offline");
+      if (authPhase() === "pairing_required" || authPhase() === "error") {
+        return;
+      }
+      scheduleReconnect();
       return;
     }
-    connectionState.set("offline");
-    scheduleReconnect();
-    return;
+    await ensureLocalHydrated();
+    if (connectionState() === "online") return;
+    await reconnect({ forceFull: true });
+  })().finally(() => {
+    bootInFlight = undefined;
+  });
+  bootInFlight = run;
+  return run;
+}
+
+export async function resumeAfterPairing(): Promise<boolean> {
+  syncRuntimeThemePreset(themePreset());
+  bindFleetSync();
+  bindNetworkLifecycle();
+  bindComposerPersistence();
+  if (!localHydrated) {
+    await boot();
+    return connectionState() === "online";
   }
-  if (bootStarted) return;
-  bootStarted = true;
-  await Promise.all([hydrateFleetMeta(), hydrateComposerState()]);
-  for (const dir of registeredWorkspaces()) {
-    if (dir) void fleetAllowWorkspace(dir).catch(() => {});
+  reconnectAttempt = 0;
+  if (reconnectTimer !== undefined) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
   }
-  connectionState.set("connecting");
-  try {
-    const info = await client.connect();
-    batch(() => {
-      connectInfo.set(info);
-      if (!workspace()) workspace.set(info.workspace);
-      connectionState.set("online");
-      lastCursor.set(info.cursor);
-    });
-    openEventStream(info.cursor);
-    connectFleetEvents();
-    await Promise.all([
-      refreshThreadMeta(),
-      refreshPtyState(),
-      refreshProjects(),
-      refreshSessions(),
-      syncHostState(),
-      refreshCoreConfig(),
-    ]);
-    void refreshSuperAgent();
-  } catch (error) {
-    bootStarted = false;
-    connectionState.set("offline");
-    lastError.set(errorText(error));
-    scheduleReconnect();
-  }
+  lastError.set(undefined);
+  reconnectFleetEventsNow(true);
+  return reconnect({ forceFull: true });
 }
 
 export const activeSnapshotLoading = computed(() => {
