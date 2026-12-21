@@ -79,11 +79,14 @@ Forge NSH Control Plane（scripts/forge-nsh.mjs + server/）
   └─ 反向代理 /api/* & /api/events ──▶ Forge Core 子进程（--multi-workspace，127.0.0.1）
 ```
 
+- **静态压缩与接口响应**：生产静态托管自动按 `Accept-Encoding` 优先提供预压缩的 `.br` / `.gz` sidecar 文件（`scripts/forge-nsh.mjs`）；控制面 JSON API 响应在客户端支持且响应体达到阈值时自动启用 `gzip` 压缩（`server/control-routes.mjs`）。
+- **WebSocket 增量重放**：`/api/fleet/events` 支持基于 `cursor` 参数的历史事件增量补发，`/api/pty/ws` 支持基于 `offset` 参数的 RingBuffer 终端输出增量回放，降低断线重连时的全量同步开销。
+- **内置 MCP 与并发多路复用**：服务启动后自动向 Forge Core 注册内置 `forge-orchestrator` stdio MCP Server；`scripts/ctl.mjs` 通过长连接在 `.forge-nsh/control.sock` 上并发多路复用 JSON-RPC / MCP `tools/call` 请求。
 - `vendor/forge-core` 是固定提交的 Git submodule，本仓不修改其源码。
 
 ## 快速开始
 
-要求：Node 22.23.x、pnpm 11.18+、Python 3（标准库 PTY）、已安装的 `nsh` 0.7.1。
+要求：Node >=22.23.1 (<23)、pnpm 11.18+、Python 3（标准库 PTY）、已安装的 `nsh` 0.7.1。
 
 ```sh
 git submodule update --init --recursive
@@ -98,21 +101,43 @@ npm stop           # 停止网关 + Forge Core + NSH Dev
 
 ```sh
 npm run check                        # NSH / TypeScript 静态检查
-npm test                             # 运行后端探测器、鉴权与 FleetStore 单元测试
+npm test                             # 运行 scripts/test-unit.mjs 中的 17 组后端单元测试套件
 npm run build                        # 构建 Core + 打包生产 Web 站点
 npm run dev                          # 前台热重载模式
+npm run ctl -- ping                  # 检测 control.sock 连通性（支持 --socket / FORGE_NSH_CONTROL_SOCKET）
 npm run ctl -- pane ls               # 通过 control.sock 查看活跃终端窗格
 npm run ctl -- pane spawn --cmd "..." # 编程式拉起后台终端
 npm run ctl -- git status            # 查询当前工作区 Git 状态
 npm run ctl -- mcp                   # 以标准 stdio MCP Server 模式运行
 ```
 
-常用环境变量与参数：`--host` / `FORGE_NSH_HOST`、`--port` / `FORGE_NSH_PORT`、`--workspace` / `FORGE_NSH_WORKSPACE`、`--dev` / `FORGE_NSH_DEV=1`、`--single-workspace`、`--no-pairing` / `FORGE_NSH_NO_PAIRING=1`、`FORGE_HOME`。
+测试与 CI 工作流：
+
+- **前端测试脚本（6 组）**：`scripts/test-frontend-composer.mjs`、`scripts/test-frontend-confirmations.mjs`、`scripts/test-frontend-review.mjs`、`scripts/test-frontend-transcript.mjs`、`scripts/test-frontend-triage.mjs` 与 `scripts/test-frontend-unit.mjs`；其中 `scripts/test-frontend-unit.mjs` 依赖已构建的 `vendor/forge-core`，其余纯 TS 套件可通过 `node --test` 直接运行。
+- **GitHub Actions**：`.github/workflows/ci.yml` 包含 `backend-tests`（`npm test`）、`frontend-tests`（独立运行 `composer` / `review` / `transcript` / `triage` 4 组前端套件）与 `syntax-check`（`.mjs`、`pty_bridge.py` 及 JSON 配置校验）三个作业；`.github/workflows/auto-merge.yml` 为非草稿 PR 自动开启 squash auto-merge。
+
+常用 CLI 参数与环境变量：
+
+| 参数 | 环境变量 | 说明 |
+| --- | --- | --- |
+| `--host` | `FORGE_NSH_HOST` | 监听主机地址（默认主局域网 IPv4） |
+| `--port` | `FORGE_NSH_PORT` | 监听端口（默认 `21888`，范围 `1024..65535`） |
+| `--workspace` | `FORGE_NSH_WORKSPACE` | 默认工作区目录 |
+| `--run-dir` | `FORGE_NSH_RUN_DIR` | 运行时目录（默认 `./.forge-nsh`） |
+| `--forge-home` | `FORGE_HOME` | Forge Core 数据与配置目录（默认 `<run-dir>/home`） |
+| `--dev` | `FORGE_NSH_DEV=1` | 启用 `nsh dev` 热重载反代模式 |
+| `--single-workspace` | `FORGE_NSH_SINGLE_WORKSPACE=1` | 禁用 Forge Core 多工作区模式 |
+| `--super-agent` | `FORGE_NSH_SUPER_AGENT=1` | 启动时启用超级代理模式 |
+| `--no-pairing` | `FORGE_NSH_NO_PAIRING=1` | 关闭局域网配对鉴权 |
+| `--trust-proxy-tls` | `FORGE_NSH_TRUST_PROXY_TLS=1` | 信任反代 `X-Forwarded-Proto: https` 以签发 `Secure` Cookie |
+| `--public-origin` | `FORGE_NSH_PUBLIC_ORIGIN` | 声明公网/反代访问 Origin（启用后强制配对并加入 Origin/CSP 白名单） |
+| `--socket` | `FORGE_NSH_CONTROL_SOCKET` | 指定 `scripts/ctl.mjs` 连接的 `control.sock` 路径 |
 
 ## 安全说明
 
-- 本机回环（`127.0.0.1`）默认免配对；
-- 监听局域网 IP 时默认启用**一次性配对链接 / 6 位配对码**，兑换 `HttpOnly; SameSite=Strict` 会话 Cookie（可在 `Settings → Security` 管理与吊销全部设备）；
+- 本机回环（`127.0.0.1`、`::1`、`localhost`）默认免配对；**但配置了 `--public-origin` 或 `FORGE_NSH_PUBLIC_ORIGIN` 时回环免配对不生效**，仍会强制要求配对鉴权；
+- 监听局域网 IP 或启用公网 Origin 时默认启用**一次性配对链接 / 6 位配对码**，兑换 `HttpOnly; SameSite=Strict` 会话 Cookie（可在 `设置 → 安全与配对` 管理与吊销全部设备），并内置按 IP 滑动窗口限流（触发 `429` 与 `Retry-After`）及全局连续失败自动轮换配对凭据；
+- 运行时加固：`.forge-nsh/` 运行目录强制 `0700` 权限，`control.sock` 绑定时使用 `0177` umask 并设为 `0600`，`service.log` 为 `0600` 权限且不写入配对密钥（仅写入 `0600` 权限的 `service.pid`）；外部链接校验仅放行 `http:` / `https:` 协议；静态文件与 `.br`/`.gz` sidecar 均经 `realpath` 根目录边界校验；托管 Git Worktree 清理受叶子路径深度与 `realpath` 双重约束；PTY 进程与项目脚本执行均通过严格校验后的 `argv` 参数数组启动（校验 `package.json` / `Makefile` 脚本名，避免 shell 注入）；
 - 如需跨网远程访问，请通过 Tailscale / WireGuard / HTTPS 反向代理接入，勿将明文 HTTP 直接暴露公网。
 
 日志与运行文件位于 `./.forge-nsh/`（不会提交至 Git）。
