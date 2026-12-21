@@ -1,5 +1,4 @@
 import {
-  Clipboard,
   colorScheme,
   computed,
   effect,
@@ -34,11 +33,11 @@ import {
   composerModelOverride,
   composerRunMode,
   connectInfo,
+  copyActiveSessionMarkdown,
   coreSettings,
   createSession,
   createThread,
   effectivePermission,
-  exportActiveSessionMarkdown,
   fleetCounts,
   focusComposer,
   forkSession,
@@ -648,8 +647,7 @@ export function CommandPalette() {
       const activeId = activeSessionId();
       if (activeId) void forkSession(activeId);
     } else if (id === "action:export-md") {
-      const md = exportActiveSessionMarkdown();
-      if (md) void Clipboard.writeText(md);
+      void copyActiveSessionMarkdown();
     } else if (id.startsWith("model:")) {
       const model = id.slice("model:".length);
       composerModelOverride.set(model);

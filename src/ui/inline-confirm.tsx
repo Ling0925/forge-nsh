@@ -42,6 +42,7 @@ export interface InlineConfirmProps {
   cancelAccessibilityLabel?: string;
   tooltip?: string;
   triggerTooltip?: string;
+  surface?: "default" | "terminal";
   class?: string;
   triggerClass?: string;
 }
@@ -145,6 +146,8 @@ export function InlineConfirm(props: InlineConfirmProps) {
     return size === "icon" ? "xs" : size;
   };
 
+  const isTerminalSurface = () => props.surface === "terminal";
+
   return (
     <If
       when={isArmed()}
@@ -159,7 +162,11 @@ export function InlineConfirm(props: InlineConfirmProps) {
           disabled={isDisabled()}
           accessibilityLabel={props.triggerAccessibilityLabel ?? props.accessibilityLabel}
           tooltip={props.triggerTooltip ?? props.tooltip}
-          class={`shrink-0 ${props.triggerClass ?? ""}`}
+          class={`shrink-0 ${
+            isTerminalSurface()
+              ? "enabled:hover:bg-terminal-border enabled:active:bg-terminal-border"
+              : ""
+          } ${props.triggerClass ?? ""}`}
           onPress={arm}
         >
           {props.triggerChildren !== undefined
@@ -179,19 +186,29 @@ export function InlineConfirm(props: InlineConfirmProps) {
           variant="ghost"
           size={resolvedConfirmSize()}
           label={props.cancelLabel ?? "取消"}
+          labelClass={isTerminalSurface() ? "text-terminal-fg group-hover:text-terminal-fg group-active:text-terminal-fg" : undefined}
           disabled={props.busy}
           accessibilityLabel={props.cancelAccessibilityLabel ?? props.cancelLabel ?? "取消"}
-          class="shrink-0"
+          class={
+            isTerminalSurface()
+              ? "shrink-0 border border-terminal-border bg-terminal-border/60 enabled:hover:bg-terminal-border enabled:active:bg-terminal-border"
+              : "shrink-0"
+          }
           onPress={handleCancel}
         />
         <Button
           variant={props.confirmVariant ?? "danger"}
           size={resolvedConfirmSize()}
           label={props.confirmLabel}
+          labelClass={isTerminalSurface() ? "text-primary-foreground" : undefined}
           busy={props.busy}
           disabled={isDisabled()}
           accessibilityLabel={props.confirmAccessibilityLabel ?? props.confirmLabel}
-          class="shrink-0"
+          class={
+            isTerminalSurface()
+              ? "shrink-0 border border-danger bg-danger enabled:hover:bg-danger/90 enabled:active:bg-danger/80"
+              : "shrink-0"
+          }
           onPress={confirm}
         />
       </View>

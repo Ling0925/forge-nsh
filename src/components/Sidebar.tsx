@@ -4,7 +4,7 @@ import { ARIA_LABELS, ariaQuickSettleThread, attentionLabelZh } from "../copy";
 import { summarizeSessionDiffCounts, workspaceDisplayName } from "../fleet";
 import { resolveEffectiveStageMode } from "../header-model";
 import type { SessionSummary } from "../protocol";
-import { closePane, focusPane, setStageMode, stageMode, standalonePanes } from "../pty-store";
+import { closePane, focusPane, isPaneBusy, setStageMode, stageMode, standalonePanes } from "../pty-store";
 import { gitThreadSummaries } from "../review-store";
 import { formatSidebarTime, getCarouselDotWindow, resolveCarouselMaxDots, type SidebarAttentionState, type WorkspaceCard } from "../sidebar-model";
 import {
@@ -29,6 +29,7 @@ import {
   isDispatcherSession,
   isPtyThread,
   isSessionPinned,
+  manualReconnecting,
   manualRefresh,
   navigateBack,
   navigateForward,
@@ -37,9 +38,8 @@ import {
   openPendingBoard,
   openProjectDialog,
   openSettings,
-  reconnectNow,
   removeWorkspace,
-  removeWorktreeForThread,
+  removeWorktreeTargetSessionId,
   renameTargetSessionId,
   selectSession,
   setActiveCarouselCardKey,
@@ -57,6 +57,7 @@ import {
   threadMetaFor,
   togglePinSession,
   toggleShowArchivedSessions,
+  triggerManualReconnect,
   viewportWidth,
   visibleSessions,
   workspaceBrowserOpen,
@@ -70,7 +71,7 @@ import {
   resolveWorkspaceCardDiffStat,
   type SidebarQuickFilterMode,
 } from "../triage-model";
-import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Disclosure, Icon, registerFocusTarget, RowContextMenu, SearchInput, SegmentedControl, StatusIndicator, StatusMessage } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Disclosure, Icon, InlineConfirm, registerFocusTarget, RowContextMenu, SearchInput, SegmentedControl, StatusIndicator, StatusMessage } from "../ui";
 
 function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   const att = attentionFor(session);
@@ -120,7 +121,7 @@ function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
       label: "移除工作树",
       icon: "trash",
       danger: true,
-      onSelect: () => void removeWorktreeForThread(session.id),
+      onSelect: () => removeWorktreeTargetSessionId.set(session.id),
     });
   }
   items.push({
@@ -290,7 +291,7 @@ function connectionDotClass(): string {
 }
 
 function connectionSummary(): string {
-  if (connectionState() !== "online") return "离线 · 点击重连";
+  if (connectionState() !== "online") return manualReconnecting() ? "正在重连…" : "离线 · 点击重连";
   if (socketState() !== "live") return "重连中";
   const counts = fleetCounts();
   if (counts.blocked > 0) return `在线 · ${counts.blocked} 待处理`;
@@ -304,6 +305,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
   const olderExpanded = signal(false);
   const filterQuery = signal("");
   const filterMode = signal<SidebarQuickFilterMode>("all");
+  const confirmClosePaneId = signal<string | undefined>();
   let commandPaletteBtnRef: ViewRef | undefined;
   let newThreadBtnRef: ViewRef | undefined;
   let pendingBoardBtnRef: ViewRef | undefined;
@@ -951,16 +953,27 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
                       {workspaceDisplayName(pane().cwd)}
                     </Text>
                   </BaseButton>
-                  <View class={canHover() ? `shrink-0 pr-1 ${intentRevealClass}` : "shrink-0 pr-1 opacity-100 pointer-events-auto"}>
-                    <Button
+                  <View
+                    class={
+                      confirmClosePaneId() === pane().id
+                        ? "shrink-0 pr-1 opacity-100 pointer-events-auto"
+                        : canHover() ? `shrink-0 pr-1 ${intentRevealClass}` : "shrink-0 pr-1 opacity-100 pointer-events-auto"
+                    }
+                  >
+                    <InlineConfirm
+                      armed={confirmClosePaneId() === pane().id}
+                      onArmedChange={(armed) => confirmClosePaneId.set(armed ? pane().id : undefined)}
                       variant="ghost"
                       size="icon"
-                      class={isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"}
-                      onPress={() => void closePane(pane().id)}
+                      confirmSize="xs"
+                      confirmLabel="确认关闭"
+                      busy={isPaneBusy(pane().id)}
+                      disabled={isPaneBusy(pane().id)}
                       accessibilityLabel={`关闭终端 ${pane().title}`}
-                    >
-                      <Icon name="close" size="xs" tone="muted" />
-                    </Button>
+                      triggerClass={isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"}
+                      triggerChildren={<Icon name="close" size="xs" tone="muted" />}
+                      onConfirm={() => void closePane(pane().id)}
+                    />
                   </View>
                 </View>
               )}
@@ -1010,9 +1023,11 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
       <View class="shrink-0 flex-row items-center justify-between gap-2 px-3 py-2">
         <BaseButton
           ref={(el) => { statusBarBtnRef = el; }}
+          disabled={connectionState() !== "online" && manualReconnecting()}
           onPress={() => {
             if (connectionState() !== "online") {
-              void reconnectNow();
+              if (manualReconnecting()) return;
+              void triggerManualReconnect();
               return;
             }
             if (fleetCounts().blocked > 0) {
