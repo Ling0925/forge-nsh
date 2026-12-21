@@ -16,6 +16,7 @@ import { focusRingClass, intentRevealClass, motionClasses, textClasses } from ".
 import {
   describeTool,
   formatDuration,
+  formatToolArgumentsPretty,
   type ToolChangeItem,
   type ToolExecutionItem,
   type ToolGroupTranscriptItem,
@@ -277,16 +278,20 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
     (props.call.command !== undefined && props.call.command.length > 0) ||
     props.call.commandResult !== undefined;
   const hasChanges = () => (props.call.changes?.length ?? 0) > 0;
+  const hasArguments = () =>
+    props.call.argumentsPretty !== undefined || props.call.argumentsRaw !== undefined;
   const hasDetails = () =>
     hasCommandEvidence() ||
     hasChanges() ||
-    props.call.argumentsPretty !== undefined ||
+    hasArguments() ||
     props.call.output !== undefined;
   const duration = () => formatDuration(props.call.durationMs);
   const totals = () => diffSummary(props.call.changes);
   const exitCode = () => props.call.commandResult?.exitCode;
   const showGenericInput = () =>
-    props.call.argumentsPretty !== undefined && !hasCommandEvidence();
+    hasArguments() && !hasCommandEvidence();
+  const formattedArguments = () =>
+    expanded() ? formatToolArgumentsPretty(props.call) : undefined;
   const showGenericOutput = () =>
     props.call.output !== undefined && props.call.commandResult === undefined;
   const fileTarget = () => extractToolFileTarget(props.call);
@@ -320,17 +325,17 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean }) {
                 </View>
               </If>
 
-              <If when={showGenericInput()}>
+              <If when={expanded() && showGenericInput()}>
                 <View class="group gap-1">
                   <View class="flex-row items-center justify-between gap-2">
                     <Text class={textClasses.label}>输入参数</Text>
                     <View class={`min-h-6 ${isRegular() ? intentRevealClass : ""}`}>
-                      <CopyButton text={props.call.argumentsPretty ?? ""} accessibilityLabel={ariaCopyToolInput(props.call.label)} />
+                      <CopyButton text={formattedArguments() ?? ""} accessibilityLabel={ariaCopyToolInput(props.call.label)} />
                     </View>
                   </View>
                   <View selectable class="rounded-(--radius) border border-code-border bg-code px-2.5 py-1.5">
                     <Text class="font-mono text-[12px] leading-5 text-muted-foreground selection:bg-selection">
-                      {props.call.argumentsPretty}
+                      {formattedArguments()}
                     </Text>
                   </View>
                 </View>

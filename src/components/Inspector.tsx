@@ -51,6 +51,7 @@ import {
 } from "../store";
 import { focusRingClass, motionClasses, textClasses } from "../theme";
 import { Button } from "../ui/button";
+import { Heading } from "../ui/heading";
 import { Icon, type IconName } from "../ui/icon";
 import { Tab, TabPanel, Tabs } from "../ui/tabs";
 import { AgentsTab } from "./review/AgentsTab";
@@ -60,9 +61,9 @@ import { FilesTab } from "./review/FilesTab";
 function Section(props: { title: string; children?: import("nsh").JSX.Element }) {
   return (
     <View class="gap-2" role="group">
-      <Text class="text-[12px] font-semibold leading-4 tracking-[-0.01em] text-foreground" role="header" accessibilityLevel={2}>
+      <Heading level={2} variant="section">
         {props.title}
-      </Text>
+      </Heading>
       <View class="gap-1.5">{props.children}</View>
     </View>
   );
@@ -404,50 +405,52 @@ export function Inspector(props: { compact?: boolean; closeButtonRef?: (ref: Vie
     <If when={inspectorOpen()}>
       <View class={props.compact ? "h-full w-full border-l border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}>
         <View class={`h-11 shrink-0 flex-row items-center justify-between gap-1 border-b border-border-subtle ${props.compact ? "px-2" : "px-3"}`} style={{ minHeight: 44 }}>
-          <Tabs
-            items={REVIEW_TABS}
-            activeId={reviewTab()}
-            onSelect={(id) => reviewTab.set(id)}
-            orientation="horizontal"
-            accessibilityLabel="审阅标签页"
-            getTabRef={(id) => tabRefs.get(id)}
-            containerClass="min-w-0 flex-1 flex-row items-center"
-            class="w-full flex-row items-center gap-0.5"
-            indicatorClass="bottom-0 h-[2px] bg-foreground"
-          >
-            {REVIEW_TABS.map((tab) => {
-              const active = () => reviewTab() === tab.id;
-              return (
-                <Tab
-                  ref={(el) => { tabRefs.set(tab.id, el); }}
-                  selected={active()}
-                  tabId={`review-tab-${tab.id}`}
-                  controls={`review-panel-${tab.id}`}
-                  accessibilityLabel={tabCountLabel(tab.id)}
-                  onPress={() => reviewTab.set(tab.id)}
-                  class={`group shrink-0 flex-row items-center rounded-(--radius) py-1 ${
-                    props.compact ? "gap-1 px-2" : "gap-1.5 px-2.5"
-                  } ${
-                    isRegular() ? "min-h-8" : "min-h-9"
-                  } ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
-                >
-                  <Icon
-                    name={tab.icon}
-                    size={tab.icon === "diff" ? "md" : "xs"}
-                    tone={active() ? "default" : tab.icon === "diff" ? "inherit" : "muted"}
-                  />
-                  <Text
-                    class={`text-[12px] leading-4 tabular-nums ${
-                      active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
-                    }`}
-                    style={{ numberOfLines: 1 }}
+          <Scroll horizontal class="min-w-0 flex-1" contentClass="flex-row items-center">
+            <Tabs
+              items={REVIEW_TABS}
+              activeId={reviewTab()}
+              onSelect={(id) => reviewTab.set(id)}
+              orientation="horizontal"
+              accessibilityLabel="审阅标签页"
+              getTabRef={(id) => tabRefs.get(id)}
+              containerClass="min-w-full flex-row items-center"
+              class="min-w-full flex-row items-center gap-0.5"
+              indicatorClass="bottom-0 h-[2px] bg-foreground"
+            >
+              {REVIEW_TABS.map((tab) => {
+                const active = () => reviewTab() === tab.id;
+                return (
+                  <Tab
+                    ref={(el) => { tabRefs.set(tab.id, el); }}
+                    selected={active()}
+                    tabId={`review-tab-${tab.id}`}
+                    controls={`review-panel-${tab.id}`}
+                    accessibilityLabel={tabCountLabel(tab.id)}
+                    onPress={() => reviewTab.set(tab.id)}
+                    class={`group shrink-0 flex-row items-center rounded-(--radius) py-1 ${
+                      props.compact ? "gap-1 px-2" : "gap-1.5 px-2.5"
+                    } ${
+                      isRegular() ? "min-h-8" : "min-h-9"
+                    } ${motionClasses.color} ${focusRingClass} hover:bg-surface-hover`}
                   >
-                    {tabCountLabel(tab.id)}
-                  </Text>
-                </Tab>
-              );
-            })}
-          </Tabs>
+                    <Icon
+                      name={tab.icon}
+                      size="xs"
+                      tone={active() ? "default" : tab.icon === "diff" ? "inherit" : "muted"}
+                    />
+                    <Text
+                      class={`text-[12px] leading-4 tabular-nums ${
+                        active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
+                      }`}
+                      style={{ numberOfLines: 1 }}
+                    >
+                      {tabCountLabel(tab.id)}
+                    </Text>
+                  </Tab>
+                );
+              })}
+            </Tabs>
+          </Scroll>
           <Button
             ref={(el) => props.closeButtonRef?.(el)}
             variant="ghost"

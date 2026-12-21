@@ -35,6 +35,36 @@ export function isGitRefreshFresh(guard: GitRefreshGuard): boolean {
   );
 }
 
+export function shouldRequestDiffPatch(input: {
+  inspectorOpen: boolean;
+  reviewTab: string;
+  changesSourceMode: string;
+  includePatch?: boolean;
+}): boolean {
+  if (input.includePatch !== undefined) return input.includePatch;
+  return input.inspectorOpen && input.reviewTab === "changes" && input.changesSourceMode !== "checkpoints";
+}
+
+export function canCoalesceGitRefresh(input: {
+  bypassCoalesce: boolean;
+  inFlightKey: string | undefined;
+  reqKey: string;
+  wantPatch: boolean;
+  inFlightIncludePatch: boolean;
+}): boolean {
+  if (input.bypassCoalesce || !input.inFlightKey || input.inFlightKey !== input.reqKey) {
+    return false;
+  }
+  return !input.wantPatch || input.inFlightIncludePatch;
+}
+
+export function needsDiffPatchUpgrade(input: {
+  isGitRepo?: boolean;
+  patchesLoaded: boolean;
+}): boolean {
+  return input.isGitRepo === true && !input.patchesLoaded;
+}
+
 export function formatSettledReason(reason: unknown): string {
   if (reason instanceof Error && reason.message.trim()) return reason.message.trim();
   if (typeof reason === "string" && reason.trim()) return reason.trim();
@@ -192,12 +222,34 @@ export function resolveHeaderDensity(headerWidth: number, isRegular: boolean): H
     };
   }
   return {
-    showWorkspacePrefix: width >= 480,
-    showTitleMinWidth: width >= 480,
-    showSeparateFilesButtons: width >= 440,
-    showDiffText: width >= 520,
-    showBranchText: width >= 560,
+    showSeparateFilesButtons: width >= 520,
+    showTitleMinWidth: width >= 560,
+    showDiffText: width >= 620,
+    showWorkspacePrefix: width >= 700,
+    showBranchText: width >= 760,
   };
+}
+
+export interface TerminalHeaderBudgetInput {
+  readonly paneWidth: number;
+  readonly hasFailedExit?: boolean;
+  readonly hasRestartButton?: boolean;
+  readonly hasSettleButton?: boolean;
+  readonly hasDockControls?: boolean;
+}
+
+/**
+ * Keeps TerminalPane secondary controls inside the compact overflow menu until
+ * the measured pane width fits the inline toolbar, conditional buttons, and a readable title.
+ */
+export function shouldUseCompactTerminalActions(input: TerminalHeaderBudgetInput): boolean {
+  const width = Number.isFinite(input.paneWidth) && input.paneWidth > 0 ? input.paneWidth : 0;
+  let requiredWidth = 720;
+  if (input.hasFailedExit) requiredWidth += 88;
+  if (input.hasRestartButton) requiredWidth += 68;
+  if (input.hasSettleButton) requiredWidth += 36;
+  if (input.hasDockControls) requiredWidth += 124;
+  return width < requiredWidth;
 }
 
 export interface ModalLayoutOptions {

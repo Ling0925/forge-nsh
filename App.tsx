@@ -81,9 +81,9 @@ import {
   workspace,
 } from "./src/store";
 import { focusRingClass, motionClasses } from "./src/theme";
-import { Button, ModalDrawer, TabPanel } from "./src/ui";
+import { applyDocumentLanguage, Button, focusLandmarkTarget, ModalDrawer, TabPanel } from "./src/ui";
 
-function CenterStage() {
+function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
   const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
   const isCompact = () => !layout().dockSidebar;
   const dockInspector = () => layout().dockInspector;
@@ -105,6 +105,13 @@ function CenterStage() {
   return (
     <View class="relative h-full min-w-0 flex-1 bg-background">
       <CenterHeader />
+      <View
+        ref={(el) => props.mainRef?.(el)}
+        role="main"
+        testID="workbench-main"
+        accessibilityLabel="工作台主内容"
+        class="min-h-0 flex-1"
+      >
       <If when={isCompact() && fleetCounts().blocked > 0}>
         <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-3 py-1">
           <BaseButton
@@ -183,6 +190,7 @@ function CenterStage() {
           </ResizablePanelGroup>
         </If>
       </TabPanel>
+      </View>
       <If when={dockInspector() && !inspectorOpen()}>
         <View class="pointer-events-none absolute bottom-0 right-0 top-11 z-10 justify-center">
           <BaseButton
@@ -206,6 +214,11 @@ function Workbench() {
   const dockInspector = () => layout().dockInspector;
   let compactSidebarCloseRef: ViewRef | undefined;
   let compactInspectorCloseRef: ViewRef | undefined;
+  let mainLandmarkRef: ViewRef | undefined;
+
+  const skipToMain = () => {
+    focusLandmarkTarget(mainLandmarkRef, "workbench-main");
+  };
 
   effect(() => {
     if (dockSidebar()) sidebarOpen.set(false);
@@ -407,7 +420,14 @@ function Workbench() {
       class="relative h-full w-full overflow-hidden bg-background"
       onLayout={(event) => setViewportWidth(Math.round(event.bounds.size.width))}
     >
-      <If when={dockSidebar()} else={<CenterStage />}>
+      <BaseButton
+        onPress={skipToMain}
+        accessibilityLabel="跳转到主内容"
+        class={`sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-2 focus:z-50 focus:flex-row focus:items-center focus:rounded-(--radius) focus:border focus:border-border focus:bg-surface-overlay focus:px-3 focus:py-2 ${motionClasses.color} ${focusRingClass}`}
+      >
+        <Text class="text-[13px] font-semibold leading-5 text-foreground">跳转到主内容</Text>
+      </BaseButton>
+      <If when={dockSidebar()} else={<CenterStage mainRef={(ref) => { mainLandmarkRef = ref; }} />}>
         <If
           when={dockInspector()}
           else={(
@@ -431,7 +451,7 @@ function Workbench() {
               </ResizablePanel>
 
               <ResizablePanel minSize={360}>
-                <CenterStage />
+                <CenterStage mainRef={(ref) => { mainLandmarkRef = ref; }} />
               </ResizablePanel>
             </ResizablePanelGroup>
           )}
@@ -456,7 +476,7 @@ function Workbench() {
             </ResizablePanel>
 
             <ResizablePanel minSize={360}>
-              <CenterStage />
+              <CenterStage mainRef={(ref) => { mainLandmarkRef = ref; }} />
             </ResizablePanel>
 
             <ResizablePanel
@@ -517,6 +537,8 @@ function Workbench() {
 }
 
 function App() {
+  // Declare primary Simplified Chinese document language for WCAG 2.2 SC 3.1.1 / H57.
+  applyDocumentLanguage("zh-CN");
   // Components run once in NSH; boot is idempotent and owned by the store.
   queueMicrotask(() => void boot());
   const needsPairing = () => authChecked() && authState().required && !authState().authenticated && !holdPairingGate();

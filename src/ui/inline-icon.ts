@@ -56,24 +56,38 @@ export function createInlineIconHostId(name: InlineIconName): string {
 }
 
 /** Mounts a real SVG inside its laid-out NSH host on the web. */
-export function mountInlineIcon(hostId: string, name: InlineIconName): void {
+export function mountInlineIcon(hostId: string, name: InlineIconName, glyphSize = 24): void {
   const globals = globalThis as unknown as { window?: InlineIconWindow; document?: InlineIconDocument };
   const webWindow = globals.window;
   const renderedDocument = webWindow?.parent?.document ?? webWindow?.document ?? globals.document;
   if (!renderedDocument) return;
   const host = renderedDocument.querySelector(`[data-testid="${hostId}"]`);
   if (!host) return;
+  const sizeAttr = String(glyphSize);
+  const sizePx = `${glyphSize}px`;
   const existing = host.querySelector(`svg[data-nsh-icon]`);
   if (existing) {
     if (existing.getAttribute("data-nsh-icon") === name) {
+      if (existing.getAttribute("width") !== sizeAttr) {
+        existing.setAttribute("width", sizeAttr);
+      }
+      if (existing.getAttribute("height") !== sizeAttr) {
+        existing.setAttribute("height", sizeAttr);
+      }
+      if (existing.style.width !== sizePx) {
+        existing.style.width = sizePx;
+      }
+      if (existing.style.height !== sizePx) {
+        existing.style.height = sizePx;
+      }
       return;
     }
     existing.remove();
   }
 
   const svg = renderedDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("width", "24");
-  svg.setAttribute("height", "24");
+  svg.setAttribute("width", sizeAttr);
+  svg.setAttribute("height", sizeAttr);
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
@@ -83,8 +97,8 @@ export function mountInlineIcon(hostId: string, name: InlineIconName): void {
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("data-nsh-icon", name);
   svg.style.display = "block";
-  svg.style.width = "24px";
-  svg.style.height = "24px";
+  svg.style.width = sizePx;
+  svg.style.height = sizePx;
   svg.style.flex = "none";
   svg.style.pointerEvents = "none";
   svg.innerHTML = INLINE_ICON_MARKUP[name];

@@ -5,7 +5,7 @@ import { aggregateSessionChanges, attentionDotClass, workspaceDisplayName } from
 import type { SessionSummary } from "../protocol";
 import { closePane, focusPane, setStageMode, stageMode, standalonePanes } from "../pty-store";
 import { gitThreadSummaries } from "../review-store";
-import { formatSidebarTime, getCarouselDotWindow, type SidebarAttentionState, type WorkspaceCard } from "../sidebar-model";
+import { formatSidebarTime, getCarouselDotWindow, resolveCarouselMaxDots, type SidebarAttentionState, type WorkspaceCard } from "../sidebar-model";
 import {
   activeCarouselCard,
   activeSessionId,
@@ -47,6 +47,7 @@ import {
   sidebarCollapsed,
   sidebarOpen,
   sidebarThreadGroups,
+  sidebarWidth,
   snapshots,
   snoozeSession,
   socketState,
@@ -54,6 +55,7 @@ import {
   threadMetaFor,
   togglePinSession,
   toggleShowArchivedSessions,
+  viewportWidth,
   visibleSessions,
   workspaceBrowserOpen,
   workspaceCards,
@@ -459,6 +461,13 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
     });
   };
 
+  const railWidth = signal(0);
+  const effectiveRailWidth = () =>
+    railWidth() > 0
+      ? railWidth()
+      : props.compact
+        ? Math.min(300, Math.round(viewportWidth() * 0.84))
+        : sidebarWidth();
   const cards = () => workspaceCards();
   const currentCard = () => activeCarouselCard();
   const cardDiffLabels = () =>
@@ -466,7 +475,8 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
   const dotWindow = () => {
     const all = cards();
     const current = currentCard();
-    return getCarouselDotWindow(all, current?.index ?? 0, 9);
+    const maxDots = resolveCarouselMaxDots(effectiveRailWidth(), { compact: props.compact });
+    return getCarouselDotWindow(all, current?.index ?? 0, maxDots);
   };
 
   const clearFilters = () => {
@@ -476,6 +486,10 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
 
   return (
     <View
+      onLayout={(event) => {
+        const w = Math.round(event.bounds.size.width);
+        if (w > 0 && w !== railWidth()) railWidth.set(w);
+      }}
       class={props.compact ? "h-full w-full border-r border-border-subtle bg-sidebar" : "h-full w-full bg-sidebar"}
       role="navigation"
       accessibilityLabel="工作区与会话导航"
@@ -495,7 +509,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
             accessibilityLabel={props.compact ? "关闭侧边栏" : "收起侧边栏"}
             tooltip={props.compact ? "关闭侧边栏" : "收起侧边栏 (⌘B)"}
           >
-            <Icon name="panel-left" size="md" tone="inherit" />
+            <Icon name="panel-left" size="sm" tone="inherit" />
           </Button>
           <Button
             variant="ghost"
@@ -506,7 +520,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
             accessibilityLabel="后退到上一个线程"
             tooltip="后退"
           >
-            <Icon name="chevron-left" size="md" tone="inherit" />
+            <Icon name="chevron-left" size="sm" tone="inherit" />
           </Button>
           <Button
             variant="ghost"

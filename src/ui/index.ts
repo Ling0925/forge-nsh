@@ -23,6 +23,7 @@ export { Disclosure, type DisclosureProps } from "./disclosure";
 export { ModalDrawer, type DrawerSide, type ModalDrawerProps } from "./drawer";
 export { EmptyState, type EmptyStateProps } from "./empty-state";
 export {
+  applyDocumentLanguage,
   captureFocusReturn,
   clearFocusRegistryForTests,
   createFocusReturnController,
@@ -30,6 +31,7 @@ export {
   createOverlayId,
   type FocusableRef,
   type FocusFallback,
+  focusLandmarkTarget,
   type FocusReturnController,
   type FocusScope,
   getTopOverlayId,
@@ -48,6 +50,13 @@ export {
   restoreScopedFocus,
   scheduleFocus,
 } from "./focus";
+export {
+  Heading,
+  type HeadingLevel,
+  type HeadingProps,
+  type HeadingTone,
+  type HeadingVariant,
+} from "./heading";
 export { Icon, type IconName, type IconProps, type IconSize, type IconTone } from "./icon";
 export { InlineConfirm, type InlineConfirmProps } from "./inline-confirm";
 export { Kbd, type KbdProps } from "./kbd";

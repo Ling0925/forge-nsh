@@ -52,6 +52,7 @@ import {
   hasRunnableShellBlock,
   isRunnableShellLanguage,
   normalizeRunnableCommand,
+  parseSafeHttpUrl,
 } from "../../transcript-actions";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
@@ -547,17 +548,20 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
               {(citation) => (
                 <BaseButton
                   onPress={() => {
-                    const url = citation().url;
-                    if (!url) return;
-                    void openUrl(url)
+                    const safeUrl = parseSafeHttpUrl(citation().url);
+                    if (!safeUrl) {
+                      showToast("不支持打开该链接协议", { tone: "danger" });
+                      return;
+                    }
+                    void openUrl(safeUrl)
                       .then((res) => {
                         if (!res.opened) {
-                          void Clipboard.writeText(url);
+                          void Clipboard.writeText(safeUrl);
                           showToast(`已复制链接：${citationLabel(citation())}`);
                         }
                       })
                       .catch(() => {
-                        void Clipboard.writeText(url);
+                        void Clipboard.writeText(safeUrl);
                         showToast(`已复制链接：${citationLabel(citation())}`);
                       });
                   }}

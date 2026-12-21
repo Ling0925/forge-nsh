@@ -33,6 +33,11 @@ export interface CommandResultSummary {
   previewTruncated?: boolean;
 }
 
+export interface ToolFileTargetArgs {
+  readonly path: string;
+  readonly line?: number;
+}
+
 export interface ToolExecutionItem {
   id: string;
   name: string;
@@ -41,6 +46,8 @@ export interface ToolExecutionItem {
   category: ToolCategory;
   summary: string;
   argumentsPretty?: string;
+  argumentsRaw?: string;
+  fileTargetArgs?: ToolFileTargetArgs;
   command?: string;
   cwd?: string;
   commandResult?: CommandResultSummary;
@@ -136,6 +143,18 @@ export type TranscriptItem =
 const PATH_KEYS = ["path", "file_path", "filePath", "target", "directory", "dir"] as const;
 const COMMAND_KEYS = ["command", "cmd", "argv"] as const;
 const TEXT_KEYS = ["query", "pattern", "regex", "url", "prompt", "name"] as const;
+const FILE_TOOL_NAMES = new Set([
+  "read_file",
+  "edit_file",
+  "patch_file",
+  "apply_patch",
+  "write_file",
+  "append_file",
+  "delete_file",
+  "lsp",
+]);
+const TOOL_FILE_PATH_KEYS = ["path", "file_path", "filePath", "target"] as const;
+const TOOL_FILE_LINE_KEYS = ["start_line", "startLine", "line", "offset"] as const;
 
 const TARGET_KEYS = [
   "path",
@@ -175,77 +194,113 @@ export function redactCommandArguments(command: readonly string[] = []): readonl
   });
 }
 
-export function extractToolActivity(call: ToolCall): { name: string; target: string } {
+function extractToolActivityFromParsed(name: string, parsed: unknown): { name: string; target: string } {
   let target = "";
-  try {
-    const parsed: unknown = JSON.parse(call.function.arguments);
-    if (typeof parsed === "object" && parsed !== null) {
-      const args = parsed as Record<string, unknown>;
-      if (call.function.name === "run_command" && Array.isArray(args.argv)) {
-        const argv = args.argv.filter((a): a is string => typeof a === "string");
-        target = oneLine(redactCommandArguments(argv).join(" "), 80);
-      } else if (call.function.name === "command_task") {
-        const action = typeof args.action === "string" ? args.action : "";
-        const id = typeof args.id === "string" ? args.id : "";
-        const shortTaskId = id ? `#${shortId(id, 8)}` : "";
-        target = [action, shortTaskId].filter(Boolean).join(" · ");
-      } else if (call.function.name === "web_search") {
-        if (typeof args.query === "string" && args.query) {
-          target = oneLine(args.query, 80);
-        } else if (Array.isArray(args.queries) && args.queries.length) {
-          target = oneLine(args.queries.filter((q): q is string => typeof q === "string").join("; "), 80);
-        } else if (typeof args.url === "string" && args.url) {
-          target = oneLine(args.url, 80);
-        } else if (typeof args.pattern === "string" && args.pattern) {
-          target = oneLine(args.pattern, 80);
+  if (typeof parsed === "object" && parsed !== null) {
+    const args = parsed as Record<string, unknown>;
+    if (name === "run_command" && Array.isArray(args.argv)) {
+      const argv = args.argv.filter((a): a is string => typeof a === "string");
+      target = oneLine(redactCommandArguments(argv).join(" "), 80);
+    } else if (name === "command_task") {
+      const action = typeof args.action === "string" ? args.action : "";
+      const id = typeof args.id === "string" ? args.id : "";
+      const shortTaskId = id ? `#${shortId(id, 8)}` : "";
+      target = [action, shortTaskId].filter(Boolean).join(" · ");
+    } else if (name === "web_search") {
+      if (typeof args.query === "string" && args.query) {
+        target = oneLine(args.query, 80);
+      } else if (Array.isArray(args.queries) && args.queries.length) {
+        target = oneLine(args.queries.filter((q): q is string => typeof q === "string").join("; "), 80);
+      } else if (typeof args.url === "string" && args.url) {
+        target = oneLine(args.url, 80);
+      } else if (typeof args.pattern === "string" && args.pattern) {
+        target = oneLine(args.pattern, 80);
+      }
+    } else {
+      for (const key of TARGET_KEYS) {
+        const field = args[key];
+        if (typeof field === "string" && field.trim()) {
+          target = key === "path" || key === "file_path" || key === "filePath" || key === "cwd"
+            ? compactPath(field.trim(), 56)
+            : oneLine(field.trim(), 80);
+          break;
         }
-      } else {
-        for (const key of TARGET_KEYS) {
-          const field = args[key];
-          if (typeof field === "string" && field.trim()) {
-            target = key === "path" || key === "file_path" || key === "filePath" || key === "cwd"
-              ? compactPath(field.trim(), 56)
-              : oneLine(field.trim(), 80);
+        if (Array.isArray(field)) {
+          const parts = field.filter((a): a is string => typeof a === "string");
+          if (parts.length) {
+            target = oneLine(parts.join(" "), 80);
             break;
-          }
-          if (Array.isArray(field)) {
-            const parts = field.filter((a): a is string => typeof a === "string");
-            if (parts.length) {
-              target = oneLine(parts.join(" "), 80);
-              break;
-            }
           }
         }
       }
     }
-  } catch {
-    // Malformed arguments still show the tool name.
   }
   return {
-    name: call.function.name.slice(0, 256),
+    name: name.slice(0, 256),
     target: target.slice(0, 256),
   };
 }
 
-export function extractCommandActivity(call: ToolCall): { command: string; cwd: string } {
-  let command = "";
-  let cwd = "";
+export function extractToolActivity(call: ToolCall): { name: string; target: string } {
   try {
     const parsed: unknown = JSON.parse(call.function.arguments);
-    if (typeof parsed === "object" && parsed !== null) {
-      const args = parsed as Record<string, unknown>;
-      const argv = Array.isArray(args.argv)
-        ? args.argv.filter((a): a is string => typeof a === "string")
-        : typeof args.command === "string"
-          ? [args.command]
-          : [];
-      command = redactCommandArguments(argv).join(" ");
-      if (typeof args.cwd === "string") cwd = args.cwd;
-    }
+    return extractToolActivityFromParsed(call.function.name, parsed);
   } catch {
-    // Omit malformed command evidence.
+    // Malformed arguments still show the tool name.
+    return {
+      name: call.function.name.slice(0, 256),
+      target: "",
+    };
+  }
+}
+
+function extractCommandActivityFromParsed(parsed: unknown): { command: string; cwd: string } {
+  let command = "";
+  let cwd = "";
+  if (typeof parsed === "object" && parsed !== null) {
+    const args = parsed as Record<string, unknown>;
+    const argv = Array.isArray(args.argv)
+      ? args.argv.filter((a): a is string => typeof a === "string")
+      : typeof args.command === "string"
+        ? [args.command]
+        : [];
+    command = redactCommandArguments(argv).join(" ");
+    if (typeof args.cwd === "string") cwd = args.cwd;
   }
   return { command: command.slice(0, 4096), cwd: cwd.slice(0, 2048) };
+}
+
+export function extractCommandActivity(call: ToolCall): { command: string; cwd: string } {
+  try {
+    const parsed: unknown = JSON.parse(call.function.arguments);
+    return extractCommandActivityFromParsed(parsed);
+  } catch {
+    // Omit malformed command evidence.
+    return { command: "", cwd: "" };
+  }
+}
+
+function extractFileTargetArgsFromParsed(parsed: unknown): ToolFileTargetArgs | undefined {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const record = parsed as Record<string, unknown>;
+  let foundPath: string | undefined;
+  for (const key of TOOL_FILE_PATH_KEYS) {
+    const val = record[key];
+    if (typeof val === "string" && val.trim()) {
+      foundPath = val.trim();
+      break;
+    }
+  }
+  if (!foundPath) return undefined;
+  let foundLine: number | undefined;
+  for (const key of TOOL_FILE_LINE_KEYS) {
+    const val = record[key];
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      foundLine = Math.floor(val);
+      break;
+    }
+  }
+  return foundLine !== undefined ? { path: foundPath, line: foundLine } : { path: foundPath };
 }
 
 export function describeTool(name: string): { label: string; category: ToolCategory; icon: IconName } {
@@ -318,37 +373,105 @@ export function describeTool(name: string): { label: string; category: ToolCateg
   }
 }
 
-const MAX_PARSE_CACHE = 256;
-const commandResultCache = new Map<string, CommandResultSummary | undefined>();
-const toolArgsCache = new Map<string, { summary: string; pretty?: string }>();
+const MAX_PARSE_CACHE = 512;
+const MAX_PRETTY_CACHE = 64;
+const INLINE_CACHE_KEY_LIMIT = 512;
+const CACHE_MISS = Symbol("cache_miss");
 
-function cacheSet<V>(cache: Map<string, V>, key: string, value: V): V {
-  if (cache.size >= MAX_PARSE_CACHE) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
+class LruCache<V> {
+  private readonly map = new Map<string, V>();
+  private readonly maxSize: number;
+
+  constructor(maxSize: number) {
+    this.maxSize = maxSize;
   }
-  cache.set(key, value);
-  return value;
+
+  get(key: string): V | typeof CACHE_MISS {
+    if (!this.map.has(key)) return CACHE_MISS;
+    const value = this.map.get(key)!;
+    this.map.delete(key);
+    this.map.set(key, value);
+    return value;
+  }
+
+  set(key: string, value: V): V {
+    if (this.map.has(key)) {
+      this.map.delete(key);
+    } else if (this.map.size >= this.maxSize) {
+      const oldest = this.map.keys().next().value;
+      if (oldest !== undefined) this.map.delete(oldest);
+    }
+    this.map.set(key, value);
+    return value;
+  }
 }
+
+function cacheKeyForString(input: string, prefix = ""): string {
+  const len = input.length;
+  if (len <= INLINE_CACHE_KEY_LIMIT) {
+    return prefix ? `${prefix}\0s:${input}` : `s:${input}`;
+  }
+  // Bounded-time dual 32-bit FNV-1a / Murmur-mix fingerprint over head (256 chars),
+  // ~128 evenly-spaced middle samples, tail (256 chars), and exact length so large
+  // payloads (> 16 KB) are cached in O(1) time without retaining raw string references.
+  let h1 = 0x811c9dc5 ^ len;
+  let h2 = 0x9e3779b1 ^ len;
+  for (let i = 0; i < 256; i += 1) {
+    const code = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b);
+  }
+  const middleEnd = len - 256;
+  const step = Math.max(1, (middleEnd - 256) >> 7);
+  for (let i = 256; i < middleEnd; i += step) {
+    const code = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b);
+  }
+  for (let i = middleEnd; i < len; i += 1) {
+    const code = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b);
+  }
+  h1 ^= h1 >>> 16;
+  h2 ^= h2 >>> 13;
+  const hashPart = `h:${len}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+  return prefix ? `${prefix}\0${hashPart}` : hashPart;
+}
+
+interface AnalyzedToolCallArguments {
+  readonly summary: string;
+  readonly hasPretty: boolean;
+  readonly command?: string;
+  readonly cwd?: string;
+  readonly fileTargetArgs?: ToolFileTargetArgs;
+}
+
+const commandResultCache = new LruCache<CommandResultSummary | undefined>(MAX_PARSE_CACHE);
+const toolArgsCache = new LruCache<{ summary: string; pretty?: string }>(MAX_PARSE_CACHE);
+const analyzedToolCallCache = new LruCache<AnalyzedToolCallArguments>(MAX_PARSE_CACHE);
+const prettyArgsCache = new LruCache<string | undefined>(MAX_PRETTY_CACHE);
 
 export function parseCommandResult(rawOutput: string | undefined): CommandResultSummary | undefined {
   if (!rawOutput) return undefined;
-  if (rawOutput.length <= 16_384 && commandResultCache.has(rawOutput)) {
-    return commandResultCache.get(rawOutput);
+  const cacheKey = cacheKeyForString(rawOutput);
+  const cached = commandResultCache.get(cacheKey);
+  if (cached !== CACHE_MISS) {
+    return cached;
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawOutput);
   } catch {
-    return rawOutput.length <= 16_384 ? cacheSet(commandResultCache, rawOutput, undefined) : undefined;
+    return commandResultCache.set(cacheKey, undefined);
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return rawOutput.length <= 16_384 ? cacheSet(commandResultCache, rawOutput, undefined) : undefined;
+    return commandResultCache.set(cacheKey, undefined);
   }
   const record = parsed as Record<string, unknown>;
   const hasCommandShape = "stdout" in record || "stderr" in record || "exit_code" in record;
   if (!hasCommandShape) {
-    return rawOutput.length <= 16_384 ? cacheSet(commandResultCache, rawOutput, undefined) : undefined;
+    return commandResultCache.set(cacheKey, undefined);
   }
   const result: CommandResultSummary = {
     stdout: typeof record.stdout === "string" ? clampText(record.stdout, 4000) : "",
@@ -360,75 +483,179 @@ export function parseCommandResult(rawOutput: string | undefined): CommandResult
     ...(typeof record.spawn_failed === "boolean" ? { spawnFailed: record.spawn_failed } : {}),
     ...(typeof record.preview_truncated === "boolean" ? { previewTruncated: record.preview_truncated } : {}),
   };
-  return rawOutput.length <= 16_384 ? cacheSet(commandResultCache, rawOutput, result) : result;
+  return commandResultCache.set(cacheKey, result);
 }
 
-export function summarizeToolArguments(name: string, rawArgs: string): { summary: string; pretty?: string } {
-  const trimmed = rawArgs.trim();
-  if (!trimmed) return { summary: "" };
-  const cacheKey = trimmed.length <= 16_384 ? `${name}\0${trimmed}` : undefined;
-  if (cacheKey && toolArgsCache.has(cacheKey)) {
-    return toolArgsCache.get(cacheKey)!;
+function summarizeParsedToolArguments(
+  trimmed: string,
+  parseOk: boolean,
+  parsed: unknown,
+): { summary: string; hasPretty: boolean } {
+  if (!trimmed) return { summary: "", hasPretty: false };
+  if (!parseOk) {
+    return { summary: oneLine(trimmed, 64), hasPretty: true };
   }
-  const finish = (value: { summary: string; pretty?: string }) =>
-    cacheKey ? cacheSet(toolArgsCache, cacheKey, value) : value;
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return finish({
-      summary: oneLine(trimmed, 64),
-      pretty: clampText(trimmed, 4000),
-    });
-  }
-
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    const pretty = clampText(JSON.stringify(parsed, null, 2) ?? trimmed, 4000);
-    return finish({
+    return {
       summary: oneLine(typeof parsed === "string" ? parsed : trimmed, 64),
-      pretty,
-    });
+      hasPretty: true,
+    };
   }
-
   const record = parsed as Record<string, unknown>;
-  const pretty = clampText(JSON.stringify(record, null, 2), 4000);
 
   for (const key of PATH_KEYS) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {
-      return finish({ summary: compactPath(value.trim(), 56), pretty });
+      return { summary: compactPath(value.trim(), 56), hasPretty: true };
     }
   }
   for (const key of COMMAND_KEYS) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {
-      return finish({ summary: oneLine(value.trim(), 72), pretty });
+      return { summary: oneLine(value.trim(), 72), hasPretty: true };
     }
     if (Array.isArray(value) && value.length > 0) {
       const joined = value.filter((item): item is string => typeof item === "string").join(" ");
       if (joined.trim()) {
-        return finish({ summary: oneLine(redactCommandArguments(joined.trim().split(/\s+/)).join(" "), 72), pretty });
+        return {
+          summary: oneLine(redactCommandArguments(joined.trim().split(/\s+/)).join(" "), 72),
+          hasPretty: true,
+        };
       }
     }
   }
   for (const key of TEXT_KEYS) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {
-      return finish({ summary: oneLine(value.trim(), 64), pretty });
+      return { summary: oneLine(value.trim(), 64), hasPretty: true };
     }
   }
 
   const firstKey = Object.keys(record)[0];
-  if (!firstKey) return finish({ summary: "" });
+  if (!firstKey) return { summary: "", hasPretty: false };
   const firstValue = record[firstKey];
   const compactValue = typeof firstValue === "string"
     ? oneLine(firstValue, 48)
     : oneLine(JSON.stringify(firstValue) ?? "", 48);
-  return finish({
+  return {
     summary: compactValue ? `${firstKey}: ${compactValue}` : firstKey,
-    pretty,
+    hasPretty: true,
+  };
+}
+
+function formatPrettyFromParsed(
+  trimmed: string,
+  parseOk: boolean,
+  parsed: unknown,
+  hasPretty: boolean,
+): string | undefined {
+  if (!trimmed || !hasPretty) return undefined;
+  if (!parseOk) return clampText(trimmed, 4000);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return clampText(JSON.stringify(parsed, null, 2) ?? trimmed, 4000);
+  }
+  return clampText(JSON.stringify(parsed, null, 2), 4000);
+}
+
+/**
+ * Lazily formats tool call arguments into pretty-printed JSON clamped at 4,000 characters.
+ * Returns `call.argumentsPretty` directly if already supplied (backward compatibility).
+ */
+export function formatToolArgumentsPretty(
+  call: Pick<ToolExecutionItem, "argumentsPretty" | "argumentsRaw">,
+): string | undefined {
+  if (call.argumentsPretty !== undefined) return call.argumentsPretty;
+  if (call.argumentsRaw === undefined) return undefined;
+  const trimmed = call.argumentsRaw.trim();
+  if (!trimmed) return undefined;
+  const cacheKey = cacheKeyForString(trimmed);
+  const cached = prettyArgsCache.get(cacheKey);
+  if (cached !== CACHE_MISS) return cached;
+
+  let parsed: unknown;
+  let parseOk = true;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    parseOk = false;
+  }
+  if (!parseOk) {
+    return prettyArgsCache.set(cacheKey, clampText(trimmed, 4000));
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return prettyArgsCache.set(cacheKey, clampText(JSON.stringify(parsed, null, 2) ?? trimmed, 4000));
+  }
+  const record = parsed as Record<string, unknown>;
+  if (Object.keys(record).length === 0) {
+    return prettyArgsCache.set(cacheKey, undefined);
+  }
+  return prettyArgsCache.set(cacheKey, clampText(JSON.stringify(record, null, 2), 4000));
+}
+
+function analyzeToolCallArguments(
+  name: string,
+  rawArgs: string,
+  category: ToolCategory,
+): AnalyzedToolCallArguments {
+  const trimmed = rawArgs.trim();
+  if (!trimmed) {
+    return { summary: "", hasPretty: false };
+  }
+  const cacheKey = cacheKeyForString(trimmed, name);
+  const cached = analyzedToolCallCache.get(cacheKey);
+  if (cached !== CACHE_MISS) {
+    return cached;
+  }
+
+  let parsed: unknown;
+  let parseOk = true;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    parseOk = false;
+  }
+
+  const activity = parseOk
+    ? extractToolActivityFromParsed(name, parsed)
+    : { name: name.slice(0, 256), target: "" };
+  const { summary: argSummary, hasPretty } = summarizeParsedToolArguments(trimmed, parseOk, parsed);
+  const summary = activity.target || argSummary;
+  const cmd = category === "command" && parseOk
+    ? extractCommandActivityFromParsed(parsed)
+    : undefined;
+  const fileTargetArgs = FILE_TOOL_NAMES.has(name) && parseOk
+    ? extractFileTargetArgsFromParsed(parsed)
+    : undefined;
+
+  return analyzedToolCallCache.set(cacheKey, {
+    summary,
+    hasPretty,
+    ...(cmd?.command ? { command: cmd.command } : {}),
+    ...(cmd?.cwd ? { cwd: cmd.cwd } : {}),
+    ...(fileTargetArgs ? { fileTargetArgs } : {}),
   });
+}
+
+export function summarizeToolArguments(name: string, rawArgs: string): { summary: string; pretty?: string } {
+  const trimmed = rawArgs.trim();
+  if (!trimmed) return { summary: "" };
+  const cacheKey = cacheKeyForString(trimmed, name);
+  const cached = toolArgsCache.get(cacheKey);
+  if (cached !== CACHE_MISS) {
+    return cached;
+  }
+
+  let parsed: unknown;
+  let parseOk = true;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    parseOk = false;
+  }
+
+  const { summary, hasPretty } = summarizeParsedToolArguments(trimmed, parseOk, parsed);
+  const pretty = formatPrettyFromParsed(trimmed, parseOk, parsed, hasPretty);
+  return toolArgsCache.set(cacheKey, pretty !== undefined ? { summary, pretty } : { summary });
 }
 
 export function formatDuration(ms: number | undefined): string | undefined {
@@ -963,6 +1190,7 @@ export function buildTranscriptItems(
 
   const pairedToolIndices = new Set<number>();
   const items: TranscriptItem[] = [];
+  let lastToolGroup: { id: string; kind: "tool_group"; calls: ToolExecutionItem[] } | undefined;
   let activeTurn: ActiveTurnState | undefined;
   const flushNoticesAt = (messageIndex: number) => {
     const list = noticesByIndex.get(messageIndex);
@@ -1072,10 +1300,11 @@ export function buildTranscriptItems(
           if (resultMessage) pairedToolIndices.add(resultMessage.index);
           const meta = eventMeta.get(call.id);
           const descriptor = describeTool(call.function.name);
-          const activity = extractToolActivity(call);
-          const { summary: argSummary, pretty } = summarizeToolArguments(call.function.name, call.function.arguments);
-          const summary = activity.target || argSummary;
-          const cmd = descriptor.category === "command" ? extractCommandActivity(call) : undefined;
+          const analyzed = analyzeToolCallArguments(
+            call.function.name,
+            call.function.arguments,
+            descriptor.category,
+          );
           const commandResult = descriptor.category === "command"
             ? parseCommandResult(resultMessage?.content)
             : undefined;
@@ -1104,10 +1333,11 @@ export function buildTranscriptItems(
             label: descriptor.label,
             icon: descriptor.icon,
             category: descriptor.category,
-            summary,
-            ...(pretty ? { argumentsPretty: pretty } : {}),
-            ...(cmd?.command ? { command: cmd.command } : {}),
-            ...(cmd?.cwd ? { cwd: cmd.cwd } : {}),
+            summary: analyzed.summary,
+            ...(analyzed.hasPretty ? { argumentsRaw: call.function.arguments } : {}),
+            ...(analyzed.fileTargetArgs ? { fileTargetArgs: analyzed.fileTargetArgs } : {}),
+            ...(analyzed.command ? { command: analyzed.command } : {}),
+            ...(analyzed.cwd ? { cwd: analyzed.cwd } : {}),
             ...(commandResult ? { commandResult } : {}),
             ...(resultMessage ? { output: clampText(resultMessage.content, 4000) } : {}),
             status,
@@ -1118,17 +1348,16 @@ export function buildTranscriptItems(
 
         // Coalesce consecutive tool-only assistant steps into one continuous Forge-web activity trace.
         const previous = items[items.length - 1];
-        if (!reasoning && !content && previous?.kind === "tool_group" && dispatchCards.length === 0) {
-          items[items.length - 1] = {
-            ...previous,
-            calls: [...previous.calls, ...calls],
-          };
+        if (!reasoning && !content && previous?.kind === "tool_group" && previous === lastToolGroup && dispatchCards.length === 0) {
+          lastToolGroup.calls.push(...calls);
         } else {
-          items.push({
+          const group = {
             id: `${snapshot.id}:tools-${absIndex}`,
-            kind: "tool_group",
+            kind: "tool_group" as const,
             calls,
-          });
+          };
+          items.push(group);
+          lastToolGroup = group;
         }
         if (dispatchCards.length > 0) {
           items.push(...dispatchCards);
@@ -1151,17 +1380,16 @@ export function buildTranscriptItems(
       status: "done",
     };
     const previous = items[items.length - 1];
-    if (previous?.kind === "tool_group") {
-      items[items.length - 1] = {
-        ...previous,
-        calls: [...previous.calls, orphanItem],
-      };
+    if (previous?.kind === "tool_group" && previous === lastToolGroup) {
+      lastToolGroup.calls.push(orphanItem);
     } else {
-      items.push({
+      const group = {
         id: `${snapshot.id}:tool-orphan-${absIndex}`,
-        kind: "tool_group",
+        kind: "tool_group" as const,
         calls: [orphanItem],
-      });
+      };
+      items.push(group);
+      lastToolGroup = group;
     }
   }
 

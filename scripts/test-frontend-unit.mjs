@@ -412,19 +412,28 @@ describe("Reicon monochrome SVG icons", () => {
     "diff",
   ];
 
-  it("renders all 7 additions as inline 24x24 currentColor SVGs with 18px glyph geometry", async () => {
+  it("renders all 7 additions as inline currentColor SVGs that respect glyphSize and ICON_METRICS", async () => {
     const iconRegistry = await readFile(join(REPO_ROOT, "src/ui/icon.tsx"), "utf8");
     const inlineIcons = await readFile(join(REPO_ROOT, "src/ui/inline-icon.ts"), "utf8");
     assert.match(inlineIcons, /createElementNS/);
     assert.match(inlineIcons, /"http:\/\/www\.w3\.org\/2000\/svg"/);
     assert.match(inlineIcons, /"stroke",\s*"currentColor"/);
     assert.match(inlineIcons, /"stroke-width",\s*"1\.5"/);
-    assert.match(inlineIcons, /"width",\s*"24"/);
-    assert.match(inlineIcons, /"height",\s*"24"/);
+    assert.match(inlineIcons, /export function mountInlineIcon\(hostId: string, name: InlineIconName, glyphSize = 24\): void/);
+    assert.match(inlineIcons, /"width",\s*sizeAttr/);
+    assert.match(inlineIcons, /"height",\s*sizeAttr/);
     assert.match(inlineIcons, /"viewBox",\s*"0 0 24 24"/);
     assert.doesNotMatch(inlineIcons, /style\.color\s*=/, "inline-icon.ts must not override SVG foreground via style.color");
     assert.match(iconRegistry, /INLINE_ICON_NAMES/);
     assert.match(iconRegistry, /"inherit"/);
+    const webInlineBranch = iconRegistry.slice(
+      iconRegistry.indexOf('if (platform.os === "web" && isInlineIcon(own.name))'),
+      iconRegistry.indexOf("<Image"),
+    );
+    assert.match(webInlineBranch, /metrics\(\)\.frameClass/);
+    assert.match(webInlineBranch, /metrics\(\)\.glyphSize/);
+    assert.doesNotMatch(webInlineBranch, /\bsize-6\b/, "web inline icon branch must not hardcode size-6");
+    assert.doesNotMatch(webInlineBranch, /width:\s*24/, "web inline icon branch must not hardcode 24px width");
     for (const name of expectedIcons) {
       const svg = await readFile(join(REPO_ROOT, "src/assets/icons", `${name}.svg`), "utf8");
       assert.match(svg, /viewBox="0 0 24 24"/, `${name}.svg must use 24x24 viewBox`);
@@ -434,35 +443,34 @@ describe("Reicon monochrome SVG icons", () => {
     }
   });
 
-  it("uses the 24px frame at every reviewed placement of the 7 inline icons", async () => {
-    const files = [
-      "src/components/Sidebar.tsx",
-      "src/components/CenterHeader.tsx",
-      "src/components/Composer.tsx",
-      "src/components/PendingBoardDialog.tsx",
-      "src/components/Inspector.tsx",
-    ];
-    for (const file of files) {
-      const source = await readFile(join(REPO_ROOT, file), "utf8");
-      assert.doesNotMatch(
-        source,
-        /<Icon\s+name="(?:paperclip|arrow-up|chevron-left|panel-left|kanban|sliders|diff)"\s+size="(?:xs|sm)"/,
-        `${file} must not render a new inline icon in a 14px or 16px glyph box`,
-      );
-    }
+  it("aligns sibling inline icon sizes in Inspector tabs and Sidebar top bar", async () => {
     const inspector = await readFile(join(REPO_ROOT, "src/components/Inspector.tsx"), "utf8");
-    assert.match(inspector, /size=\{tab\.icon === "diff" \? "md" : "xs"\}/);
+    assert.match(
+      inspector,
+      /<Icon\s+name=\{tab\.icon\}\s+size="xs"/,
+      "Inspector review tabs must render diff at xs alongside sibling tab icons",
+    );
     const sidebar = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
+    assert.match(
+      sidebar,
+      /<Icon name="panel-left" size="sm" tone="inherit" \/>/,
+      "Sidebar top bar must render panel-left at sm alongside sibling icons",
+    );
+    assert.match(
+      sidebar,
+      /<Icon name="chevron-left" size="sm" tone="inherit" \/>/,
+      "Sidebar top bar must render chevron-left at sm alongside sibling icons",
+    );
     for (const label of ["上一个工作区", "下一个工作区"]) {
       assert.match(
         sidebar,
         new RegExp(`accessibilityLabel="${label}"[\\s\\S]{0,280}size-(?:6|7|8|9) min-h-(?:6|7|8|9)`),
-        `${label} must contain the 24px inline chevron without clipping`,
+        `${label} must preserve accessible button sizing without clipping`,
       );
     }
   });
 
-  it("mountInlineIcon appends a currentColor SVG with no inline style.color while preserving host text runs", async () => {
+  it("mountInlineIcon defaults to 24px, applies custom glyphSize, and updates existing SVGs on size change", async () => {
     const mod = await import("../src/ui/inline-icon.ts");
     const children = [{ className: "nsh-run" }];
     const attrs = new Map();
@@ -487,27 +495,115 @@ describe("Reicon monochrome SVG icons", () => {
       appendChild(node) { children.push(node); },
     };
     const prevDoc = globalThis.document;
+    let createCalls = 0;
     globalThis.document = {
       querySelector(sel) {
         return sel === '[data-testid="host-diff"]' ? host : null;
       },
       createElementNS(_ns, _tag) {
+        createCalls += 1;
         return createdSvg;
       },
     };
     try {
       mod.mountInlineIcon("host-diff", "diff");
       assert.equal(children.length, 2);
+      assert.equal(createCalls, 1);
       assert.equal(children[0].className, "nsh-run");
       assert.equal(createdSvg.getAttribute("stroke"), "currentColor");
       assert.equal(createdSvg.getAttribute("stroke-width"), "1.5");
       assert.equal(createdSvg.getAttribute("width"), "24");
       assert.equal(createdSvg.getAttribute("height"), "24");
+      assert.equal(createdSvg.style.width, "24px");
+      assert.equal(createdSvg.style.height, "24px");
       assert.equal("color" in createdSvg.style, false);
+
+      // Re-rendering with a new glyphSize updates the existing SVG in place without recreating it.
+      mod.mountInlineIcon("host-diff", "diff", 14);
+      assert.equal(children.length, 2);
+      assert.equal(createCalls, 1);
+      assert.equal(createdSvg.getAttribute("width"), "14");
+      assert.equal(createdSvg.getAttribute("height"), "14");
+      assert.equal(createdSvg.style.width, "14px");
+      assert.equal(createdSvg.style.height, "14px");
+
+      // Subsequent resize updates again cleanly.
+      mod.mountInlineIcon("host-diff", "diff", 16);
+      assert.equal(children.length, 2);
+      assert.equal(createCalls, 1);
+      assert.equal(createdSvg.getAttribute("width"), "16");
+      assert.equal(createdSvg.getAttribute("height"), "16");
+      assert.equal(createdSvg.style.width, "16px");
+      assert.equal(createdSvg.style.height, "16px");
     } finally {
       if (prevDoc === undefined) delete globalThis.document;
       else globalThis.document = prevDoc;
     }
+  });
+});
+
+describe("UI primitives sizing, focus rings, and keyboard handling", () => {
+  it("MenuPanel cleans up timers on unmount, avoids double Enter/Space activation, and uses min-h-8 rows", async () => {
+    const menuSrc = await readFile(join(REPO_ROOT, "src/ui/menu.tsx"), "utf8");
+    assert.match(
+      menuSrc,
+      /effect\(\(\) => \(\) => \{\s*clearTimers\(\);\s*\}\);/,
+      "MenuPanel must clear pending open/close timers on unmount",
+    );
+    const keyDownStart = menuSrc.indexOf("const handleKeyDown =");
+    const keyDownEnd = menuSrc.indexOf("const activeChildItem =");
+    const keyDownBody = menuSrc.slice(keyDownStart, keyDownEnd);
+    assert.doesNotMatch(
+      keyDownBody,
+      /event\.key === "Enter"|event\.key === " "/,
+      "MenuPanel handleKeyDown must not duplicate BaseButton onPress activation for Enter/Space",
+    );
+    assert.match(keyDownBody, /event\.key === "Escape"/, "MenuPanel must keep Escape close handling");
+    assert.match(keyDownBody, /event\.key === "ArrowDown"/, "MenuPanel must keep arrow navigation");
+    assert.match(
+      menuSrc,
+      /captureKeys=\{\["up", "down", "left", "right", "home", "end", "escape"\]\}/,
+      "MenuPanel captureKeys must omit enter/space while keeping navigation and escape keys",
+    );
+    assert.match(
+      menuSrc,
+      /onPress=\{\(\) => handleRowPress\(index\(\), item\(\)\)\}\s*class=\{`min-h-8 /,
+      "MenuPanel rows must enforce 32px min-h-8 height floor",
+    );
+  });
+
+  it("Checkbox uses rounded-[4px] square indicator without altering global radius-sm token", async () => {
+    const checkboxSrc = await readFile(join(REPO_ROOT, "src/ui/checkbox.tsx"), "utf8");
+    assert.match(checkboxSrc, /indicatorClass="size-4 items-center justify-center rounded-\[4px\]/);
+    assert.doesNotMatch(checkboxSrc, /indicatorClass="[^"]*rounded-\(--radius-sm\)/);
+
+    const nshConfig = JSON.parse(await readFile(join(REPO_ROOT, "nsh.json"), "utf8"));
+    assert.equal(nshConfig.theme.cssVars.theme["radius-sm"], "8px");
+  });
+
+  it("OptionSelect, RowContextMenu, and OtpCodeInput enforce min-h-8 targets and shared focusRingClass", async () => {
+    const [selectSrc, contextMenuSrc, otpSrc] = await Promise.all([
+      readFile(join(REPO_ROOT, "src/ui/select.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/ui/context-menu.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/ui/otp-input.tsx"), "utf8"),
+    ]);
+
+    assert.match(
+      selectSrc,
+      /itemClass=\{`min-h-8 [^`]*\$\{focusRingClass\}`\}/,
+      "OptionSelect itemClass must include min-h-8 and focusRingClass",
+    );
+
+    const menuItemMatches = [...contextMenuSrc.matchAll(/<MenuItem[\s\S]*?class=\{`([^`]+)`\}/g)];
+    assert.equal(menuItemMatches.length, 2, "RowContextMenu should style both normal and danger MenuItem blocks");
+    for (const match of menuItemMatches) {
+      assert.match(match[1], /\bmin-h-8\b/, "RowContextMenu MenuItem must include min-h-8");
+      assert.match(match[1], /\$\{focusRingClass\}/, "RowContextMenu MenuItem must include focusRingClass");
+    }
+
+    assert.match(otpSrc, /import \{ focusRingClass, motionClasses \} from "\.\.\/theme";/);
+    assert.match(otpSrc, /cellClass=\{`[^`]*\$\{focusRingClass\}[^`]*`\}/);
+    assert.doesNotMatch(otpSrc, /outline-ring\/40/);
   });
 });
 
@@ -1057,6 +1153,23 @@ describe("sidebar-model: 3-bucket deduplicated thread grouping", () => {
     assert.equal(endWindow.length, 9);
     assert.equal(endWindow[0].index, 5);
     assert.equal(endWindow[8].index, 13);
+
+    // Width-bounded dot counts across docked (32px buttons) and compact drawer (36px buttons) widths
+    assert.equal(mod.resolveCarouselMaxDots(220, { compact: false }), 5);
+    assert.equal(mod.resolveCarouselMaxDots(252, { compact: false }), 6);
+    assert.equal(mod.resolveCarouselMaxDots(340, { compact: false }), 9);
+    assert.equal(mod.resolveCarouselMaxDots(300, { compact: true }), 7);
+    assert.equal(mod.resolveCarouselMaxDots(268, { compact: true }), 6);
+
+    const docked220 = mod.getCarouselDotWindow(cards, 7, mod.resolveCarouselMaxDots(220, { compact: false }));
+    assert.equal(docked220.length, 5);
+    assert.equal(docked220[0].index, 5);
+    assert.equal(docked220[4].index, 9);
+
+    const compact300 = mod.getCarouselDotWindow(cards, 7, mod.resolveCarouselMaxDots(300, { compact: true }));
+    assert.equal(compact300.length, 7);
+    assert.equal(compact300[0].index, 4);
+    assert.equal(compact300[6].index, 10);
   });
 
   it("reconcileSessionSelection switches out of hidden archived active thread to prior live history thread", async () => {
@@ -3720,48 +3833,104 @@ describe("Responsive 3-tier workbench layout and self-measuring header density",
       showDiffText: false,
       showBranchText: false,
     });
-    assert.deepEqual(mod.resolveHeaderDensity(420, true), {
+    for (const width of [420, 440, 480, 519]) {
+      assert.deepEqual(mod.resolveHeaderDensity(width, true), {
+        showWorkspacePrefix: false,
+        showTitleMinWidth: false,
+        showSeparateFilesButtons: false,
+        showDiffText: false,
+        showBranchText: false,
+      });
+    }
+    assert.deepEqual(mod.resolveHeaderDensity(520, true), {
       showWorkspacePrefix: false,
       showTitleMinWidth: false,
-      showSeparateFilesButtons: false,
+      showSeparateFilesButtons: true,
       showDiffText: false,
       showBranchText: false,
     });
-    assert.deepEqual(mod.resolveHeaderDensity(460, true), {
+    assert.deepEqual(mod.resolveHeaderDensity(560, true), {
       showWorkspacePrefix: false,
-      showTitleMinWidth: false,
-      showSeparateFilesButtons: true,
-      showDiffText: false,
-      showBranchText: false,
-    });
-    assert.deepEqual(mod.resolveHeaderDensity(500, true), {
-      showWorkspacePrefix: true,
       showTitleMinWidth: true,
       showSeparateFilesButtons: true,
       showDiffText: false,
       showBranchText: false,
     });
-    assert.deepEqual(mod.resolveHeaderDensity(540, true), {
+    assert.deepEqual(mod.resolveHeaderDensity(620, true), {
+      showWorkspacePrefix: false,
+      showTitleMinWidth: true,
+      showSeparateFilesButtons: true,
+      showDiffText: true,
+      showBranchText: false,
+    });
+    assert.deepEqual(mod.resolveHeaderDensity(700, true), {
       showWorkspacePrefix: true,
       showTitleMinWidth: true,
       showSeparateFilesButtons: true,
       showDiffText: true,
       showBranchText: false,
     });
-    assert.deepEqual(mod.resolveHeaderDensity(600, true), {
-      showWorkspacePrefix: true,
-      showTitleMinWidth: true,
-      showSeparateFilesButtons: true,
-      showDiffText: true,
-      showBranchText: true,
-    });
-    assert.deepEqual(mod.resolveHeaderDensity(900, true), {
-      showWorkspacePrefix: true,
-      showTitleMinWidth: true,
-      showSeparateFilesButtons: true,
-      showDiffText: true,
-      showBranchText: true,
-    });
+    for (const width of [760, 900, 1280]) {
+      assert.deepEqual(mod.resolveHeaderDensity(width, true), {
+        showWorkspacePrefix: true,
+        showTitleMinWidth: true,
+        showSeparateFilesButtons: true,
+        showDiffText: true,
+        showBranchText: true,
+      });
+    }
+  });
+
+  it("shouldUseCompactTerminalActions accounts for pane width and conditional inline controls", async () => {
+    const mod = await import("../src/header-model.ts");
+
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 0 }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 560 }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 650 }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 719 }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 720 }), false);
+
+    // Conditional inline buttons raise the width required before expanding the inline toolbar
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 720, hasDockControls: true }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 844, hasDockControls: true }), false);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 760, hasRestartButton: true }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 788, hasRestartButton: true }), false);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 740, hasSettleButton: true }), true);
+    assert.equal(mod.shouldUseCompactTerminalActions({ paneWidth: 756, hasSettleButton: true }), false);
+    assert.equal(
+      mod.shouldUseCompactTerminalActions({
+        paneWidth: 960,
+        hasFailedExit: true,
+        hasRestartButton: true,
+        hasSettleButton: true,
+        hasDockControls: true,
+      }),
+      true,
+    );
+    assert.equal(
+      mod.shouldUseCompactTerminalActions({
+        paneWidth: 1040,
+        hasFailedExit: true,
+        hasRestartButton: true,
+        hasSettleButton: true,
+        hasDockControls: true,
+      }),
+      false,
+    );
+  });
+
+  it("wires calibrated overflow paths in TerminalPane, Sidebar, and Inspector", async () => {
+    const paneSrc = await readFile(join(REPO_ROOT, "src/components/terminal/TerminalPane.tsx"), "utf8");
+    assert.match(paneSrc, /shouldUseCompactTerminalActions/);
+    assert.doesNotMatch(paneSrc, /absolute right-full/);
+
+    const sidebarSrc = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
+    assert.match(sidebarSrc, /resolveCarouselMaxDots/);
+    assert.match(sidebarSrc, /onLayout=\{/);
+
+    const inspectorSrc = await readFile(join(REPO_ROOT, "src/components/Inspector.tsx"), "utf8");
+    assert.match(inspectorSrc, /<Scroll horizontal class="min-w-0 flex-1" contentClass="flex-row items-center">[\s\S]*<Tabs/);
+    assert.match(inspectorSrc, /accessibilityLabel="关闭审阅抽屉"/);
   });
 
   it("computeModalLayout keeps dialog width and total height within viewport bounds across viewports", async () => {

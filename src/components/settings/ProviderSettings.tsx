@@ -35,6 +35,7 @@ import { intentRevealClass, subtleShadow, textClasses } from "../../theme";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
+import { Heading } from "../../ui/heading";
 import { Icon } from "../../ui/icon";
 import { OptionSelect } from "../../ui/select";
 import { Field, SaveStatusLine, SettingsGroup, SettingsInput, ValidationList } from "./SettingsControls";
@@ -224,7 +225,7 @@ function ProviderEditor() {
     <If when={draft() !== undefined}>
       <View class="group gap-4 rounded-(--radius-xl) border border-border bg-background p-6">
         <View class="flex-row flex-wrap items-center justify-between gap-2">
-          <Text class={textClasses.subheading}>{draft()?.isNew ? "新建模型来源" : draft()?.label || "模型来源"}</Text>
+          <Heading level={2} variant="subheading">{draft()?.isNew ? "新建模型来源" : draft()?.label || "模型来源"}</Heading>
           <View class="flex-row flex-wrap gap-1.5">
             <If when={!draft()?.isNew}>
               <Badge tone="neutral" label={`版本 ${draft()?.revision ?? 0}`} />

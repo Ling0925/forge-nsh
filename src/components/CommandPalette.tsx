@@ -2,6 +2,7 @@ import { Clipboard, colorScheme, horizontalSizeClass, type InputRef, type KeyEve
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh, REASONING_OPTIONS_ZH } from "../copy";
 import { attentionLabel, workspaceDisplayName } from "../fleet";
+import { errorText } from "../format";
 import type { ReasoningEffort } from "../protocol";
 import { focusPane, ptyPanes, ptyPresets, setStageMode, spawnThreadPane, stageMode, togglePaneZoom } from "../pty-store";
 import { projectScriptsData } from "../review-store";
@@ -546,9 +547,15 @@ export function CommandPalette() {
         });
         showToast(`正在运行 ${script.name}`, { tone: "primary" });
       }
-    } else if (id === "action:quick-thread") void createSession();
-    else if (id === "action:new-scratch") void createThread({ isolation: "scratch" });
-    else if (id === "action:next-blocked") jumpToNextBlocked();
+    } else if (id === "action:quick-thread") {
+      void createSession().catch((error) => {
+        showToast(errorText(error), { tone: "danger" });
+      });
+    } else if (id === "action:new-scratch") {
+      void createThread({ isolation: "scratch" }).catch((error) => {
+        showToast(errorText(error), { tone: "danger" });
+      });
+    } else if (id === "action:next-blocked") jumpToNextBlocked();
     else if (id === "action:toggle-terminal") {
       setStageMode(stageMode() === "chat" ? "split" : "chat");
     } else if (id === "action:split-terminal-h") {

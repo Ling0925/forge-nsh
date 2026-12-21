@@ -60,7 +60,7 @@ export interface GitDiffFile {
   kind: "created" | "modified" | "deleted";
   added: number;
   removed: number;
-  patch: string;
+  patch?: string;
   staged?: boolean;
   unstaged?: boolean;
   untracked?: boolean;
@@ -69,6 +69,7 @@ export interface GitDiffFile {
 export interface GitDiffResult {
   isGitRepo: boolean;
   branch?: string;
+  includePatch?: boolean;
   files: readonly GitDiffFile[];
   totalAdded: number;
   totalRemoved: number;
@@ -167,6 +168,7 @@ export async function gitDiff(
     path: string;
     mode?: "working" | "staged" | "branch";
     baseRef?: string;
+    includePatch?: boolean;
   },
   options?: HttpRequestOptions,
 ): Promise<GitDiffResult> {

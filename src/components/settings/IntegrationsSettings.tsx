@@ -25,7 +25,7 @@ import {
 } from "../../integrations";
 import { closeSettings } from "../../store";
 import { textClasses } from "../../theme";
-import { Badge, Button, InlineConfirm } from "../../ui";
+import { Badge, Button, Heading, InlineConfirm } from "../../ui";
 import { SettingsInput } from "./SettingsControls";
 
 export function IntegrationsSettings() {
@@ -77,7 +77,7 @@ export function IntegrationsSettings() {
 
       <View class="gap-3">
         <View class="flex-row flex-wrap items-center justify-between gap-2">
-          <Text class={textClasses.subheading}>MCP 服务</Text>
+          <Heading level={2} variant="subheading">MCP 服务</Heading>
           <View class="flex-row flex-wrap items-center gap-1.5">
             <If when={!hasOrchestrator()}>
               <Button
@@ -207,7 +207,7 @@ export function IntegrationsSettings() {
       </View>
 
       <View class="gap-3 border-t border-border-subtle pt-6">
-        <Text class={textClasses.subheading}>插件扩展</Text>
+        <Heading level={2} variant="subheading">插件扩展</Heading>
         <If
           when={plugins().length > 0}
           else={<Text class={textClasses.secondary}>未发现已安装插件</Text>}
@@ -265,7 +265,7 @@ export function IntegrationsSettings() {
       <View class="gap-3 border-t border-border-subtle pt-6">
         <View class="flex-row flex-wrap items-center justify-between gap-2">
           <View class="flex-row flex-wrap items-center gap-2">
-            <Text class={textClasses.subheading}>Herdr 桥接 (hc)</Text>
+            <Heading level={2} variant="subheading">Herdr 桥接 (hc)</Heading>
             <Badge dot={herdrAvailable()} tone={herdrAvailable() ? "outline" : "neutral"} label={herdrAvailable() ? (herdrVersion() || "已检测到") : "未安装"} />
           </View>
           <Button

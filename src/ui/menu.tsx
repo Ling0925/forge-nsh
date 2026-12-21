@@ -103,6 +103,10 @@ function MenuPanel(props: {
     }
   };
 
+  effect(() => () => {
+    clearTimers();
+  });
+
   const inSafeTriangle = (point: Point): boolean => {
     const meta = submenuMeta();
     if (openIndex() === null || !exitPoint || !meta) return false;
@@ -228,9 +232,6 @@ function MenuPanel(props: {
       }
       return;
     }
-    if (event.key === "Enter" || event.key === " ") {
-      handleRowPress(idx, item);
-    }
   };
 
   const activeChildItem = () => {
@@ -259,7 +260,7 @@ function MenuPanel(props: {
             onMouseEnter={(event) => handleRowEnter(index(), item(), event.pagePosition)}
             onMouseLeave={(event) => handleRowLeave(index(), event.pagePosition)}
             onPress={() => handleRowPress(index(), item())}
-            class={`flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} ${focusRingClass} ${
+            class={`min-h-8 flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 ${motionClasses.color} ${focusRingClass} ${
               isHighlighted() ? "bg-surface-hover" : "bg-transparent"
             } disabled:opacity-50`}
           >
@@ -301,7 +302,7 @@ function MenuPanel(props: {
       ref={(ref) => { panelRef = ref; }}
       role="menu"
       focusable
-      captureKeys={["up", "down", "left", "right", "enter", "space", "home", "end", "escape"]}
+      captureKeys={["up", "down", "left", "right", "home", "end", "escape"]}
       onKeyDown={handleKeyDown}
       accessibilityLabel={props.accessibilityLabel}
       class="min-w-[168px] max-w-[280px] gap-0.5 rounded-(--radius-xl) border border-border bg-popover p-1.5"

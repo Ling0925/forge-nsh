@@ -29,7 +29,7 @@ import {
   workItems,
 } from "../../store";
 import { textClasses } from "../../theme";
-import { Badge, Button, Icon, InlineConfirm, Switch } from "../../ui";
+import { Badge, Button, Heading, Icon, InlineConfirm, Switch } from "../../ui";
 import { Field, SettingsGroup, SettingsInput } from "./SettingsControls";
 
 export function SuperAgentSettings() {
@@ -62,7 +62,7 @@ export function SuperAgentSettings() {
 
       <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius-xl) border border-border-subtle bg-background px-4 py-3">
         <View class="flex-row items-center gap-2">
-          <Text class={textClasses.title}>超级代理运行状态</Text>
+          <Heading level={2} variant="title">超级代理运行状态</Heading>
           <Badge
             dot
             tone={superAgentState()?.enabled ? "outline" : "neutral"}

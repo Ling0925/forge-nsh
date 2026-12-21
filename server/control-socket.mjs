@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmod, unlink } from "node:fs/promises";
+import { chmod, mkdir, unlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 
@@ -118,6 +118,8 @@ export function createControlSocket({ runDir, ptyManager, fleetStore, herdrBridg
   }
 
   async function start() {
+    await mkdir(runDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") await chmod(runDir, 0o700);
     await unlink(socketPath).catch(() => {});
     server = createServer((conn) => {
       const controller = new AbortController();
@@ -171,12 +173,17 @@ export function createControlSocket({ runDir, ptyManager, fleetStore, herdrBridg
 
     await new Promise((done, reject) => {
       server.once("error", reject);
-      server.listen(socketPath, () => {
-        server.off("error", reject);
-        done();
-      });
+      const previousUmask = process.platform !== "win32" ? process.umask(0o177) : undefined;
+      try {
+        server.listen(socketPath, () => {
+          server.off("error", reject);
+          done();
+        });
+      } finally {
+        if (previousUmask !== undefined) process.umask(previousUmask);
+      }
     });
-    await chmod(socketPath, 0o600);
+    if (process.platform !== "win32") await chmod(socketPath, 0o600);
     log?.(`Control socket ready: ${socketPath}`);
   }
 

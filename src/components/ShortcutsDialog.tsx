@@ -1,7 +1,7 @@
 import { horizontalSizeClass, Scroll, Text, View, type ViewRef } from "nsh";
 import { focusComposer, shortcutsDialogOpen, viewportHeight } from "../store";
 import { elevatedShadow, textClasses } from "../theme";
-import { Button, Icon, Kbd, ModalDialog } from "../ui";
+import { Button, Heading, Icon, Kbd, ModalDialog } from "../ui";
 
 const SHORTCUT_GROUPS: readonly {
   title: string;
@@ -80,7 +80,7 @@ export function ShortcutsDialog() {
         style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <View class="flex-row items-center justify-between gap-3">
-          <Text class={textClasses.heading}>快捷键</Text>
+          <Heading level={2} variant="heading">快捷键</Heading>
           <Button
             ref={(el) => { closeButtonRef = el; }}
             variant="ghost"
@@ -95,9 +95,9 @@ export function ShortcutsDialog() {
         <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-5 pb-2">
           {SHORTCUT_GROUPS.map((group) => (
             <View class="gap-2">
-              <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">
+              <Heading level={3} variant="section" tone="muted">
                 {group.title}
-              </Text>
+              </Heading>
               <View class="gap-0.5">
                 {group.items.map((item) => (
                   <View class="flex-row items-center justify-between gap-4 rounded-(--radius) px-2.5 py-2">
