@@ -28,7 +28,10 @@ export interface GitPulseEvent {
   readonly threadId?: string;
 }
 
+export type AuthPhase = "checking" | "pairing_required" | "error" | "ready";
+
 export const authState = signal<AuthStatus>({ required: false, authenticated: true, deviceCount: 0 });
+export const authPhase = signal<AuthPhase>("checking");
 export const authChecked = signal(false);
 export const authBusy = signal(false);
 export const authError = signal<string | undefined>();
@@ -160,8 +163,16 @@ function removePaneLocal(paneId: string): void {
 }
 
 export async function checkAuthAndAutoPair(): Promise<boolean> {
+  const prevPhase = authPhase();
+  if (prevPhase === "checking" || prevPhase === "error") {
+    batch(() => {
+      authPhase.set("checking");
+      authError.set(undefined);
+    });
+  }
   try {
     let status = await authStatus();
+    let autoPairError: string | undefined;
     if (status.required && !status.authenticated) {
       // Check for one-click ?pair=<token> in page URL.
       let pairToken: string | null = null;
@@ -175,19 +186,29 @@ export async function checkAuthAndAutoPair(): Promise<boolean> {
         try {
           status = await authPair({ token: pairToken, label: "Web 浏览器" });
         } catch (err) {
-          authError.set(errorText(err));
+          autoPairError = errorText(err);
         }
       }
     }
+    const authed = !status.required || status.authenticated;
     batch(() => {
       authState.set(status);
       authChecked.set(true);
+      authPhase.set(authed ? "ready" : "pairing_required");
+      if (authed) {
+        authError.set(undefined);
+      } else if (autoPairError !== undefined) {
+        authError.set(autoPairError);
+      }
     });
-    return !status.required || status.authenticated;
+    return authed;
   } catch (err) {
     batch(() => {
       authError.set(errorText(err));
       authChecked.set(true);
+      if (authPhase() === "checking" || authPhase() === "error") {
+        authPhase.set("error");
+      }
     });
     return false;
   }
@@ -200,7 +221,13 @@ export async function submitPairingCode(code: string): Promise<boolean> {
   authError.set(undefined);
   try {
     const status = await authPair({ code: cleaned, label: "Web 浏览器" });
-    authState.set(status);
+    const authed = !status.required || status.authenticated;
+    batch(() => {
+      authState.set(status);
+      authChecked.set(true);
+      authPhase.set(authed ? "ready" : "pairing_required");
+      if (authed) authError.set(undefined);
+    });
     return status.authenticated;
   } catch (err) {
     authError.set(errorText(err));
