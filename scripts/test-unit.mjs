@@ -1460,10 +1460,22 @@ describe("Git/file and PTY workspace boundary", () => {
       await assert.rejects(gitService.readFilePreview({ rootPath, filePath }), { statusCode: 403 });
       await assert.rejects(gitService.writeFileContent({ rootPath, filePath, content: "no" }), { statusCode: 403 });
     }
-    for (const filePath of ["dangling-link", "git-alias/config"]) {
+    for (const filePath of ["dangling-link", ".git/config", "git-alias/config"]) {
       await assert.rejects(gitService.writeFileContent({ rootPath, filePath, content: "no" }), { statusCode: 403 });
     }
-    await assert.rejects(gitService.listFiles({ rootPath, dirPath: "external-dir" }), { statusCode: 403 });
+    for (const filePath of [".git/config", "git-alias/config"]) {
+      await assert.rejects(gitService.readFilePreview({ rootPath, filePath }), { statusCode: 403 });
+    }
+    for (const dirPath of ["external-dir", ".git", "git-alias"]) {
+      await assert.rejects(gitService.listFiles({ rootPath, dirPath }), { statusCode: 403 });
+    }
+    assert.equal((await gitService.readFilePreview({ rootPath, filePath: "tracked.txt" })).content, "initial\n");
+    await writeFile(join(rootPath, ".gitignore"), "node_modules/\n");
+    assert.equal((await gitService.readFilePreview({ rootPath, filePath: ".gitignore" })).content, "node_modules/\n");
+    const rootListing = await gitService.listFiles({ rootPath });
+    assert.equal(rootListing.entries.some((entry) => entry.name === ".git"), false);
+    assert.equal(rootListing.entries.some((entry) => entry.name === "tracked.txt"), true);
+    assert.equal(rootListing.entries.some((entry) => entry.name === ".gitignore"), true);
     await assert.rejects(gitService.discardFile({ path: rootPath, filePath: "external-dir/protected.txt" }), { statusCode: 403 });
     await gitService.discardFile({ path: rootPath, filePath: "external-link" });
     await assert.rejects(lstat(join(rootPath, "external-link")), { code: "ENOENT" });
