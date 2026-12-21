@@ -290,6 +290,15 @@ describe("Phase 2B Track C wiring & design guardrails", () => {
     assert.match(filesSrc, /EDITOR_EXIT_HINT_ZH/);
   });
 
+  it("uses lifted fileEditing() in FilesTab focus exit, accessibility labels, and exit hints without bare editing()/editDraft() calls", async () => {
+    const filesSrc = await readFile(join(REPO_ROOT, "src/components/review/FilesTab.tsx"), "utf8");
+    assert.doesNotMatch(filesSrc, /\bediting\s*\(/);
+    assert.doesNotMatch(filesSrc, /\beditDraft\s*\(/);
+    assert.match(filesSrc, /if\s*\(\s*fileEditing\(\)\s*&&\s*cancelEditBtnRef\s*\)/);
+    assert.match(filesSrc, /formatEditorAccessibilityLabel\([^;\n]*fileEditing\(\)\s*\)/);
+    assert.match(filesSrc, /<If\s+when=\{fileEditing\(\)\}>[\s\S]{0,200}EDITOR_EXIT_HINT_ZH/);
+  });
+
   it("wires QuickOpenDialog fast fuzzy search, modified indicator, and single-Escape close", async () => {
     const quickOpenSrc = await readFile(join(REPO_ROOT, "src/components/QuickOpenDialog.tsx"), "utf8");
     const modalDialogSrc = await readFile(join(REPO_ROOT, "src/ui/dialog.tsx"), "utf8");
