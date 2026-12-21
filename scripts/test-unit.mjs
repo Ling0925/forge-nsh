@@ -6102,3 +6102,370 @@ describe("File search index precomputation, top-K selection, streaming git ls-fi
     }
   });
 });
+
+describe("Super Agent settings validation, draft cleanup, and offline guards", () => {
+  let superAgentModPromise;
+  let mockStoreState;
+
+  function loadSuperAgentModule() {
+    if (!superAgentModPromise) {
+      function createSignal(initial) {
+        let value = initial;
+        const read = () => value;
+        read.set = (next) => {
+          value = next;
+        };
+        read.update = (updater) => {
+          value = updater(value);
+        };
+        return read;
+      }
+
+      mockStoreState = {
+        coreSettings: createSignal(undefined),
+        settingsWritable: createSignal(true),
+        workspace: createSignal("/repo/workspace"),
+        saveCalls: [],
+        saveImpl: async (input) => {
+          const current = mockStoreState.coreSettings() ?? {
+            theme: "system",
+            defaultPermission: "workspace",
+            requestTimeoutMs: 60000,
+            contextBudgetChars: 100000,
+            agentProfiles: [],
+          };
+          if (input?.settings?.superAgent) {
+            const sa = input.settings.superAgent;
+            const next = {
+              ...current,
+              superAgent: {
+                enabled: sa.enabled,
+                workspace: sa.workspace,
+                routerProfileId: sa.routerProfileId,
+                workerProfileId: sa.workerProfileId,
+                maxWorkers: sa.maxWorkers,
+                workItems: sa.workItems,
+                github: sa.github
+                  ? {
+                      login: sa.github.login,
+                      repos: sa.github.repos,
+                      webhook: sa.github.webhook,
+                      hasWebhookSecret: Boolean(sa.github.webhookSecret || current.superAgent?.github?.hasWebhookSecret),
+                    }
+                  : undefined,
+                board: sa.board
+                  ? {
+                      url: sa.board.url,
+                      projectId: sa.board.projectId,
+                      accountable: sa.board.accountable,
+                      hasToken: Boolean(sa.board.token || current.superAgent?.board?.hasToken),
+                    }
+                  : undefined,
+              },
+            };
+            mockStoreState.coreSettings.set(next);
+            return next;
+          }
+          return current;
+        },
+      };
+
+      const nshVirtualUrl = "data:text/javascript;base64," + Buffer.from(`
+        export function signal(initial) {
+          let value = initial;
+          const read = () => value;
+          read.set = (next) => { value = next; };
+          read.update = (fn) => { value = fn(value); };
+          return read;
+        }
+        export function computed(fn) { return () => fn(); }
+        export function batch(fn) { return fn(); }
+      `).toString("base64");
+
+      globalThis.__superAgentTestStore = mockStoreState;
+      const storeVirtualUrl = "data:text/javascript;base64," + Buffer.from(`
+        const s = globalThis.__superAgentTestStore;
+        export const coreSettings = s.coreSettings;
+        export const settingsWritable = s.settingsWritable;
+        export const workspace = s.workspace;
+        export async function saveSettings(input) {
+          s.saveCalls.push(input);
+          return s.saveImpl(input);
+        }
+      `).toString("base64");
+
+      const hooks = registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (context.parentURL?.includes("/src/settings/")) {
+            if (specifier === "nsh") return { url: nshVirtualUrl, shortCircuit: true };
+            if (specifier === "../store") return { url: storeVirtualUrl, shortCircuit: true };
+            if (
+              specifier.startsWith(".") &&
+              !specifier.endsWith(".ts") &&
+              !specifier.endsWith(".tsx") &&
+              !specifier.endsWith(".js") &&
+              !specifier.endsWith(".mjs")
+            ) {
+              return nextResolve(`${specifier}.ts`, context);
+            }
+          }
+          return nextResolve(specifier, context);
+        },
+      });
+
+      superAgentModPromise = import("../src/settings/super-agent.ts").finally(() => {
+        hooks.deregister();
+      });
+    }
+    return superAgentModPromise;
+  }
+
+  function baseSettings(overrides = {}) {
+    return {
+      theme: "system",
+      defaultPermission: "workspace",
+      requestTimeoutMs: 60000,
+      contextBudgetChars: 100000,
+      agentProfiles: [
+        {
+          id: "sa-router",
+          name: "Router",
+          description: "Routes events",
+          whenToUse: "Always",
+          instructions: "Route events",
+          enabled: true,
+          isolation: "shared",
+          permission: "workspace",
+          revision: 1,
+        },
+      ],
+      superAgent: {
+        enabled: false,
+        workspace: "/repo/workspace",
+        routerProfileId: "sa-router",
+        workerProfileId: "sa-worker",
+        maxWorkers: 2,
+        workItems: { backend: "local" },
+        github: {
+          login: "octocat",
+          repos: ["owner/repo"],
+          webhook: { port: 8787 },
+          hasWebhookSecret: true,
+        },
+        ...overrides,
+      },
+    };
+  }
+
+  it("blocks save on invalid maxWorkers, webhookPort, and role IDs without reverting draft values", async () => {
+    const mod = await loadSuperAgentModule();
+    try {
+      mockStoreState.saveCalls.length = 0;
+      mockStoreState.settingsWritable.set(true);
+      const initial = baseSettings();
+      mockStoreState.coreSettings.set(initial);
+      mod.adoptSuperAgentSettings(initial, true);
+
+      const invalidCases = [
+        { maxWorkers: "0", webhookPort: "8787" },
+        { maxWorkers: "-3", webhookPort: "8787" },
+        { maxWorkers: "65", webhookPort: "8787" },
+        { maxWorkers: "2.5", webhookPort: "8787" },
+        { maxWorkers: "abc", webhookPort: "8787" },
+        { maxWorkers: "", webhookPort: "8787" },
+        { maxWorkers: "2", webhookPort: "0" },
+        { maxWorkers: "2", webhookPort: "-80" },
+        { maxWorkers: "2", webhookPort: "65536" },
+        { maxWorkers: "2", webhookPort: "80.5" },
+        { maxWorkers: "2", webhookPort: "port" },
+        { maxWorkers: "2", webhookPort: "" },
+      ];
+
+      for (const tc of invalidCases) {
+        mod.updateSuperAgentDraft({
+          maxWorkers: tc.maxWorkers,
+          webhookPort: tc.webhookPort,
+          routerProfileId: "sa-router",
+          workerProfileId: "sa-worker",
+        });
+        const ok = await mod.saveSuperAgentConfig();
+        assert.equal(ok, false, `Expected save failure for ${JSON.stringify(tc)}`);
+        assert.equal(mockStoreState.saveCalls.length, 0, "Invalid values must not call saveSettings");
+        assert.equal(mod.superAgentConfigStatus().state, "error");
+        assert.ok(mod.superAgentValidation().length >= 1);
+        assert.equal(mod.superAgentDraft().maxWorkers, tc.maxWorkers, "Typed maxWorkers must not be reverted");
+        assert.equal(mod.superAgentDraft().webhookPort, tc.webhookPort, "Typed webhookPort must not be reverted");
+        if (tc.maxWorkers !== "2") {
+          assert.ok(mod.superAgentFieldErrors().maxWorkers, `Expected field error for maxWorkers=${tc.maxWorkers}`);
+        }
+        if (tc.webhookPort !== "8787") {
+          assert.ok(mod.superAgentFieldErrors().webhookPort, `Expected field error for webhookPort=${tc.webhookPort}`);
+        }
+      }
+
+      // Multiple simultaneous errors populate both ValidationList and each field error.
+      mod.updateSuperAgentDraft({
+        routerProfileId: "9invalid",
+        workerProfileId: "bad id!",
+        maxWorkers: "99",
+        webhookPort: "70000",
+      });
+      assert.equal(await mod.saveSuperAgentConfig(), false);
+      assert.equal(mod.superAgentValidation().length, 4);
+      assert.ok(mod.superAgentFieldErrors().routerProfileId);
+      assert.ok(mod.superAgentFieldErrors().workerProfileId);
+      assert.ok(mod.superAgentFieldErrors().maxWorkers);
+      assert.ok(mod.superAgentFieldErrors().webhookPort);
+      assert.equal(mockStoreState.saveCalls.length, 0);
+
+      // Editing clears validation errors and resets error status to idle.
+      mod.updateSuperAgentDraft({
+        routerProfileId: "sa-router",
+        workerProfileId: "sa-worker",
+        maxWorkers: "4",
+        webhookPort: "9090",
+      });
+      assert.deepEqual(mod.superAgentValidation(), []);
+      assert.deepEqual(mod.superAgentFieldErrors(), {});
+      assert.equal(mod.superAgentConfigStatus().state, "idle");
+
+      // Valid values save cleanly and preserve wire schema.
+      assert.equal(await mod.saveSuperAgentConfig(), true);
+      assert.equal(mockStoreState.saveCalls.length, 1);
+      assert.equal(mockStoreState.saveCalls[0].settings.superAgent.maxWorkers, 4);
+      assert.equal(mockStoreState.saveCalls[0].settings.superAgent.github.webhook.port, 9090);
+      assert.equal(mod.superAgentConfigStatus().state, "saved");
+      assert.equal(mod.superAgentConfigDirty(), false);
+    } finally {
+      mod.resetSuperAgentDraft();
+    }
+  });
+
+  it("resets config draft without wiping an open role draft and clears role dirty state on collapse", async () => {
+    const mod = await loadSuperAgentModule();
+    try {
+      mockStoreState.saveCalls.length = 0;
+      mockStoreState.settingsWritable.set(true);
+      const initial = baseSettings();
+      mockStoreState.coreSettings.set(initial);
+      mod.adoptSuperAgentSettings(initial, true);
+
+      // Edit both config (including write-only secrets) and role draft.
+      mod.updateSuperAgentDraft({
+        maxWorkers: "8",
+        webhookSecret: "new-secret",
+        boardToken: "new-token",
+      });
+      mod.toggleAgentProfileDraft();
+      mod.updateAgentProfileDraft({
+        id: "reviewer",
+        name: "Code Reviewer",
+        instructions: "Review PRs",
+      });
+      assert.equal(mod.superAgentConfigDirty(), true);
+      assert.equal(mod.agentProfileDirty(), true);
+      assert.equal(mod.superAgentDirty(), true);
+
+      // Config footer reset restores config & clears secrets but preserves open role draft.
+      mod.resetSuperAgentConfigDraft();
+      assert.equal(mod.superAgentConfigDirty(), false);
+      assert.equal(mod.superAgentDraft().maxWorkers, "2");
+      assert.equal(mod.superAgentDraft().webhookSecret, "");
+      assert.equal(mod.superAgentDraft().boardToken, "");
+      assert.equal(mod.agentProfileDraft().open, true);
+      assert.equal(mod.agentProfileDraft().id, "reviewer");
+      assert.equal(mod.agentProfileDirty(), true);
+      assert.equal(mod.superAgentDirty(), true);
+
+      // Collapsing the role form clears hidden dirty edits so settings close sees clean state.
+      mod.toggleAgentProfileDraft();
+      assert.equal(mod.agentProfileDraft().open, false);
+      assert.equal(mod.agentProfileDraft().id, "");
+      assert.equal(mod.agentProfileDraft().name, "");
+      assert.equal(mod.agentProfileDirty(), false);
+      assert.equal(mod.superAgentDirty(), false);
+
+      // Reopening starts with a fresh clean draft.
+      mod.toggleAgentProfileDraft();
+      assert.equal(mod.agentProfileDraft().open, true);
+      assert.equal(mod.agentProfileDraft().id, "");
+      assert.equal(mod.agentProfileDirty(), false);
+    } finally {
+      mod.resetSuperAgentDraft();
+    }
+  });
+
+  it("blocks config and role mutations when offline or busy and separates role status feedback", async () => {
+    const mod = await loadSuperAgentModule();
+    try {
+      mockStoreState.saveCalls.length = 0;
+      const initial = baseSettings();
+      mockStoreState.coreSettings.set(initial);
+      mod.adoptSuperAgentSettings(initial, true);
+
+      // Offline guard blocks saveSuperAgentConfig, saveAgentProfile, removeAgentProfile.
+      mockStoreState.settingsWritable.set(false);
+      mod.updateSuperAgentDraft({ maxWorkers: "4" });
+      assert.equal(await mod.saveSuperAgentConfig(), false);
+      assert.equal(
+        await mod.saveAgentProfile({
+          id: "reviewer",
+          name: "Reviewer",
+          description: "Desc",
+          whenToUse: "Desc",
+          instructions: "Check",
+          isolation: "worktree",
+          permission: "workspace",
+        }),
+        false,
+      );
+      assert.equal(await mod.removeAgentProfile("sa-router"), false);
+      assert.equal(mockStoreState.saveCalls.length, 0);
+
+      // Invalid role ID sets agentProfileStatus & agentProfileFieldErrors without touching config status.
+      mockStoreState.settingsWritable.set(true);
+      assert.equal(
+        await mod.saveAgentProfile({
+          id: "1bad-role",
+          name: "Bad",
+          description: "Desc",
+          whenToUse: "Desc",
+          instructions: "Check",
+          isolation: "worktree",
+          permission: "workspace",
+        }),
+        false,
+      );
+      assert.equal(mod.agentProfileStatus().state, "error");
+      assert.ok(mod.agentProfileFieldErrors().id);
+      assert.equal(mod.superAgentConfigStatus().state, "idle");
+    } finally {
+      mockStoreState.settingsWritable.set(true);
+      mod.resetSuperAgentDraft();
+    }
+  });
+
+  it("wires SuperAgentSettings.tsx with shared validation, SaveStatusLine, SegmentedControl, numeric keyboardType, and offline guards", async () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const src = await readFile(join(repoRoot, "src/components/settings/SuperAgentSettings.tsx"), "utf8");
+
+    assert.doesNotMatch(src, /controlHeightClass/);
+    assert.doesNotMatch(src, /superAgentError/);
+    assert.doesNotMatch(src, /superAgentNotice/);
+    assert.match(src, /<ValidationList\s+errors=\{superAgentValidation\(\)\}\s*\/>/);
+    assert.match(src, /<SaveStatusLine\s+status=\{agentProfileStatus\(\)\}\s*\/>/);
+    assert.match(src, /<SaveStatusLine[\s\S]*?status=\{superAgentConfigStatus\(\)\}[\s\S]*?idleText=\{superAgentConfigDirty\(\) \? "有未保存更改" : ""\}/);
+    assert.match(src, /onPress=\{\(\) => resetSuperAgentConfigDraft\(\)\}/);
+    assert.match(src, /disabled=\{!superAgentConfigDirty\(\) \|\| disabled\(\)\}/);
+    assert.match(src, /const disabled = \(\) => !settingsWritable\(\) \|\| superAgentBusy\(\);/);
+    assert.match(src, /<Switch[\s\S]*?disabled=\{disabled\(\)\}/);
+    assert.equal((src.match(/<SegmentedControl\b/g) ?? []).length, 3, "Expected 3 SegmentedControl usages (isolation, permission, backend)");
+    assert.equal((src.match(/keyboardType="numeric"/g) ?? []).length, 2, "Expected numeric keyboardType on maxWorkers and webhookPort");
+    assert.match(src, /error=\{superAgentFieldErrors\(\)\.maxWorkers\}/);
+    assert.match(src, /error=\{superAgentFieldErrors\(\)\.webhookPort\}/);
+    assert.match(src, /error=\{superAgentFieldErrors\(\)\.routerProfileId\}/);
+    assert.match(src, /error=\{superAgentFieldErrors\(\)\.workerProfileId\}/);
+    assert.match(src, /error=\{agentProfileFieldErrors\(\)\.id\}/);
+  });
+});
+
