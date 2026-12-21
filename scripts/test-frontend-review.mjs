@@ -272,7 +272,12 @@ describe("Phase 2B Track C wiring & design guardrails", () => {
     assert.match(filesSrc, /目录树/);
     assert.match(filesSrc, /ancestorDirectoriesForFile/);
     assert.match(filesSrc, /resolveTreeFileId/);
-    assert.match(filesSrc, /for \(const dir of missingDirs\)[\s\S]{0,360}await loadWorkspaceDirectory\(dir\)/);
+    assert.match(filesSrc, /import\s*\{[^}]*\bcomputed\b[^}]*\buntracked\b[^}]*\}\s*from\s*"nsh"/);
+    assert.match(filesSrc, /untracked\(\(\) => \{[\s\S]{0,400}fileEntriesByDir\(\)/);
+    assert.match(filesSrc, /await loadWorkspaceDirectories\(/);
+    assert.match(filesSrc, /const treeItems = computed<TreeItem\[\]>\(/);
+    assert.doesNotMatch(filesSrc, /const treeItems = \(\): TreeItem\[\] =>/);
+    assert.doesNotMatch(filesSrc, /for \(const dir of missingDirs\)[\s\S]{0,360}await loadWorkspaceDirectory\(dir\)/);
     assert.doesNotMatch(filesSrc, /for \(const dir of ancestors\)[\s\S]{0,200}void loadWorkspaceDirectory\(dir\)/);
     assert.match(filesSrc, /pendingJumpLine/);
     assert.match(filesSrc, /goToLine\(/);
@@ -507,5 +512,654 @@ describe("Effective diff layout gating & ChangesTab session form reset", () => {
     ]) {
       assert.ok(resetBody.includes(resetCall), `session reset effect should include ${resetCall}`);
     }
+  });
+});
+
+function createReactiveRuntime() {
+  let activeObserver = null;
+  let batchDepth = 0;
+  const pendingEffects = new Set();
+
+  function flushPendingEffects() {
+    while (pendingEffects.size > 0) {
+      const toRun = [...pendingEffects];
+      pendingEffects.clear();
+      for (const runner of toRun) runner();
+    }
+  }
+
+  function signal(initialValue) {
+    let value = initialValue;
+    const subscribers = new Set();
+    const read = () => {
+      if (activeObserver) subscribers.add(activeObserver);
+      return value;
+    };
+    read.set = (next) => {
+      if (Object.is(value, next)) return;
+      value = next;
+      for (const sub of [...subscribers]) sub.invalidate();
+      if (batchDepth === 0) flushPendingEffects();
+    };
+    read.update = (fn) => read.set(fn(value));
+    return read;
+  }
+
+  function computed(fn) {
+    let dirty = true;
+    let cached;
+    const subscribers = new Set();
+    const node = {
+      invalidate() {
+        if (!dirty) {
+          dirty = true;
+          for (const sub of [...subscribers]) sub.invalidate();
+        }
+      },
+    };
+    return () => {
+      if (activeObserver) subscribers.add(activeObserver);
+      if (dirty) {
+        const prev = activeObserver;
+        activeObserver = node;
+        try {
+          cached = fn();
+          dirty = false;
+        } finally {
+          activeObserver = prev;
+        }
+      }
+      return cached;
+    };
+  }
+
+  function effect(fn) {
+    let disposed = false;
+    const runner = () => {
+      if (disposed) return;
+      const prev = activeObserver;
+      activeObserver = node;
+      try {
+        fn();
+      } finally {
+        activeObserver = prev;
+      }
+    };
+    const node = {
+      invalidate() {
+        if (disposed) return;
+        if (batchDepth > 0) {
+          pendingEffects.add(runner);
+        } else {
+          pendingEffects.add(runner);
+          flushPendingEffects();
+        }
+      },
+    };
+    runner();
+    return () => {
+      disposed = true;
+      pendingEffects.delete(runner);
+    };
+  }
+
+  function batch(fn) {
+    batchDepth += 1;
+    try {
+      return fn();
+    } finally {
+      batchDepth -= 1;
+      if (batchDepth === 0) flushPendingEffects();
+    }
+  }
+
+  function untracked(fn) {
+    const prev = activeObserver;
+    activeObserver = null;
+    try {
+      return fn();
+    } finally {
+      activeObserver = prev;
+    }
+  }
+
+  return { signal, computed, effect, batch, untracked };
+}
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function flushMicrotasks(turns = 6) {
+  let p = Promise.resolve();
+  for (let i = 0; i < turns; i += 1) {
+    p = p.then(() => {});
+  }
+  return p;
+}
+
+describe("Parallel ancestor directory loading & treeItems memoization", () => {
+  function createHarness({ fetchDir, useParallel = true, memoizeTree = true, root = "." }) {
+    const { signal, computed, effect, batch, untracked } = createReactiveRuntime();
+
+    const inspectorOpen = signal(true);
+    const reviewTab = signal("files");
+    const selectedFilePath = signal(undefined);
+    const fileRootPath = signal(root);
+    const fileEntriesByDir = signal({
+      [root]: [{ path: root === "." ? "a" : `${root}/a`, name: "a", kind: "directory" }],
+    });
+    const fileExpandedDirs = signal([]);
+    const filesLoading = signal(false);
+    const activeSessionId = signal("s1");
+    const lastError = signal(undefined);
+
+    const filesListSeqByDir = new Map();
+    let filesListEpoch = 0;
+    let filesLoadingCount = 0;
+    let entriesWriteCount = 0;
+    let buildTreeCalls = 0;
+    let effectRuns = 0;
+    let ancestorSyncSeq = 0;
+    let lastSyncedRoot = "";
+    const requestedAncestorDirs = new Set();
+
+    const origSetEntries = fileEntriesByDir.set;
+    fileEntriesByDir.set = (next) => {
+      entriesWriteCount += 1;
+      origSetEntries(next);
+    };
+
+    const beginFilesLoading = () => {
+      filesLoadingCount += 1;
+      if (filesLoadingCount === 1) filesLoading.set(true);
+    };
+    const endFilesLoading = () => {
+      filesLoadingCount = Math.max(0, filesLoadingCount - 1);
+      if (filesLoadingCount === 0) filesLoading.set(false);
+    };
+
+    async function loadWorkspaceDirectory(dirPath) {
+      const id = untracked(() => activeSessionId());
+      const trimmedDir = dirPath?.trim() || "";
+      const epoch = filesListEpoch;
+      const dirKey = trimmedDir || "__root__:.";
+      const seq = (filesListSeqByDir.get(dirKey) ?? 0) + 1;
+      filesListSeqByDir.set(dirKey, seq);
+      beginFilesLoading();
+      try {
+        const listing = await fetchDir(trimmedDir);
+        const stillCurrent = untracked(
+          () => epoch === filesListEpoch && filesListSeqByDir.get(dirKey) === seq && activeSessionId() === id,
+        );
+        if (!stillCurrent) return;
+        untracked(() => {
+          batch(() => {
+            fileEntriesByDir.set({
+              ...fileEntriesByDir(),
+              [listing.path]: listing.entries,
+            });
+          });
+        });
+      } catch (error) {
+        if (epoch === filesListEpoch && filesListSeqByDir.get(dirKey) === seq) {
+          lastError.set(error instanceof Error ? error.message : String(error));
+        }
+      } finally {
+        endFilesLoading();
+      }
+    }
+
+    async function loadWorkspaceDirectories(dirPaths) {
+      const uniqueDirs = [];
+      const seen = new Set();
+      for (const raw of dirPaths) {
+        const trimmed = raw.trim();
+        if (!trimmed || seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        uniqueDirs.push(trimmed);
+      }
+      if (uniqueDirs.length === 0) return;
+
+      const id = untracked(() => activeSessionId());
+      const epoch = filesListEpoch;
+      const requests = uniqueDirs.map((dir) => {
+        const seq = (filesListSeqByDir.get(dir) ?? 0) + 1;
+        filesListSeqByDir.set(dir, seq);
+        return { dir, seq };
+      });
+
+      beginFilesLoading();
+      try {
+        const settled = await Promise.allSettled(requests.map(({ dir }) => fetchDir(dir)));
+        const stillCurrentEpoch = untracked(() => epoch === filesListEpoch && activeSessionId() === id);
+        if (!stillCurrentEpoch) return;
+
+        const merged = {};
+        let hasUpdates = false;
+        let firstActiveError;
+        for (let i = 0; i < settled.length; i += 1) {
+          const outcome = settled[i];
+          const { dir, seq } = requests[i];
+          if (filesListSeqByDir.get(dir) !== seq) continue;
+          if (outcome.status === "fulfilled") {
+            merged[outcome.value.path] = outcome.value.entries;
+            hasUpdates = true;
+          } else if (firstActiveError === undefined) {
+            firstActiveError = outcome.reason;
+          }
+        }
+
+        if (!hasUpdates && firstActiveError === undefined) return;
+        untracked(() => {
+          batch(() => {
+            if (hasUpdates) {
+              fileEntriesByDir.set({
+                ...fileEntriesByDir(),
+                ...merged,
+              });
+            }
+            if (firstActiveError !== undefined) {
+              lastError.set(firstActiveError instanceof Error ? firstActiveError.message : String(firstActiveError));
+            }
+          });
+        });
+      } finally {
+        endFilesLoading();
+      }
+    }
+
+    const switchRoot = (nextRoot) => {
+      batch(() => {
+        filesListEpoch += 1;
+        filesListSeqByDir.clear();
+        fileRootPath.set(nextRoot);
+        fileEntriesByDir.set({ [nextRoot]: [] });
+        fileExpandedDirs.set([]);
+        selectedFilePath.set(undefined);
+      });
+    };
+
+    const treeUsesAbsolutePaths = () => {
+      const r = fileRootPath();
+      if (!r || r === ".") return false;
+      const rootEntries = fileEntriesByDir()[r];
+      if (rootEntries && rootEntries.length > 0) {
+        return rootEntries[0].path.startsWith(`${r.replace(/\/+$/, "")}/`) || rootEntries[0].path.startsWith("/");
+      }
+      return r.startsWith("/");
+    };
+
+    function buildTreeItems(dirPath) {
+      const entries = fileEntriesByDir()[dirPath];
+      if (!entries) return [];
+      return entries.map((entry) => {
+        if (entry.kind === "directory") {
+          const children = fileEntriesByDir()[entry.path];
+          return {
+            id: entry.path,
+            label: entry.name,
+            children: children ? buildTreeItems(entry.path) : [{ id: `${entry.path}/__loading`, label: "…", disabled: true }],
+          };
+        }
+        return { id: entry.path, label: entry.name };
+      });
+    }
+
+    const runBuildTreeRoot = (r) => {
+      buildTreeCalls += 1;
+      return buildTreeItems(r);
+    };
+
+    const treeItems = memoizeTree
+      ? computed(() => {
+          const r = fileRootPath();
+          return r ? runBuildTreeRoot(r) : [];
+        })
+      : () => {
+          const r = fileRootPath();
+          return r ? runBuildTreeRoot(r) : [];
+        };
+
+    if (useParallel) {
+      effect(() => {
+        effectRuns += 1;
+        const open = inspectorOpen();
+        const tab = reviewTab();
+        const sel = selectedFilePath();
+        const r = fileRootPath();
+        if (r !== lastSyncedRoot) {
+          lastSyncedRoot = r;
+          requestedAncestorDirs.clear();
+          ancestorSyncSeq += 1;
+        }
+        if (!open || tab !== "files" || !sel || !r) return;
+
+        const missingDirs = untracked(() => {
+          const entriesMap = fileEntriesByDir();
+          const ancestors = ancestorDirectoriesForFile(sel, r, treeUsesAbsolutePaths());
+          if (ancestors.length === 0) return [];
+          const currentExpanded = fileExpandedDirs();
+          const missingExpanded = ancestors.filter((dir) => !currentExpanded.includes(dir));
+          if (missingExpanded.length > 0) {
+            fileExpandedDirs.set([...currentExpanded, ...missingExpanded]);
+          }
+          return ancestors.filter((dir) => !entriesMap[dir] && !requestedAncestorDirs.has(dir));
+        });
+        if (missingDirs.length === 0) return;
+
+        for (const dir of missingDirs) requestedAncestorDirs.add(dir);
+        const syncSeq = ancestorSyncSeq;
+        queueMicrotask(() => {
+          void (async () => {
+            if (syncSeq !== ancestorSyncSeq) return;
+            const toLoad = missingDirs.filter((dir) => !untracked(() => fileEntriesByDir())[dir]);
+            if (toLoad.length === 0) return;
+            try {
+              await loadWorkspaceDirectories(toLoad);
+            } finally {
+              if (syncSeq === ancestorSyncSeq) {
+                const latestEntries = untracked(() => fileEntriesByDir());
+                for (const dir of missingDirs) {
+                  if (!latestEntries[dir]) requestedAncestorDirs.delete(dir);
+                }
+              }
+            }
+          })();
+        });
+      });
+    } else {
+      // Baseline sequential implementation (for before-and-after comparison)
+      effect(() => {
+        effectRuns += 1;
+        const open = inspectorOpen();
+        const tab = reviewTab();
+        const sel = selectedFilePath();
+        const r = fileRootPath();
+        const entriesMap = fileEntriesByDir();
+        if (r !== lastSyncedRoot) {
+          lastSyncedRoot = r;
+          requestedAncestorDirs.clear();
+          ancestorSyncSeq += 1;
+        }
+        if (!open || tab !== "files" || !sel || !r) return;
+
+        const ancestors = ancestorDirectoriesForFile(sel, r, treeUsesAbsolutePaths());
+        if (ancestors.length === 0) return;
+        const currentExpanded = fileExpandedDirs();
+        const missingExpanded = ancestors.filter((dir) => !currentExpanded.includes(dir));
+        if (missingExpanded.length > 0) {
+          fileExpandedDirs.set([...currentExpanded, ...missingExpanded]);
+        }
+        const missingDirs = ancestors.filter((dir) => !entriesMap[dir] && !requestedAncestorDirs.has(dir));
+        if (missingDirs.length === 0) return;
+
+        const syncSeq = ++ancestorSyncSeq;
+        queueMicrotask(() => {
+          void (async () => {
+            for (const dir of missingDirs) {
+              if (syncSeq !== ancestorSyncSeq) return;
+              if (fileEntriesByDir()[dir] || requestedAncestorDirs.has(dir)) continue;
+              requestedAncestorDirs.add(dir);
+              try {
+                await loadWorkspaceDirectory(dir);
+              } finally {
+                if (!fileEntriesByDir()[dir]) requestedAncestorDirs.delete(dir);
+              }
+            }
+          })();
+        });
+      });
+    }
+
+    return {
+      inspectorOpen,
+      reviewTab,
+      selectedFilePath,
+      fileRootPath,
+      fileEntriesByDir,
+      fileExpandedDirs,
+      filesLoading,
+      activeSessionId,
+      lastError,
+      requestedAncestorDirs,
+      treeItems,
+      switchRoot,
+      stats: () => ({
+        entriesWriteCount,
+        buildTreeCalls,
+        effectRuns,
+        ancestorSyncSeq,
+      }),
+      resetCounters: () => {
+        entriesWriteCount = 0;
+        buildTreeCalls = 0;
+        effectRuns = 0;
+      },
+    };
+  }
+
+  function makeFiveLevelListings() {
+    return {
+      a: { path: "a", entries: [{ path: "a/b", name: "b", kind: "directory" }] },
+      "a/b": { path: "a/b", entries: [{ path: "a/b/c", name: "c", kind: "directory" }] },
+      "a/b/c": { path: "a/b/c", entries: [{ path: "a/b/c/d", name: "d", kind: "directory" }] },
+      "a/b/c/d": { path: "a/b/c/d", entries: [{ path: "a/b/c/d/e", name: "e", kind: "directory" }] },
+      "a/b/c/d/e": { path: "a/b/c/d/e", entries: [{ path: "a/b/c/d/e/target.ts", name: "target.ts", kind: "file" }] },
+    };
+  }
+
+  it("loads all 5 ancestors concurrently before any resolves, writes fileEntriesByDir once, and rebuilds treeItems once", async () => {
+    const listings = makeFiveLevelListings();
+    const deferredByDir = new Map();
+    const started = [];
+
+    const harness = createHarness({
+      fetchDir: (dir) => {
+        started.push(dir);
+        const d = createDeferred();
+        deferredByDir.set(dir, d);
+        return d.promise;
+      },
+    });
+
+    // Warm initial tree read and reset counters before opening the nested file.
+    harness.treeItems();
+    harness.resetCounters();
+    const seqBeforeOpen = harness.stats().ancestorSyncSeq;
+
+    harness.selectedFilePath.set("a/b/c/d/e/target.ts");
+    await flushMicrotasks();
+
+    // All 5 ancestor requests must have started concurrently before any resolves.
+    assert.deepEqual(started, ["a", "a/b", "a/b/c", "a/b/c/d", "a/b/c/d/e"]);
+    assert.equal(harness.filesLoading(), true);
+    assert.equal(harness.stats().entriesWriteCount, 0);
+
+    // Resolve all 5 delayed responses in reverse order to prove order independence.
+    for (const dir of ["a/b/c/d/e", "a/b/c/d", "a/b/c", "a/b", "a"]) {
+      deferredByDir.get(dir).resolve(listings[dir]);
+    }
+    await flushMicrotasks();
+
+    assert.equal(harness.filesLoading(), false);
+    assert.equal(harness.stats().entriesWriteCount, 1, "fileEntriesByDir should receive one merged write");
+    assert.equal(harness.stats().effectRuns, 1, "ancestor sync effect must not re-run on fileEntriesByDir update");
+    assert.equal(harness.stats().ancestorSyncSeq, seqBeforeOpen, "ancestorSyncSeq must not increment on fileEntriesByDir update");
+
+    // Repeated reads of computed treeItems() must invoke buildTreeItems only once after settlement.
+    const firstTree = harness.treeItems();
+    const secondTree = harness.treeItems();
+    const thirdTree = harness.treeItems();
+    assert.equal(harness.stats().buildTreeCalls, 1, "buildTreeItems should run once after batch commits");
+    assert.equal(firstTree, secondTree);
+    assert.equal(secondTree, thirdTree);
+
+    // Verify full 5-level tree hierarchy is intact with target leaf node.
+    const leaf = firstTree[0].children[0].children[0].children[0].children[0].children[0];
+    assert.deepEqual(leaf, { id: "a/b/c/d/e/target.ts", label: "target.ts" });
+  });
+
+  it("discards stale ancestor batch responses and clears requestedAncestorDirs when switching root mid-batch", async () => {
+    const listings = makeFiveLevelListings();
+    const deferredByDir = new Map();
+
+    const harness = createHarness({
+      root: "/repo-a",
+      fetchDir: (dir) => {
+        const d = createDeferred();
+        deferredByDir.set(dir, d);
+        return d.promise;
+      },
+    });
+
+    harness.selectedFilePath.set("a/b/c/d/e/target.ts");
+    await flushMicrotasks();
+    assert.equal(deferredByDir.size, 5);
+    assert.equal(harness.requestedAncestorDirs.size, 5);
+
+    // Switch root mid-batch before any response settles.
+    harness.switchRoot("/repo-b");
+    assert.equal(harness.requestedAncestorDirs.size, 0, "root switch must clear requestedAncestorDirs");
+
+    // Settle stale responses (4 fulfilled, 1 rejected).
+    const dirs = [...deferredByDir.keys()];
+    for (let i = 0; i < dirs.length - 1; i += 1) {
+      const dir = dirs[i];
+      const rel = dir.replace(/^\/repo-a\//, "");
+      deferredByDir.get(dir).resolve({ path: dir, entries: listings[rel].entries });
+    }
+    deferredByDir.get(dirs[dirs.length - 1]).reject(new Error("stale timeout"));
+    await flushMicrotasks();
+
+    assert.equal(harness.filesLoading(), false);
+    assert.equal(harness.lastError(), undefined, "stale error from previous root must be ignored");
+    assert.deepEqual(Object.keys(harness.fileEntriesByDir()), ["/repo-b"], "stale listings must be discarded");
+  });
+
+  it("recovers cleanly after a transient directory error by evicting only the failed directory for retry", async () => {
+    const listings = makeFiveLevelListings();
+    let failOnce = true;
+    const requestedBatches = [];
+
+    const harness = createHarness({
+      fetchDir: async (dir) => {
+        requestedBatches.push(dir);
+        if (dir === "a/b/c" && failOnce) {
+          failOnce = false;
+          throw new Error("transient network error");
+        }
+        return listings[dir];
+      },
+    });
+
+    harness.resetCounters();
+    harness.selectedFilePath.set("a/b/c/d/e/target.ts");
+    await flushMicrotasks(10);
+
+    assert.equal(harness.stats().entriesWriteCount, 1, "4 successful directories commit in one batch");
+    assert.equal(harness.lastError(), "transient network error");
+    assert.equal(Boolean(harness.fileEntriesByDir()["a/b/c"]), false);
+    assert.equal(harness.requestedAncestorDirs.has("a/b/c"), false, "failed dir must be removed from requestedAncestorDirs");
+
+    // Retry by selecting another file under the same ancestor path: only the failed dir is requested.
+    requestedBatches.length = 0;
+    harness.selectedFilePath.set("a/b/c/d/e/other.ts");
+    await flushMicrotasks(10);
+
+    assert.deepEqual(requestedBatches, ["a/b/c"]);
+    assert.ok(harness.fileEntriesByDir()["a/b/c"], "retried directory should populate cleanly");
+  });
+
+  it("benchmark: before-and-after measurements for D = 5 nested file reveal", async (t) => {
+    const listings = makeFiveLevelListings();
+    const D = 5;
+
+    async function measure(useParallel, memoizeTree) {
+      let waves = 0;
+      let inFlight = 0;
+      const pending = [];
+
+      const harness = createHarness({
+        useParallel,
+        memoizeTree,
+        fetchDir: (dir) => {
+          if (inFlight === 0) waves += 1;
+          inFlight += 1;
+          const d = createDeferred();
+          pending.push({ dir, deferred: d });
+          return d.promise.finally(() => {
+            inFlight -= 1;
+          });
+        },
+      });
+
+      // Warm initial tree read, then measure the reveal of a D=5 nested file.
+      harness.treeItems();
+      harness.resetCounters();
+
+      harness.selectedFilePath.set("a/b/c/d/e/target.ts");
+      await flushMicrotasks();
+
+      while (pending.length > 0) {
+        const wave = pending.splice(0, pending.length);
+        for (const { dir, deferred } of wave) {
+          deferred.resolve(listings[dir]);
+        }
+        await flushMicrotasks();
+        // Simulate Tree reading treeItems() after each state commit.
+        harness.treeItems();
+      }
+
+      const s = harness.stats();
+      return {
+        waves,
+        entriesWrites: s.entriesWriteCount,
+        treeRebuilds: s.buildTreeCalls,
+        effectRuns: s.effectRuns,
+      };
+    }
+
+    const baseline = await measure(false, false);
+    const optimized = await measure(true, true);
+
+    assert.equal(baseline.waves, D);
+    assert.equal(baseline.entriesWrites, D);
+    assert.equal(baseline.treeRebuilds, D);
+
+    assert.equal(optimized.waves, 1);
+    assert.equal(optimized.entriesWrites, 1);
+    assert.equal(optimized.treeRebuilds, 1);
+    assert.equal(optimized.effectRuns, 1);
+
+    t.diagnostic(
+      `[benchmark ancestor-sync D=${D}] request waves: ${baseline.waves} -> ${optimized.waves}; ` +
+      `fileEntriesByDir writes: ${baseline.entriesWrites} -> ${optimized.entriesWrites}; ` +
+      `buildTreeItems rebuilds: ${baseline.treeRebuilds} -> ${optimized.treeRebuilds}; ` +
+      `effect runs: ${baseline.effectRuns} -> ${optimized.effectRuns}`,
+    );
+  });
+
+  it("wires loadWorkspaceDirectories in review-store.ts with Promise.allSettled, epoch/seq guards, loading count, and single batch commit", async () => {
+    const storeSrc = await readFile(join(REPO_ROOT, "src/review-store.ts"), "utf8");
+    const fnMatch = storeSrc.match(/export async function loadWorkspaceDirectories\([\s\S]*?\n\}/);
+    assert.ok(fnMatch, "review-store.ts should export loadWorkspaceDirectories");
+    const fnBody = fnMatch[0];
+    assert.match(fnBody, /Promise\.allSettled\(/);
+    assert.match(fnBody, /gatewayListFiles\(/);
+    assert.match(fnBody, /listWorkspaceEntries/);
+    assert.match(fnBody, /filesListEpoch/);
+    assert.match(fnBody, /filesListSeqByDir/);
+    assert.match(fnBody, /beginFilesLoading\(\)/);
+    assert.match(fnBody, /endFilesLoading\(\)/);
+    assert.match(fnBody, /batch\(\(\) => \{/);
+    assert.match(fnBody, /fileEntriesByDir\.set\(/);
+    assert.match(fnBody, /lastError\.set\(/);
   });
 });
