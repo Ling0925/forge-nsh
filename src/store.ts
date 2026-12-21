@@ -1,4 +1,4 @@
-import { batch, computed, effect, setColorScheme, signal, Storage } from "nsh";
+import { batch, computed, effect, horizontalSizeClass, setColorScheme, signal, Storage } from "nsh";
 import { describeToolTitleZh, ptyReasonLabelZh } from "./copy";
 import {
   type AggregatedFileChange,
@@ -14,6 +14,7 @@ import {
   type WorkspaceGroup,
 } from "./fleet";
 import { clampText, errorText, formatNumber, permissionLabel } from "./format";
+import { resolveWorkbenchLayout } from "./header-model";
 import {
   fleetAllowWorkspace,
   fleetDeleteThreadMeta,
@@ -513,6 +514,7 @@ export const shortcutsDialogOpen = signal(false);
 export const workspaceBrowserOpen = signal(false);
 export const pendingBoardOpen = signal(false);
 export const renameTargetSessionId = signal<string | undefined>();
+export const removeWorktreeTargetSessionId = signal<string | undefined>();
 export const newThreadDialogOpen = signal(false);
 export const newThreadDefaultWorkspace = signal<string | undefined>();
 export const newThreadDefaultProjectId = signal<string | undefined>();
@@ -621,8 +623,13 @@ export type GlobalModalId =
   | "workspaceBrowser"
   | "pendingBoard"
   | "rename"
+  | "removeWorktree"
   | "newThread"
   | "project";
+
+function currentWorkbenchLayout() {
+  return resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
+}
 
 export function closeAllModals(except?: GlobalModalId): void {
   batch(() => {
@@ -632,8 +639,47 @@ export function closeAllModals(except?: GlobalModalId): void {
     if (except !== "workspaceBrowser") workspaceBrowserOpen.set(false);
     if (except !== "pendingBoard") pendingBoardOpen.set(false);
     if (except !== "rename") renameTargetSessionId.set(undefined);
+    if (except !== "removeWorktree") removeWorktreeTargetSessionId.set(undefined);
     if (except !== "newThread") newThreadDialogOpen.set(false);
     if (except !== "project") projectDialogOpen.set(false);
+    sidebarOpen.set(false);
+    if (!currentWorkbenchLayout().dockInspector) {
+      inspectorOpen.set(false);
+    }
+  });
+}
+
+export function openSidebarDrawer(): void {
+  batch(() => {
+    if (currentWorkbenchLayout().dockSidebar) {
+      sidebarCollapsed.set(false);
+      sidebarOpen.set(false);
+      return;
+    }
+    inspectorOpen.set(false);
+    sidebarOpen.set(true);
+  });
+}
+
+export function toggleSidebarDrawer(): void {
+  batch(() => {
+    if (currentWorkbenchLayout().dockSidebar) {
+      sidebarCollapsed.update((v) => !v);
+      return;
+    }
+    const next = !sidebarOpen();
+    if (next) inspectorOpen.set(false);
+    sidebarOpen.set(next);
+  });
+}
+
+export function toggleInspectorDrawer(): void {
+  batch(() => {
+    const next = !inspectorOpen();
+    if (next && !currentWorkbenchLayout().dockSidebar) {
+      sidebarOpen.set(false);
+    }
+    inspectorOpen.set(next);
   });
 }
 
@@ -669,6 +715,9 @@ export function insertTextIntoComposer(
 export function openReview(tab?: ReviewTab): void {
   batch(() => {
     if (tab) reviewTab.set(tab);
+    if (!currentWorkbenchLayout().dockSidebar) {
+      sidebarOpen.set(false);
+    }
     inspectorOpen.set(true);
   });
 }
@@ -2438,6 +2487,7 @@ export async function removeWorktreeForThread(sessionId: string): Promise<boolea
   if (!meta?.worktreePath || isBusy("sessionOp")) return false;
   setBusy("sessionOp", true);
   lastError.set(undefined);
+  const worktreeLabel = meta.worktreePath.split("/").pop() || meta.worktreePath;
   try {
     for (const pane of panesForThread(sessionId)) {
       await closePane(pane.id);
@@ -2459,9 +2509,12 @@ export async function removeWorktreeForThread(sessionId: string): Promise<boolea
       threadMetaMap.set({ ...threadMetaMap(), [sessionId]: updated });
       await archiveSessionCore(sessionId, true);
     }
+    showToast(`已移除工作树 ${worktreeLabel}`, { tone: "primary" });
     return true;
   } catch (error) {
-    lastError.set(errorText(error));
+    const message = errorText(error);
+    lastError.set(message);
+    showToast(`移除工作树失败：${message}`, { tone: "danger" });
     return false;
   } finally {
     setBusy("sessionOp", false);

@@ -12,6 +12,7 @@ export interface UiButtonProps extends ButtonProps {
   variant?: ButtonVariant;
   size?: ButtonSize;
   label?: string;
+  labelClass?: string;
   icon?: IconName;
   /** Programmatically exposes `aria-expanded` on drawer/disclosure triggers. */
   expanded?: boolean;
@@ -96,6 +97,7 @@ export function Button(props: UiButtonProps) {
     "variant",
     "size",
     "label",
+    "labelClass",
     "icon",
     "expanded",
     "pressed",
@@ -134,7 +136,7 @@ export function Button(props: UiButtonProps) {
         <Icon name={own.icon!} size={iconSizeMap[size()]} tone={iconToneFor(variant(), rest.disabled)} />
       </If>
       {own.label !== undefined
-        ? <Text class={textClass(variant(), size())}>{own.label}</Text>
+        ? <Text class={`${textClass(variant(), size())} ${own.labelClass ?? ""}`}>{own.label}</Text>
         : own.children}
     </BaseButton>
   );
