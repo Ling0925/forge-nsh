@@ -1,4 +1,4 @@
-import { effect, horizontalSizeClass, type InputRef, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { effect, horizontalSizeClass, type InputRef, Scroll, type ScrollRef, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { ARIA_LABELS, ariaRemoveFolder } from "../copy";
 import { workspaceDisplayName } from "../fleet";
@@ -58,20 +58,28 @@ export function ProjectDialog() {
   const confirmDelete = signal(false);
   const deleteMemory = signal(false);
   let nameInputRef: InputRef | undefined;
+  let scrollRef: ScrollRef | undefined;
   let browseDoneButtonRef: ViewRef | undefined;
   let primaryBrowseButtonRef: ViewRef | undefined;
   let additionalBrowseButtonRef: ViewRef | undefined;
+  let browseRequestSeq = 0;
 
   const existingProject = () => projectById(editingProjectId());
   const isEditing = () => existingProject() !== undefined;
   const canBrowse = () => connectInfo()?.restrictWorkspace === false;
 
   effect(() => {
-    if (!projectDialogOpen()) return;
+    if (!projectDialogOpen()) {
+      browseRequestSeq += 1;
+      browseLoading.set(false);
+      return;
+    }
+    browseRequestSeq += 1;
     const existing = existingProject();
     const defaultWs = connectInfo()?.workspace || workspace() || allWorkspaces()[0] || "";
     browseTarget.set(undefined);
     browsePage.set(undefined);
+    browseLoading.set(false);
     browseError.set(undefined);
     confirmDelete.set(false);
     deleteMemory.set(false);
@@ -96,42 +104,57 @@ export function ProjectDialog() {
   });
 
   const close = () => {
+    browseRequestSeq += 1;
     browseTarget.set(undefined);
+    browseLoading.set(false);
     projectDialogOpen.set(false);
   };
 
   const closeBrowser = () => {
+    browseRequestSeq += 1;
     const previousTarget = browseTarget();
     browseTarget.set(undefined);
+    browseLoading.set(false);
     const returnRef = previousTarget === "primary" ? primaryBrowseButtonRef : additionalBrowseButtonRef;
     restoreFocus(returnRef, nameInputRef, { shouldRestore: () => projectDialogOpen() });
   };
 
   const openBrowser = async (target: "primary" | "additional", startPath?: string) => {
+    const requestSeq = ++browseRequestSeq;
     browseTarget.set(target);
+    scrollRef?.scrollTo({ y: 0, animated: false });
     scheduleFocus(() => browseDoneButtonRef, { shouldFocus: () => browseTarget() !== undefined });
     browseLoading.set(true);
     browseError.set(undefined);
     try {
       const page = await browseDirectories(startPath || primaryWorkspace() || undefined);
+      if (requestSeq !== browseRequestSeq || !projectDialogOpen() || browseTarget() === undefined) return;
       browsePage.set(page);
     } catch (error) {
+      if (requestSeq !== browseRequestSeq || !projectDialogOpen() || browseTarget() === undefined) return;
       browseError.set(errorText(error));
     } finally {
-      browseLoading.set(false);
+      if (requestSeq === browseRequestSeq && projectDialogOpen() && browseTarget() !== undefined) {
+        browseLoading.set(false);
+      }
     }
   };
 
   const loadBrowsePath = async (path?: string) => {
+    const requestSeq = ++browseRequestSeq;
     browseLoading.set(true);
     browseError.set(undefined);
     try {
       const page = await browseDirectories(path);
+      if (requestSeq !== browseRequestSeq || !projectDialogOpen() || browseTarget() === undefined) return;
       browsePage.set(page);
     } catch (error) {
+      if (requestSeq !== browseRequestSeq || !projectDialogOpen() || browseTarget() === undefined) return;
       browseError.set(errorText(error));
     } finally {
-      browseLoading.set(false);
+      if (requestSeq === browseRequestSeq && projectDialogOpen() && browseTarget() !== undefined) {
+        browseLoading.set(false);
+      }
     }
   };
 
@@ -171,7 +194,7 @@ export function ProjectDialog() {
     } else {
       addAdditionalFolder(currentPath);
     }
-    browseTarget.set(undefined);
+    closeBrowser();
   };
 
   const submit = async () => {
@@ -301,7 +324,7 @@ export function ProjectDialog() {
           </View>
         </If>
 
-        <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-5 px-0.5 pb-2 pt-0.5">
+        <Scroll ref={(ref) => { scrollRef = ref; }} class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-5 px-0.5 pb-2 pt-0.5">
           <If when={browseTarget() !== undefined}>
             <View class="gap-3 rounded-(--radius-xl) border border-border bg-background p-4">
               <View class="flex-row items-center justify-between gap-2">
@@ -335,7 +358,7 @@ export function ProjectDialog() {
                 </If>
               </View>
               <If when={browseError() !== undefined}>
-                <Text class="text-[12px] leading-4 text-danger-foreground">{browseError()}</Text>
+                <Text class="text-[12px] leading-4 text-danger-foreground" role="alert">{browseError()}</Text>
               </If>
               <Scroll style={{ maxHeight: 160 }} contentClass="gap-0.5">
                 <If
@@ -351,6 +374,7 @@ export function ProjectDialog() {
                   <Each of={browsePage()?.directories ?? []} key={(d) => d.path}>
                     {(dir) => (
                       <BaseButton
+                        disabled={browseLoading()}
                         onPress={() => void loadBrowsePath(dir().path)}
                         class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 ${controlHeightClass()} hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                       >

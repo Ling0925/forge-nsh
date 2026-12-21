@@ -707,7 +707,7 @@ export function CommandPalette() {
 
   const handleKeyDown = (event: KeyEvent) => {
     if (event.key === "Escape" || event.key === "escape") {
-      close();
+      if (!isImeComposingEvent(event)) close();
       return;
     }
     const enabled = filtered().enabledIds;
