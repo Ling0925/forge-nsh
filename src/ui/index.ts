@@ -114,6 +114,15 @@ export { ProgressBar, type ProgressBarProps, type ProgressTone } from "./progres
 export { SegmentedControl, type SegmentedControlProps, type SegmentedOption } from "./segmented-control";
 export { OptionSelect, type OptionSelectProps, type SelectOption } from "./select";
 export { Separator, type SeparatorProps } from "./separator";
+export {
+  resolveStatusIndicatorLabel,
+  STATUS_INDICATOR_SPECS,
+  StatusIndicator,
+  type StatusIndicatorProps,
+  type StatusIndicatorShape,
+  type StatusIndicatorSize,
+  type StatusIndicatorState,
+} from "./status-indicator";
 export { Surface, type SurfaceProps, type SurfaceVariant } from "./surface";
 export { Switch, type UiSwitchProps } from "./switch";
 export { Tab, TabPanel, type TabPanelProps, type TabProps, Tabs, type TabsProps } from "./tabs";

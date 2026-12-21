@@ -22,8 +22,8 @@ import { Transcript } from "./src/components/Transcript";
 import { resolveEffectiveStageMode, resolveWorkbenchLayout } from "./src/header-model";
 import { shouldShowConnectionBanner } from "./src/shell-layout";
 import {
-  authChecked,
-  authState,
+  authError,
+  authPhase,
   gitPulseTick,
   holdPairingGate,
   lastGitPulse,
@@ -83,8 +83,8 @@ import {
   visibleSessions,
   workspace,
 } from "./src/store";
-import { focusRingClass, motionClasses } from "./src/theme";
-import { applyDocumentLanguage, Button, focusLandmarkTarget, ModalDrawer, StatusMessage, TabPanel } from "./src/ui";
+import { elevatedShadow, focusRingClass, motionClasses } from "./src/theme";
+import { applyDocumentLanguage, Button, focusLandmarkTarget, Heading, Icon, ModalDrawer, StatusMessage, TabPanel } from "./src/ui";
 
 function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
   const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
@@ -544,12 +544,63 @@ function Workbench() {
   );
 }
 
+function BootLoadingShell() {
+  return (
+    <View
+      role="main"
+      accessibilityLabel="正在检查访问状态"
+      class="h-full w-full items-center justify-center bg-background px-4 py-6"
+    >
+      <View class="items-center gap-3">
+        <Icon name="shield" size="lg" tone="muted" />
+        <Text class="text-[13px] leading-5 text-muted-foreground" role="status">
+          正在检查访问状态…
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function BootErrorShell() {
+  const isRegular = () => horizontalSizeClass() === "regular";
+
+  return (
+    <View
+      role="main"
+      accessibilityLabel="无法验证访问状态"
+      class={`h-full w-full items-center justify-center bg-background ${isRegular() ? "p-6" : "px-3 py-4"}`}
+    >
+      <View
+        class={`w-full max-w-[400px] gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-8" : "px-4 py-5"}`}
+        style={{ boxShadow: elevatedShadow() }}
+      >
+        <View class="items-center gap-3">
+          <Icon name="alert" size="lg" tone="danger" />
+          <Heading level={1} variant="heading" style={{ textAlign: "center" }}>
+            无法验证访问状态
+          </Heading>
+          <Text class="text-[13px] leading-5 text-muted-foreground" role="alert" style={{ textAlign: "center" }}>
+            {authError() ?? "请检查网络连接或服务端状态后重试"}
+          </Text>
+        </View>
+        <Button
+          variant="primary"
+          size="md"
+          icon="refresh"
+          label="重试连接"
+          onPress={() => void boot()}
+        />
+      </View>
+    </View>
+  );
+}
+
 function App() {
   // Declare primary Simplified Chinese document language for WCAG 2.2 SC 3.1.1 / H57.
   applyDocumentLanguage("zh-CN");
   // Components run once in NSH; boot is idempotent and owned by the store.
   queueMicrotask(() => void boot());
-  const needsPairing = () => authChecked() && authState().required && !authState().authenticated && !holdPairingGate();
+  const needsPairing = () => authPhase() === "pairing_required" && !holdPairingGate();
 
   let prevBlocked = 0;
   effect(() => {
@@ -575,7 +626,11 @@ function App() {
     return "Forge NSH";
   };
 
+  const inAuthenticatedShell = () =>
+    authPhase() !== "checking" && authPhase() !== "error" && !needsPairing();
+
   const bannerVisible = () =>
+    inAuthenticatedShell() &&
     shouldShowConnectionBanner({
       connectionState: connectionState(),
       needsPairing: needsPairing(),
@@ -588,23 +643,37 @@ function App() {
     >
       <Head title={pageTitle()} />
       <If
-        when={needsPairing()}
+        when={authPhase() === "checking"}
         else={(
-          <View class="h-full w-full flex-col overflow-hidden bg-background">
-            <ConnectionBanner needsPairing={needsPairing()} />
-            <View class="min-h-0 flex-1 overflow-hidden">
-              <If when={settingsOpen()} else={<Workbench />}>
-                <SettingsScreen />
+          <If
+            when={authPhase() === "error"}
+            else={(
+              <If
+                when={needsPairing()}
+                else={(
+                  <View class="h-full w-full flex-col overflow-hidden bg-background">
+                    <ConnectionBanner needsPairing={needsPairing()} />
+                    <View class="min-h-0 flex-1 overflow-hidden">
+                      <If when={settingsOpen()} else={<Workbench />}>
+                        <SettingsScreen />
+                      </If>
+                    </View>
+                  </View>
+                )}
+              >
+                <PairingScreen />
               </If>
-            </View>
-          </View>
+            )}
+          >
+            <BootErrorShell />
+          </If>
         )}
       >
-        <PairingScreen />
+        <BootLoadingShell />
       </If>
       <ToastHost
         bannerVisible={bannerVisible()}
-        settingsOpen={!needsPairing() && settingsOpen()}
+        settingsOpen={inAuthenticatedShell() && settingsOpen()}
       />
     </View>
   );

@@ -1,6 +1,6 @@
 import { createMotion, horizontalSizeClass, signal, Text, View } from "nsh";
 import { authBusy, authError, submitPairingCode } from "../pty-store";
-import { boot } from "../store";
+import { resumeAfterPairing } from "../store";
 import { elevatedShadow, textClasses } from "../theme";
 import { Button, Heading, Icon, OtpCodeInput } from "../ui";
 
@@ -15,7 +15,7 @@ export function PairingScreen() {
     const ok = await submitPairingCode(value);
     if (ok) {
       code.set("");
-      void boot();
+      void resumeAfterPairing();
     }
   };
 
@@ -23,10 +23,10 @@ export function PairingScreen() {
     <View
       role="main"
       accessibilityLabel="设备配对"
-      class="h-full w-full items-center justify-center bg-background p-6"
+      class={`h-full w-full items-center justify-center bg-background ${isRegular() ? "p-6" : "px-3 py-4"}`}
     >
       <View
-        class={`w-full max-w-[400px] gap-6 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-8" : "p-6"}`}
+        class={`w-full max-w-[400px] gap-6 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-8" : "px-4 py-5"}`}
         style={{ ...cardMotion.style, boxShadow: elevatedShadow() }}
       >
         <View class="items-center gap-3">
@@ -43,6 +43,7 @@ export function PairingScreen() {
           <OtpCodeInput
             value={code()}
             disabled={authBusy()}
+            autoFocus
             accessibilityLabel="6 位配对码"
             onChange={(value) => {
               code.set(value);

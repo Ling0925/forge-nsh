@@ -57,6 +57,8 @@ jobs:
       - name: Run standalone frontend unit tests
         run: >-
           node --test
+          scripts/test-frontend-a11y-primitives.mjs
+          scripts/test-frontend-auth-boot.mjs
           scripts/test-frontend-composer.mjs
           scripts/test-frontend-hover.mjs
           scripts/test-frontend-live-region.mjs

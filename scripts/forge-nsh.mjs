@@ -14,7 +14,49 @@ import { createAllowedRoots, createFleetStore } from "../server/fleet-store.mjs"
 import { createGitService } from "../server/git/service.mjs";
 import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
 import { createPtyManager } from "../server/pty/manager.mjs";
-import { acceptWebSocket } from "../server/ws.mjs";
+import { acceptWebSocket, encodeJsonFrame } from "../server/ws.mjs";
+
+export function createFleetEventBroadcaster({ historySize = 128, initialCursor = Date.now() * 1024 } = {}) {
+  const clients = new Set();
+  const history = new Array(historySize);
+  let cursor = initialCursor;
+
+  function sendFleetEvent(event) {
+    const nextCursor = ++cursor;
+    const frame = encodeJsonFrame({ ...event, cursor: nextCursor, timestamp: new Date().toISOString() });
+    history[nextCursor % history.length] = frame;
+    for (const client of clients) {
+      if (client.isOpen()) client.sendFrame(frame);
+      else clients.delete(client);
+    }
+  }
+
+  function replayCursor(wsClient, requestedCursor) {
+    const oldest = Math.max(initialCursor, cursor - history.length);
+    if (Number.isSafeInteger(requestedCursor) && requestedCursor >= oldest && requestedCursor <= cursor) {
+      for (let next = requestedCursor + 1; next <= cursor; next += 1) {
+        wsClient.sendFrame(history[next % history.length]);
+      }
+      wsClient.sendJson({
+        type: "resumed",
+        cursor,
+        replayed: cursor - requestedCursor,
+      });
+      return true;
+    }
+    return false;
+  }
+
+  return {
+    clients,
+    addClient: (wsClient) => clients.add(wsClient),
+    deleteClient: (wsClient) => clients.delete(wsClient),
+    clearClients: () => clients.clear(),
+    sendFleetEvent,
+    replayCursor,
+    getCursor: () => cursor,
+  };
+}
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -551,6 +593,10 @@ async function main() {
   if (process.platform !== "win32") await chmod(runDir, 0o700);
   workspace = await realpath(workspace);
   runDir = await realpath(runDir);
+  // Seed each gateway's cursor window from startup time to distinguish it
+  // from the preceding process's in-memory history on reconnect.
+  const fleetBroadcaster = createFleetEventBroadcaster({ historySize: 128, initialCursor: Date.now() * 1024 });
+  const { clients: fleetWsClients, sendFleetEvent } = fleetBroadcaster;
   const fleetStore = createFleetStore(runDir, { onChange: sendFleetEvent });
   await fleetStore.load();
   const getAllowedRoots = createAllowedRoots({ runDir, launchWorkspace: workspace, fleetStore });
@@ -573,22 +619,7 @@ async function main() {
     socket.once("close", () => activeUpgrades.delete(socket));
   }
 
-  const fleetWsClients = new Set();
   const pendingGitPulses = new Map();
-  const fleetHistory = new Array(128);
-  // Seed each gateway's cursor window from startup time to distinguish it
-  // from the preceding process's in-memory history on reconnect.
-  const initialFleetCursor = Date.now() * 1024;
-  let fleetCursor = initialFleetCursor;
-  function sendFleetEvent(event) {
-    const cursor = ++fleetCursor;
-    const payload = JSON.stringify({ ...event, cursor, timestamp: new Date().toISOString() });
-    fleetHistory[cursor % fleetHistory.length] = payload;
-    for (const client of fleetWsClients) {
-      if (client.isOpen()) client.sendText(payload);
-      else fleetWsClients.delete(client);
-    }
-  }
   const coreAgent = new HttpAgent({ keepAlive: true, maxSockets: 32 });
   const devAgent = devMode ? new HttpAgent({ keepAlive: true, maxSockets: 32 }) : undefined;
   let gitService;
@@ -656,7 +687,7 @@ async function main() {
     authManager,
     runtimeMeta,
     securityHeaders,
-    getFleetCursor: () => fleetCursor,
+    getFleetCursor: fleetBroadcaster.getCursor,
   });
   log(`Starting Forge NSH (${devMode ? "dev hot-reload" : "static"}): ui=${origin} workspace=${workspace} forgeHome=${forgeHome}`);
 
@@ -793,20 +824,10 @@ async function main() {
         wsClient.on("close", () => fleetWsClients.delete(wsClient));
         const requested = target.searchParams.get("cursor");
         const cursor = requested && /^\d+$/.test(requested) ? Number(requested) : NaN;
-        const oldest = Math.max(initialFleetCursor, fleetCursor - fleetHistory.length);
-        if (Number.isSafeInteger(cursor) && cursor >= oldest && cursor <= fleetCursor) {
-          for (let next = cursor + 1; next <= fleetCursor; next += 1) {
-            wsClient.sendText(fleetHistory[next % fleetHistory.length]);
-          }
-          wsClient.sendJson({
-            type: "resumed",
-            cursor: fleetCursor,
-            replayed: fleetCursor - cursor,
-          });
-        } else {
+        if (!fleetBroadcaster.replayCursor(wsClient, cursor)) {
           wsClient.sendJson({
             type: "hello",
-            cursor: fleetCursor,
+            cursor: fleetBroadcaster.getCursor(),
             panes: ptyManager.listPanes(),
             presets: ptyManager.getPresets(),
             ...fleetStore.getState(),

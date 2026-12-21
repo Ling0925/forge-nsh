@@ -14,8 +14,8 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
-import { serveStatic } from "./forge-nsh.mjs";
-import { acceptWebSocket } from "../server/ws.mjs";
+import { createFleetEventBroadcaster, serveStatic } from "./forge-nsh.mjs";
+import { acceptWebSocket, encodeJsonFrame, encodeTextFrame } from "../server/ws.mjs";
 import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
 import { createControlSocket } from "../server/control-socket.mjs";
@@ -5136,6 +5136,439 @@ describe("Sidebar diff counts, draft set stability, selector memoization, and be
       snapshotOptimizedMs < snapshotBaselineMs / 10,
       `Expected >=10x faster snapshot updates: baseline=${snapshotBaselineMs.toFixed(2)}ms, optimized=${snapshotOptimizedMs.toFixed(2)}ms`,
     );
+  });
+});
+
+function referenceEncodeTextFrame(text) {
+  const payload = Buffer.from(String(text), "utf8");
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.alloc(2);
+    header[0] = 0x81;
+    header[1] = len;
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+function decodeServerTextFrame(frame) {
+  assert.ok(Buffer.isBuffer(frame), "Expected a Buffer frame");
+  assert.equal(frame[0], 0x81, "Expected FIN=1 text opcode 0x1");
+  assert.equal(frame[1] & 0x80, 0, "Expected unmasked server frame");
+  let len = frame[1] & 0x7f;
+  let offset = 2;
+  if (len === 126) {
+    len = frame.readUInt16BE(2);
+    offset = 4;
+  } else if (len === 127) {
+    len = Number(frame.readBigUInt64BE(2));
+    offset = 10;
+  }
+  assert.equal(frame.length, offset + len, "Frame length must match header + payload");
+  return frame.subarray(offset).toString("utf8");
+}
+
+describe("Pre-encoded shared WebSocket frames & broadcast", () => {
+  it("encodes RFC 6455 text/JSON frames identically to reference across all length tiers without Buffer.concat", (t) => {
+    const cases = [
+      "",
+      "hello",
+      "你好🙂",
+      "a".repeat(125),
+      "a".repeat(126),
+      "中".repeat(5461), // ~16 KiB UTF-8
+      "x".repeat(65535),
+      "x".repeat(65536),
+      JSON.stringify({ type: "snapshot", data: "R".repeat(256 * 1024), offset: 262144 }),
+    ];
+
+    const expectedFrames = cases.map((text) => referenceEncodeTextFrame(text));
+
+    let concatCalls = 0;
+    const origConcat = Buffer.concat;
+    Buffer.concat = (...args) => {
+      concatCalls += 1;
+      return origConcat(...args);
+    };
+    t.after(() => { Buffer.concat = origConcat; });
+
+    for (let i = 0; i < cases.length; i += 1) {
+      const actual = encodeTextFrame(cases[i]);
+      assert.equal(Buffer.compare(actual, expectedFrames[i]), 0, `Wire mismatch for case ${i}`);
+      assert.equal(decodeServerTextFrame(actual), cases[i]);
+    }
+
+    // Verify encodeJsonFrame and single-client sendJson (including 256 KiB replay) avoid Buffer.concat.
+    const replayPayload = { type: "snapshot", data: "Z".repeat(256 * 1024), offset: 262144 };
+    const preEncodedReplay = encodeJsonFrame(replayPayload);
+    const { ws, socket } = websocketFixture(t);
+    assert.equal(ws.sendJson(replayPayload), true);
+    assert.equal(Buffer.compare(socket.writes.at(-1), preEncodedReplay), 0);
+    assert.deepEqual(JSON.parse(decodeServerTextFrame(socket.writes.at(-1))), replayPayload);
+    assert.equal(ws.sendText("ping-text"), true);
+    assert.equal(decodeServerTextFrame(socket.writes.at(-1)), "ping-text");
+    ws.close(1000, "done");
+
+    assert.equal(concatCalls, 0, "Expected zero Buffer.concat calls across frame encoding and sends");
+  });
+
+  it("enforces MAX_WRITE_QUEUE, closed-socket checks, and write-error termination in sendFrame", (t) => {
+    const frame = encodeJsonFrame({ type: "data", data: "hello", offset: 5 });
+
+    // Normal send writes the exact shared Buffer reference.
+    const { ws, socket } = websocketFixture(t);
+    assert.equal(ws.sendFrame(frame), true);
+    assert.strictEqual(socket.writes.at(-1), frame);
+
+    // Slow consumer past 4 MiB is terminated without writing.
+    socket.writableLength = 4 * 1024 * 1024;
+    const writesBefore = socket.writes.length;
+    assert.equal(ws.sendFrame(frame), false);
+    assert.equal(socket.writes.length, writesBefore);
+    assert.equal(socket.destroyed, true);
+    assert.equal(ws.isOpen(), false);
+
+    // Closed socket returns false without throwing.
+    assert.equal(ws.sendFrame(frame), false);
+
+    // Throwing socket.write terminates cleanly and returns false.
+    const { ws: throwingWs, socket: throwingSocket } = websocketFixture(t);
+    throwingSocket.write = () => { throw new Error("EPIPE"); };
+    assert.equal(throwingWs.sendFrame(frame), false);
+    assert.equal(throwingSocket.destroyed, true);
+    assert.equal(throwingWs.isOpen(), false);
+  });
+
+  it("serializes and encodes once per PTY broadcast across K clients and skips encoding when 0 clients are attached", { timeout: 8000 }, async (t) => {
+    const { launchWorkspace } = await workspaceFixture(t);
+    const pty = createPtyManager({ launchWorkspace });
+    t.after(() => pty.disposeAll());
+
+    const program = [
+      "import sys",
+      "sys.stdout.write('HELLO-BROADCAST\\n')",
+      "sys.stdout.flush()",
+      "sys.stdin.readline()",
+    ].join("\n");
+    const pane = await pty.spawnPane({ argv: ["python3", "-u", "-c", program] });
+
+    const K = 5;
+    const clients = Array.from({ length: K }, () => websocketFixture(t));
+    for (const { ws } of clients) pty.attachClient(pane.id, ws);
+
+    // Spy on JSON.stringify for pane broadcast messages and Buffer.concat.
+    const broadcastTypes = new Set(["data", "state", "exit"]);
+    let broadcastStringifyCount = 0;
+    const origStringify = JSON.stringify;
+    JSON.stringify = (value, ...rest) => {
+      if (value && typeof value === "object" && broadcastTypes.has(value.type)) {
+        broadcastStringifyCount += 1;
+      }
+      return origStringify(value, ...rest);
+    };
+    let concatCalls = 0;
+    const origConcat = Buffer.concat;
+    Buffer.concat = (...args) => {
+      concatCalls += 1;
+      return origConcat(...args);
+    };
+    t.after(() => {
+      JSON.stringify = origStringify;
+      Buffer.concat = origConcat;
+    });
+
+    const waitForMsg = (clientIdx, predicate) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Timed out waiting for WS frame")), 4000);
+      const poll = setInterval(() => {
+        const frames = clients[clientIdx].socket.writes.slice(1); // skip HTTP 101
+        for (const f of frames) {
+          const parsed = JSON.parse(decodeServerTextFrame(f));
+          if (predicate(parsed)) {
+            clearTimeout(timer);
+            clearInterval(poll);
+            resolve(parsed);
+            return;
+          }
+        }
+      }, 10);
+    });
+
+    // 1. Live output broadcast (flushPaneOutput)
+    await waitForMsg(0, (m) => (m.type === "data" || m.type === "snapshot") && m.data.includes("HELLO-BROADCAST"));
+
+    // 2. State broadcast (broadcastPaneState via settlePane)
+    const countBeforeSettle = broadcastStringifyCount;
+    const writesBeforeSettle = clients.map((c) => c.socket.writes.length);
+    pty.settlePane(pane.id);
+    assert.equal(broadcastStringifyCount - countBeforeSettle, 1, "broadcastPaneState must serialize once for K clients");
+    const stateFrames = clients.map((c, i) => c.socket.writes[writesBeforeSettle[i]]);
+    for (let i = 1; i < K; i += 1) {
+      assert.strictEqual(stateFrames[i], stateFrames[0], "All clients must receive the exact shared state frame Buffer");
+    }
+    assert.equal(JSON.parse(decodeServerTextFrame(stateFrames[0])).type, "state");
+
+    // 3. Restart broadcast (restartPane banner + state)
+    const countBeforeRestart = broadcastStringifyCount;
+    const writesBeforeRestart = clients.map((c) => c.socket.writes.length);
+    await pty.restartPane(pane.id);
+    // Restart emits at least banner ("data") + state ("state"), each serialized once (not K times).
+    const restartDelta = clients[0].socket.writes.length - writesBeforeRestart[0];
+    assert.ok(restartDelta >= 2, "Expected restart banner and state frames");
+    for (let offset = 0; offset < restartDelta; offset += 1) {
+      const ref = clients[0].socket.writes[writesBeforeRestart[0] + offset];
+      for (let i = 1; i < K; i += 1) {
+        assert.strictEqual(
+          clients[i].socket.writes[writesBeforeRestart[i] + offset],
+          ref,
+          "All clients must share the exact same Buffer on restart broadcasts",
+        );
+      }
+    }
+    assert.equal(
+      broadcastStringifyCount - countBeforeRestart,
+      restartDelta,
+      "Each broadcast during restartPane must serialize exactly once",
+    );
+
+    // 4. Exit broadcast (finishPane)
+    const countBeforeExit = broadcastStringifyCount;
+    const writesBeforeExit = clients.map((c) => c.socket.writes.length);
+    pty.writeInput(pane.id, "\n");
+    await waitForMsg(0, (m) => m.type === "exit");
+    const exitDelta = clients[0].socket.writes.length - writesBeforeExit[0];
+    assert.ok(exitDelta >= 1);
+    for (let offset = 0; offset < exitDelta; offset += 1) {
+      const ref = clients[0].socket.writes[writesBeforeExit[0] + offset];
+      for (let i = 1; i < K; i += 1) {
+        assert.strictEqual(
+          clients[i].socket.writes[writesBeforeExit[i] + offset],
+          ref,
+          "All clients must share the exact same Buffer on exit/output broadcasts",
+        );
+      }
+    }
+    assert.equal(
+      broadcastStringifyCount - countBeforeExit,
+      exitDelta,
+      "Each broadcast through finishPane must serialize exactly once",
+    );
+
+    // 5. Zero clients attached: skip frame encoding completely.
+    const unattached = await pty.spawnPane({ argv: ["python3", "-u", "-c", "print('NO-CLIENTS', flush=True)"] });
+    const countBeforeZero = broadcastStringifyCount;
+    pty.settlePane(unattached.id);
+    await pty.restartPane(unattached.id);
+    // Wait briefly for the short-lived process to exit with 0 clients attached.
+    for (let i = 0; i < 40 && !pty.getPane(unattached.id)?.exited; i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(
+      broadcastStringifyCount - countBeforeZero,
+      0,
+      "Expected zero pane broadcast serializations when pane.clients.size === 0",
+    );
+    assert.equal(concatCalls, 0, "Expected zero Buffer.concat calls during PTY broadcasts");
+  });
+
+  it("encodes sendFleetEvent once for K clients, prunes closed clients, and replays pre-encoded fleetHistory frames", (t) => {
+    const broadcaster = createFleetEventBroadcaster({ historySize: 128, initialCursor: 1000 });
+    const K = 5;
+    const openClients = Array.from({ length: K }, () => websocketFixture(t));
+    const deadClient = websocketFixture(t);
+    for (const { ws } of openClients) broadcaster.addClient(ws);
+    broadcaster.addClient(deadClient.ws);
+    deadClient.ws.close();
+    assert.equal(deadClient.ws.isOpen(), false);
+
+    let stringifyCalls = 0;
+    const origStringify = JSON.stringify;
+    JSON.stringify = (...args) => {
+      stringifyCalls += 1;
+      return origStringify(...args);
+    };
+    let concatCalls = 0;
+    const origConcat = Buffer.concat;
+    Buffer.concat = (...args) => {
+      concatCalls += 1;
+      return origConcat(...args);
+    };
+    t.after(() => {
+      JSON.stringify = origStringify;
+      Buffer.concat = origConcat;
+    });
+
+    broadcaster.sendFleetEvent({ type: "pane_updated", pane: { id: "p-1", state: "working" } });
+    broadcaster.sendFleetEvent({ type: "pane_updated", pane: { id: "p-1", state: "done" } });
+    broadcaster.sendFleetEvent({ type: "git_pulse", workspace: "/tmp/ws" });
+
+    assert.equal(broadcaster.clients.has(deadClient.ws), false, "Dead client must be pruned from fleetWsClients");
+    assert.equal(broadcaster.clients.size, K);
+    assert.equal(stringifyCalls, 3, "Expected JSON.stringify once per sendFleetEvent regardless of client count");
+    assert.equal(concatCalls, 0, "Expected zero Buffer.concat calls in sendFleetEvent");
+
+    const liveFrames = [1, 2, 3].map((idx) => openClients[0].socket.writes[idx]);
+    for (let c = 1; c < K; c += 1) {
+      for (let i = 0; i < 3; i += 1) {
+        assert.strictEqual(
+          openClients[c].socket.writes[i + 1],
+          liveFrames[i],
+          `Client ${c} event ${i} must share the exact pre-encoded Buffer`,
+        );
+      }
+    }
+    assert.equal(JSON.parse(decodeServerTextFrame(liveFrames[0])).cursor, 1001);
+    assert.equal(JSON.parse(decodeServerTextFrame(liveFrames[2])).cursor, 1003);
+
+    // Cursor replay delivers stored pre-encoded Buffers without re-encoding them.
+    const reconnected = websocketFixture(t);
+    const stringifyBeforeReplay = stringifyCalls;
+    const resumed = broadcaster.replayCursor(reconnected.ws, 1001);
+    assert.equal(resumed, true);
+    assert.equal(
+      stringifyCalls - stringifyBeforeReplay,
+      1,
+      "Cursor replay must only serialize the final 'resumed' envelope, not replayed history frames",
+    );
+    assert.strictEqual(reconnected.socket.writes[1], liveFrames[1]);
+    assert.strictEqual(reconnected.socket.writes[2], liveFrames[2]);
+    assert.deepEqual(JSON.parse(decodeServerTextFrame(reconnected.socket.writes[3])), {
+      type: "resumed",
+      cursor: 1003,
+      replayed: 2,
+    });
+    assert.equal(concatCalls, 0);
+  });
+
+  it("benchmark: 1,000 broadcasts of 16 KiB PTY chunks and fleet events across K = 1, 5, 20 mock sockets", (t) => {
+    const BROADCASTS = 1000;
+    const chunk16k = "0123456789abcdef".repeat(1024); // 16 KiB
+    const clientCounts = [1, 5, 20];
+
+    class SinkSocket extends EventEmitter {
+      writable = true;
+      writableLength = 0;
+      destroyed = false;
+      bytesWritten = 0;
+      lastFrame = null;
+      write(data) {
+        this.bytesWritten += typeof data === "string" ? Buffer.byteLength(data) : data.length;
+        this.lastFrame = data;
+      }
+      end(done) { done?.(); }
+      destroy() {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.emit("close");
+      }
+    }
+
+    function makeClients(k) {
+      const list = [];
+      for (let i = 0; i < k; i += 1) {
+        const socket = new SinkSocket();
+        const ws = acceptWebSocket({ headers: { "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } }, socket);
+        t.after(() => ws.close());
+        list.push({ ws, socket });
+      }
+      return list;
+    }
+
+    // Baseline helper reproducing pre-optimization per-client JSON.stringify + Buffer.from + Buffer.concat.
+    function baselineSendJson(socket, value) {
+      const frame = referenceEncodeTextFrame(JSON.stringify(value));
+      socket.write(frame);
+    }
+
+    const ptyResults = [];
+    for (const k of clientCounts) {
+      const baseClients = makeClients(k);
+      const optClients = makeClients(k);
+
+      const heapBeforeBase = process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
+      const t0Base = performance.now();
+      for (let i = 0; i < BROADCASTS; i += 1) {
+        const msg = { type: "data", data: chunk16k, offset: i * 16384 };
+        for (let c = 0; c < k; c += 1) {
+          baselineSendJson(baseClients[c].socket, msg);
+        }
+      }
+      const baseMs = performance.now() - t0Base;
+      const heapAfterBase = process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
+
+      const heapBeforeOpt = process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
+      const t0Opt = performance.now();
+      for (let i = 0; i < BROADCASTS; i += 1) {
+        const frame = encodeJsonFrame({ type: "data", data: chunk16k, offset: i * 16384 });
+        for (let c = 0; c < k; c += 1) {
+          optClients[c].ws.sendFrame(frame);
+        }
+      }
+      const optMs = performance.now() - t0Opt;
+      const heapAfterOpt = process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
+
+      // Exact wire-frame equivalence check on the last frame.
+      for (let c = 0; c < k; c += 1) {
+        assert.equal(Buffer.compare(optClients[c].socket.lastFrame, baseClients[c].socket.lastFrame), 0);
+        assert.equal(optClients[c].socket.bytesWritten, baseClients[c].socket.bytesWritten);
+      }
+
+      const speedup = baseMs / Math.max(optMs, 0.001);
+      ptyResults.push({ k, baseMs, optMs, speedup });
+      t.diagnostic(
+        `[benchmark flushPaneOutput 1000x16KiB K=${k}] baseline=${baseMs.toFixed(2)}ms (memDelta=${heapAfterBase - heapBeforeBase}B) vs optimized=${optMs.toFixed(2)}ms (memDelta=${heapAfterOpt - heapBeforeOpt}B) speedup=${speedup.toFixed(2)}x`,
+      );
+    }
+
+    // Fleet event broadcast benchmark across K = 1, 5, 20.
+    const fleetPayload = { type: "pane_updated", pane: { id: "pane-1", state: "working", data: "x".repeat(1024) } };
+    for (const k of clientCounts) {
+      const baseClients = makeClients(k);
+      const broadcaster = createFleetEventBroadcaster({ historySize: 128, initialCursor: 1 });
+      const optClients = makeClients(k);
+      for (const { ws } of optClients) broadcaster.addClient(ws);
+
+      const t0Base = performance.now();
+      for (let i = 0; i < BROADCASTS; i += 1) {
+        const text = JSON.stringify({ ...fleetPayload, cursor: i + 2, timestamp: "2026-01-01T00:00:00.000Z" });
+        for (let c = 0; c < k; c += 1) {
+          baseClients[c].socket.write(referenceEncodeTextFrame(text));
+        }
+      }
+      const baseMs = performance.now() - t0Base;
+
+      const t0Opt = performance.now();
+      for (let i = 0; i < BROADCASTS; i += 1) {
+        broadcaster.sendFleetEvent(fleetPayload);
+      }
+      const optMs = performance.now() - t0Opt;
+
+      const speedup = baseMs / Math.max(optMs, 0.001);
+      t.diagnostic(
+        `[benchmark sendFleetEvent 1000x K=${k}] baseline=${baseMs.toFixed(2)}ms vs optimized=${optMs.toFixed(2)}ms speedup=${speedup.toFixed(2)}x`,
+      );
+      if (k >= 5) {
+        assert.ok(
+          optMs < baseMs,
+          `Expected sendFleetEvent speedup at K=${k}: baseline=${baseMs.toFixed(2)}ms, optimized=${optMs.toFixed(2)}ms`,
+        );
+      }
+    }
+
+    // Verify clear speedup for K = 5 and K = 20 on 16 KiB PTY broadcasts.
+    const k5 = ptyResults.find((r) => r.k === 5);
+    const k20 = ptyResults.find((r) => r.k === 20);
+    assert.ok(k5.speedup > 2, `Expected >2x speedup at K=5, got ${k5.speedup.toFixed(2)}x`);
+    assert.ok(k20.speedup > 5, `Expected >5x speedup at K=20, got ${k20.speedup.toFixed(2)}x`);
   });
 });
 
