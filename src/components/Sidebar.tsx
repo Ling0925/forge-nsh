@@ -68,7 +68,7 @@ import {
   resolveWorkspaceCardDiffStat,
   type SidebarQuickFilterMode,
 } from "../triage-model";
-import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu, StatusMessage } from "../ui";
 
 function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   const att = attentionFor(session);
@@ -1049,7 +1049,10 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           </View>
         </If>
 
-        <If when={filteredGroups().totalCount === 0 && (filteredGroups().isFiltered || standalonePanes().length === 0)}>
+        <StatusMessage
+          politeness="polite"
+          when={filteredGroups().totalCount === 0 && (filteredGroups().isFiltered || standalonePanes().length === 0)}
+        >
           <View class="items-start gap-2 px-2 py-3">
             <Text class="text-[12px] leading-4 text-dim-foreground">
               {filteredGroups().isFiltered ? "无匹配线程" : "当前工作区暂无线程"}
@@ -1081,7 +1084,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
               />
             </If>
           </View>
-        </If>
+        </StatusMessage>
       </Scroll>
 
       {/* 极简底栏：连接状态（离线支持一键重连） + 设置入口 */}
@@ -1111,14 +1114,15 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
           <View class={`size-2 shrink-0 rounded-full ${connectionDotClass()}`} />
-          <Text
-            class={`text-[12px] leading-4 ${
+          <StatusMessage
+            politeness="polite"
+            class="min-w-0 flex-1"
+            message={connectionSummary()}
+            textClass={`text-[12px] leading-4 ${
               connectionState() !== "online" ? "font-medium text-foreground" : "text-muted-foreground"
             }`}
-            style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-          >
-            {connectionSummary()}
-          </Text>
+            textStyle={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+          />
         </BaseButton>
         <Button
           ref={(el) => {

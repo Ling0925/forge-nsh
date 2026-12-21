@@ -1,4 +1,4 @@
-import { createMotion, horizontalSizeClass, Text, View } from "nsh";
+import { createMotion, horizontalSizeClass, type KeyEvent, Text, View } from "nsh";
 import { elevatedShadow } from "../theme";
 import { dismissToast, pauseToast, resumeToast, toasts, type ToastItem, type ToastTone } from "../toast";
 import { Button, Icon, type IconName, type IconTone } from "../ui";
@@ -12,12 +12,44 @@ const iconForTone: Record<ToastTone, { name: IconName; tone: IconTone }> = {
 function ToastRow(props: { item: ToastItem }) {
   const enterMotion = createMotion({ enter: "fadeInUp", duration: 160 });
   const iconMeta = () => iconForTone[props.item.tone];
+  let focusedControls = 0;
+  let blurTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const handleControlFocus = () => {
+    if (blurTimer !== undefined) {
+      clearTimeout(blurTimer);
+      blurTimer = undefined;
+    }
+    focusedControls += 1;
+    pauseToast(props.item.id, "focus");
+  };
+
+  const handleControlBlur = () => {
+    focusedControls = Math.max(0, focusedControls - 1);
+    if (focusedControls === 0) {
+      if (blurTimer !== undefined) clearTimeout(blurTimer);
+      const id = props.item.id;
+      blurTimer = setTimeout(() => {
+        blurTimer = undefined;
+        if (focusedControls === 0) {
+          resumeToast(id, "focus");
+        }
+      }, 0);
+    }
+  };
+
+  const handleKeyDown = (event: KeyEvent) => {
+    if (event.key === "Escape" || event.key === "escape") {
+      dismissToast(props.item.id);
+    }
+  };
 
   return (
     <View
-      role={props.item.tone === "danger" ? "alert" : undefined}
-      onMouseEnter={() => pauseToast(props.item.id)}
-      onMouseLeave={() => resumeToast(props.item.id)}
+      role={props.item.tone === "danger" ? "alert" : "status"}
+      onMouseEnter={() => pauseToast(props.item.id, "hover")}
+      onMouseLeave={() => resumeToast(props.item.id, "hover")}
+      onKeyDown={handleKeyDown}
       class="pointer-events-auto flex-row items-center justify-between gap-3 rounded-(--radius-xl) border border-border bg-surface-overlay px-4 py-3"
       style={{ ...enterMotion.style, boxShadow: elevatedShadow() }}
     >
@@ -38,6 +70,8 @@ function ToastRow(props: { item: ToastItem }) {
             variant="secondary"
             size="xs"
             label={props.item.actionLabel!}
+            onFocus={handleControlFocus}
+            onBlur={handleControlBlur}
             onPress={() => {
               props.item.onAction?.();
               dismissToast(props.item.id);
@@ -47,6 +81,8 @@ function ToastRow(props: { item: ToastItem }) {
         <Button
           variant="ghost"
           size="icon"
+          onFocus={handleControlFocus}
+          onBlur={handleControlBlur}
           onPress={() => dismissToast(props.item.id)}
           accessibilityLabel="关闭通知"
         >
@@ -60,16 +96,16 @@ function ToastRow(props: { item: ToastItem }) {
 export function ToastHost() {
   const isRegular = () => horizontalSizeClass() === "regular";
   return (
-    <If when={toasts().length > 0}>
-      <View
-        class={`pointer-events-none fixed z-40 gap-2 ${
-          isRegular() ? "top-14 right-5 max-w-[380px]" : "top-14 left-3 right-3"
-        }`}
-      >
-        <Each of={toasts()} key={(item) => item.id}>
-          {(item) => <ToastRow item={item()} />}
-        </Each>
-      </View>
-    </If>
+    <View
+      role="status"
+      accessibilityLabel="通知"
+      class={`pointer-events-none fixed z-40 gap-2 ${
+        isRegular() ? "top-14 right-5 max-w-[380px]" : "top-14 left-3 right-3"
+      }`}
+    >
+      <Each of={toasts()} key={(item) => item.id}>
+        {(item) => <ToastRow item={item()} />}
+      </Each>
+    </View>
   );
 }
