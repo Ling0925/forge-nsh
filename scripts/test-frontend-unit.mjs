@@ -3476,6 +3476,97 @@ describe("Phase 2A: persistent draft LRU, fuzzy file search, cache-hit switch, H
 
     cache = mod.invalidateFileIndex(cache, "/repo/b");
     assert.equal(mod.getCachedFileIndex(cache, "/repo/b"), undefined);
+
+    // Bounded top-K ordering, exact total match counts, and boosts across limit: 8, 40, and >= files.length
+    const manyFiles = [];
+    for (let i = 0; i < 65; i += 1) {
+      const idx = String(i).padStart(2, "0");
+      manyFiles.push(`src/features/mod${idx}/Panel${idx}.tsx`);
+    }
+    manyFiles.push(
+      "src/components/QuickOpenDialog.tsx",
+      "src/components/quickopendialog.tsx",
+      "src/utils/fooBar.ts",
+      "src/utils/foobar.ts",
+    );
+    const modifiedList = ["src/features/mod42/Panel42.tsx", "src/features/mod05/Panel05.tsx"];
+    const recentList = ["src/features/mod60/Panel60.tsx", "src/features/mod12/Panel12.tsx"];
+
+    const referenceRank = (list, query, opts = {}) => {
+      const modSet = new Set(opts.modifiedPaths ?? []);
+      const recRank = new Map();
+      const recents = opts.recentPaths ?? [];
+      for (let i = 0; i < recents.length; i += 1) {
+        if (recents[i] && !recRank.has(recents[i])) recRank.set(recents[i], recents.length - i);
+      }
+      const trimmed = query.trim();
+      const scored = [];
+      for (const path of list) {
+        const base = mod.scoreFuzzyFileMatch(path, query);
+        if (base === null) continue;
+        let boost = 0;
+        if (modSet.has(path)) boost += trimmed ? 320 : 2_000;
+        const r = recRank.get(path);
+        if (r !== undefined) boost += (trimmed ? 180 : 1_000) + r * 20;
+        scored.push({ path, score: base + boost });
+      }
+      scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      return scored;
+    };
+
+    for (const query of ["", "   ", "panel", "qod"]) {
+      const expected = referenceRank(manyFiles, query, {
+        modifiedPaths: modifiedList,
+        recentPaths: recentList,
+      });
+      for (const limit of [8, 40, manyFiles.length + 10]) {
+        const actual = mod.fuzzyFilterFiles(manyFiles, query, {
+          limit,
+          modifiedPaths: modifiedList,
+          recentPaths: recentList,
+        });
+        assert.equal(actual.total, expected.length, `total mismatch for query=${JSON.stringify(query)} limit=${limit}`);
+        assert.deepEqual(
+          actual.files,
+          expected.slice(0, limit).map((item) => item.path),
+          `top-K order mismatch for query=${JSON.stringify(query)} limit=${limit}`,
+        );
+      }
+    }
+
+    // CamelCase word-boundary scoring preserved in both scoreFuzzyFileMatch and fuzzyFilterFiles
+    const camelSubScore = mod.scoreFuzzyFileMatch("src/components/QuickOpenDialog.tsx", "open");
+    const flatSubScore = mod.scoreFuzzyFileMatch("src/components/quickopendialog.tsx", "open");
+    assert.ok(camelSubScore !== null && flatSubScore !== null);
+    assert.ok(camelSubScore > flatSubScore, `Expected camelCase boundary bonus (${camelSubScore} > ${flatSubScore})`);
+
+    const camelSeqScore = mod.scoreFuzzyFileMatch("src/utils/fooBar.ts", "fb");
+    const flatSeqScore = mod.scoreFuzzyFileMatch("src/utils/foobar.ts", "fb");
+    assert.ok(camelSeqScore !== null && flatSeqScore !== null);
+    assert.ok(camelSeqScore > flatSeqScore, `Expected camelCase subsequence boundary bonus (${camelSeqScore} > ${flatSeqScore})`);
+
+    const camelRanked = mod.fuzzyFilterFiles(
+      ["src/components/quickopendialog.tsx", "src/components/QuickOpenDialog.tsx"],
+      "open",
+    );
+    assert.equal(camelRanked.files[0], "src/components/QuickOpenDialog.tsx");
+
+    // Empty and whitespace-only queries produce identical results
+    const emptyRes = mod.fuzzyFilterFiles(manyFiles, "", { limit: 8, modifiedPaths: modifiedList, recentPaths: recentList });
+    const spaceRes = mod.fuzzyFilterFiles(manyFiles, "   \t  ", { limit: 8, modifiedPaths: modifiedList, recentPaths: recentList });
+    assert.deepEqual(spaceRes, emptyRes);
+    assert.equal(emptyRes.total, manyFiles.length);
+
+    // Prepared metadata cache reuse across repeated calls with the same array reference,
+    // and rebuild if the array length changes
+    const mutableFiles = ["src/alpha.ts", "src/beta.ts", "src/gamma.ts"];
+    const firstPass = mod.fuzzyFilterFiles(mutableFiles, "beta", { limit: 8 });
+    const secondPass = mod.fuzzyFilterFiles(mutableFiles, "gamma", { limit: 8 });
+    assert.deepEqual(firstPass, { files: ["src/beta.ts"], total: 1 });
+    assert.deepEqual(secondPass, { files: ["src/gamma.ts"], total: 1 });
+    mutableFiles.push("src/delta.ts");
+    const afterPush = mod.fuzzyFilterFiles(mutableFiles, "delta", { limit: 8 });
+    assert.deepEqual(afterPush, { files: ["src/delta.ts"], total: 1 });
   });
 
   it("supports 0-RPC cache-hit switching, background stale tracking, and empty session page creation", async () => {
