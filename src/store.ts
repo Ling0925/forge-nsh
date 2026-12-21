@@ -1,4 +1,4 @@
-import { batch, computed, effect, horizontalSizeClass, setColorScheme, signal, Storage } from "nsh";
+import { batch, Clipboard, computed, effect, horizontalSizeClass, setColorScheme, signal, Storage } from "nsh";
 import { describeToolTitleZh, ptyReasonLabelZh } from "./copy";
 import {
   type AggregatedFileChange,
@@ -371,7 +371,7 @@ export const botOpening = signal(false);
 export const liveDispatcherNotices = signal<
   Record<string, readonly { timestamp: string; notice: DispatcherNoticePayload }[]>
 >({});
-export const childApprovalBusy = signal<ReadonlySet<string>>(new Set());
+export const childApprovalBusy = signal<ReadonlyMap<string, "approve" | "reject">>(new Map());
 
 export const sessions = signal<readonly SessionSummary[]>([]);
 export const snapshots = signal<Record<string, SessionSnapshot>>({});
@@ -2545,6 +2545,26 @@ export function exportActiveSessionMarkdown(): string | undefined {
   return lines.join("\n");
 }
 
+export async function copyActiveSessionMarkdown(): Promise<boolean> {
+  const markdown = exportActiveSessionMarkdown();
+  if (!markdown) {
+    showToast("当前没有可复制的对话内容", { tone: "danger" });
+    return false;
+  }
+  try {
+    const result = await Clipboard.writeText(markdown);
+    if (result === "failed") {
+      showToast("复制对话失败", { tone: "danger" });
+      return false;
+    }
+    showToast("已复制当前对话 Markdown", { tone: "primary" });
+    return true;
+  } catch {
+    showToast("复制对话失败", { tone: "danger" });
+    return false;
+  }
+}
+
 export async function manualRefresh(): Promise<void> {
   if (isBusy("refresh") || connectionState() !== "online") return;
   setBusy("refresh", true);
@@ -3773,8 +3793,9 @@ export async function answerChildApproval(
     return;
   }
   if (childApprovalBusy().has(approvalId)) return;
-  const nextBusy = new Set(childApprovalBusy());
-  nextBusy.add(approvalId);
+  const action: "approve" | "reject" = approved ? "approve" : "reject";
+  const nextBusy = new Map(childApprovalBusy());
+  nextBusy.set(approvalId, action);
   childApprovalBusy.set(nextBusy);
   try {
     await client.rpc<null>("answerApproval", {
@@ -3812,7 +3833,7 @@ export async function answerChildApproval(
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
-    const doneBusy = new Set(childApprovalBusy());
+    const doneBusy = new Map(childApprovalBusy());
     doneBusy.delete(approvalId);
     childApprovalBusy.set(doneBusy);
   }

@@ -13,6 +13,11 @@ globalThis.__FORGE_TEST_ALERT_DIALOG__ = {
   nextAction: "stay",
 };
 
+globalThis.__FORGE_TEST_CLIPBOARD__ = {
+  calls: [],
+  handler: async () => "copied",
+};
+
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "nsh") {
@@ -129,7 +134,13 @@ export const colorScheme = signal("light");
 export const horizontalSizeClass = signal("regular");
 export const keymap = { bind() { return () => {}; } };
 export const UrlScheme = { getInitialURL: async () => null, onURL: () => () => {} };
-export const Clipboard = { writeText: async () => {} };
+export const Clipboard = {
+  writeText: async (text) => {
+    const state = globalThis.__FORGE_TEST_CLIPBOARD__;
+    state.calls.push(text);
+    return state.handler(text);
+  },
+};
 export const Notifications = { permission: async () => "denied", show: async () => {} };
 export const LocalStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 export const Storage = { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} };
@@ -449,6 +460,120 @@ describe("Runtime store & Settings close-guard behavior", () => {
     }
   });
 
+  it("tracks approve and reject busy states separately in childApprovalBusy and blocks concurrent submissions", async () => {
+    toast.clearAllToasts();
+    const prevRpc = store.client.rpc;
+    const prevConn = store.connectionState();
+    let finishRpc;
+    let rpcCalls = 0;
+
+    store.client.rpc = (method) => {
+      if (method === "answerApproval") {
+        rpcCalls += 1;
+        return new Promise((resolve, reject) => {
+          finishRpc = (ok = true) => (ok ? resolve(null) : reject(new Error("rpc boom")));
+        });
+      }
+      return Promise.resolve(null);
+    };
+
+    try {
+      store.connectionState.set("online");
+
+      // Case 1: reject records "reject" and blocks concurrent approve for same approvalId
+      const pReject = store.answerChildApproval("child-1", "run-1", "apr-reject", false);
+      assert.equal(store.childApprovalBusy().get("apr-reject"), "reject");
+      await store.answerChildApproval("child-1", "run-1", "apr-reject", true);
+      assert.equal(rpcCalls, 1, "concurrent approve while reject is in flight must be ignored");
+      assert.equal(store.childApprovalBusy().get("apr-reject"), "reject");
+      finishRpc?.(true);
+      await pReject;
+      assert.equal(store.childApprovalBusy().has("apr-reject"), false);
+
+      // Case 2: approve records "approve" and clears even on RPC failure
+      const pApprove = store.answerChildApproval("child-1", "run-1", "apr-approve", true);
+      assert.equal(store.childApprovalBusy().get("apr-approve"), "approve");
+      assert.equal(rpcCalls, 2);
+      finishRpc?.(false);
+      await pApprove;
+      assert.equal(store.childApprovalBusy().has("apr-approve"), false);
+    } finally {
+      store.connectionState.set(prevConn);
+      store.client.rpc = prevRpc;
+      toast.clearAllToasts();
+    }
+  });
+
+  it("copyActiveSessionMarkdown handles empty state, success, failed status, and rejected clipboard writes", async () => {
+    toast.clearAllToasts();
+    const prevActive = store.activeSessionId();
+    const prevSnapshots = store.snapshots();
+    const clip = globalThis.__FORGE_TEST_CLIPBOARD__;
+    clip.calls = [];
+
+    try {
+      // 1. Empty state (no active snapshot)
+      store.activeSessionId.set(undefined);
+      const emptyOk = await store.copyActiveSessionMarkdown();
+      assert.equal(emptyOk, false);
+      assert.equal(clip.calls.length, 0);
+      assert.equal(toast.toasts().at(-1)?.tone, "danger");
+      assert.match(toast.toasts().at(-1)?.message ?? "", /没有可复制的对话内容/);
+
+      // Setup active snapshot
+      store.snapshots.set({
+        ...prevSnapshots,
+        "sess-md": {
+          id: "sess-md",
+          title: "测试导出",
+          workspace: "/repo/demo",
+          model: "test-model",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          status: "idle",
+          messages: [
+            { id: "m1", role: "user", content: "Hello", timestamp: "2026-01-01T00:00:00.000Z" },
+            { id: "m2", role: "assistant", content: "World", timestamp: "2026-01-01T00:00:01.000Z" },
+          ],
+        },
+      });
+      store.activeSessionId.set("sess-md");
+
+      // 2. Success
+      toast.clearAllToasts();
+      clip.handler = async () => "copied";
+      const ok = await store.copyActiveSessionMarkdown();
+      assert.equal(ok, true);
+      assert.equal(clip.calls.length, 1);
+      assert.match(clip.calls[0], /# 测试导出/);
+      assert.equal(toast.toasts().at(-1)?.tone, "primary");
+      assert.match(toast.toasts().at(-1)?.message ?? "", /已复制当前对话 Markdown/);
+
+      // 3. Clipboard returns "failed"
+      toast.clearAllToasts();
+      clip.handler = async () => "failed";
+      const failed = await store.copyActiveSessionMarkdown();
+      assert.equal(failed, false);
+      assert.equal(toast.toasts().at(-1)?.tone, "danger");
+      assert.match(toast.toasts().at(-1)?.message ?? "", /复制对话失败/);
+
+      // 4. Clipboard throws / rejects
+      toast.clearAllToasts();
+      clip.handler = async () => {
+        throw new Error("permission denied");
+      };
+      const rejected = await store.copyActiveSessionMarkdown();
+      assert.equal(rejected, false);
+      assert.equal(toast.toasts().at(-1)?.tone, "danger");
+      assert.match(toast.toasts().at(-1)?.message ?? "", /复制对话失败/);
+    } finally {
+      clip.handler = async () => "copied";
+      clip.calls = [];
+      store.activeSessionId.set(prevActive);
+      store.snapshots.set(prevSnapshots);
+      toast.clearAllToasts();
+    }
+  });
+
   it("enforces mutual exclusion for compact overlay drawers while preserving docked wide behavior", () => {
     const prevWidth = store.viewportWidth();
     const prevSizeClass = nsh.horizontalSizeClass();
@@ -589,5 +714,40 @@ describe("Shell ConnectionBanner, ToastHost, Settings, and Composer wiring contr
     assert.match(composerSrc, /if \(run\(\)\.error\) return run\(\)\.error \?\? ""/);
     assert.doesNotMatch(composerSrc, /立即重连/);
     assert.doesNotMatch(composerSrc, /reconnectNow\(/);
+  });
+
+  it("unifies child approval busy buttons, centralized Markdown export, and clipboard error toasts", async () => {
+    const [botCardsSrc, centerHeaderSrc, paletteSrc, inspectorSrc, messageRowsSrc] = await Promise.all([
+      readFile(join(REPO_ROOT, "src/components/transcript/BotCards.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/CenterHeader.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/Inspector.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/transcript/MessageRows.tsx"), "utf8"),
+    ]);
+
+    // BotCards: separate reject/approve busy indicators while disabling both buttons when either is in flight
+    assert.match(botCardsSrc, /childApprovalBusy\(\)\.get\(aid\)/);
+    assert.match(botCardsSrc, /const rejecting = \(\) => busyAction\(\) === "reject"/);
+    assert.match(botCardsSrc, /const approving = \(\) => busyAction\(\) === "approve"/);
+    assert.match(botCardsSrc, /label=\{rejecting\(\) \? "发送中…" : "拒绝"\}/);
+    assert.match(botCardsSrc, /busy=\{rejecting\(\)\}/);
+    assert.match(botCardsSrc, /label=\{approving\(\) \? "发送中…" : "批准"\}/);
+    assert.match(botCardsSrc, /busy=\{approving\(\)\}/);
+
+    // CenterHeader, CommandPalette, Inspector route Markdown export through copyActiveSessionMarkdown()
+    assert.match(centerHeaderSrc, /copyActiveSessionMarkdown\(\)/);
+    assert.doesNotMatch(centerHeaderSrc, /exportActiveSessionMarkdown\(/);
+    assert.match(paletteSrc, /copyActiveSessionMarkdown\(\)/);
+    assert.doesNotMatch(paletteSrc, /exportActiveSessionMarkdown\(/);
+    assert.match(inspectorSrc, /copyActiveSessionMarkdown\(\)\.then\(\(copied\) => \{/);
+    assert.match(inspectorSrc, /if \(!copied\) return;/);
+    assert.match(inspectorSrc, /if \(exportTimer !== undefined\) clearTimeout\(exportTimer\);/);
+    assert.doesNotMatch(inspectorSrc, /exportActiveSessionMarkdown\(/);
+
+    // MessageRows: CopyButton and CodeBlockCard emit danger toasts on failed or rejected clipboard writes
+    assert.match(messageRowsSrc, /if \(result === "failed"\) \{\s*showToast\("复制失败", \{ tone: "danger" \}\);/);
+    assert.match(messageRowsSrc, /\.catch\(\(\) => \{\s*showToast\("复制失败", \{ tone: "danger" \}\);/);
+    assert.match(messageRowsSrc, /if \(result === "failed"\) \{\s*showToast\("复制代码失败", \{ tone: "danger" \}\);/);
+    assert.match(messageRowsSrc, /\.catch\(\(\) => \{\s*showToast\("复制代码失败", \{ tone: "danger" \}\);/);
   });
 });

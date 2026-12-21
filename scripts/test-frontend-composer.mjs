@@ -423,7 +423,7 @@ describe("Composer & ShortcutsDialog Phase 2B wiring & design compliance", () =>
     assert.match(src, /transcriptSearchQuery\.set\(arg\)/);
     assert.match(src, /getSlashCommandInsertion\(/);
     assert.match(src, /未知命令：/);
-    assert.match(src, /exportActiveSessionMarkdown\(\)/);
+    assert.match(src, /copyActiveSessionMarkdown\(\)/);
     assert.doesNotMatch(src, /\btext-primary(?!-foreground)\b/);
   });
 

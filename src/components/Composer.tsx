@@ -1,5 +1,4 @@
 import {
-  Clipboard,
   effect,
   horizontalSizeClass,
   Image,
@@ -64,10 +63,10 @@ import {
   composerRunMode,
   composerText,
   connectionState,
+  copyActiveSessionMarkdown,
   coreSettings,
   effectivePermission,
   enableAutoAndApprove,
-  exportActiveSessionMarkdown,
   forkSession,
   isBusy,
   isWorkingStatus,
@@ -1101,21 +1100,7 @@ export function Composer() {
       }
       case "copy": {
         composerText.set("");
-        const markdown = exportActiveSessionMarkdown();
-        if (!markdown) {
-          showToast("当前没有可复制的对话内容", { tone: "danger" });
-          return;
-        }
-        try {
-          const result = await Clipboard.writeText(markdown);
-          if (result === "failed") {
-            showToast("复制对话失败", { tone: "danger" });
-          } else {
-            showToast("已复制当前对话 Markdown", { tone: "primary" });
-          }
-        } catch {
-          showToast("复制对话失败", { tone: "danger" });
-        }
+        await copyActiveSessionMarkdown();
         return;
       }
       case "find": {
