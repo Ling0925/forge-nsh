@@ -83,7 +83,7 @@ import {
   visibleSessions,
   workspace,
 } from "./src/store";
-import { elevatedShadow, focusRingClass, motionClasses } from "./src/theme";
+import { elevatedShadow, focusRingClass, motionClasses, resizeHandleClass, resizeHandleThumbClass } from "./src/theme";
 import { applyDocumentLanguage, Button, focusLandmarkTarget, Heading, Icon, ModalDrawer, StatusMessage, TabPanel } from "./src/ui";
 
 function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
@@ -443,8 +443,8 @@ function Workbench() {
             <ResizablePanelGroup
               axis="horizontal"
               class="h-full w-full"
-              handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
-              handleThumbClass="h-6 w-[3px] rounded-full bg-muted-foreground opacity-0 group-hover:opacity-40 transition-opacity"
+              handleClass={resizeHandleClass}
+              handleThumbClass={resizeHandleThumbClass}
             >
               <ResizablePanel
                 fixed
@@ -468,8 +468,8 @@ function Workbench() {
           <ResizablePanelGroup
             axis="horizontal"
             class="h-full w-full"
-            handleClass="bg-border-subtle group-hover:bg-border-strong group-active:bg-primary transition-colors"
-            handleThumbClass="h-6 w-[3px] rounded-full bg-muted-foreground opacity-0 group-hover:opacity-40 transition-opacity"
+            handleClass={resizeHandleClass}
+            handleThumbClass={resizeHandleThumbClass}
           >
             <ResizablePanel
               fixed

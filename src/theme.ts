@@ -1,6 +1,17 @@
 import { batch, colorScheme, setTheme, signal, token } from "nsh";
 import type { TextViewClasses } from "nsh/base";
 import { normalizeThemePreset, resolveRuntimeTheme, type ThemePreset } from "./theme-presets";
+import {
+  buildResizeHandleClass,
+  buildResizeHandleThumbClass,
+  FOCUS_INSET_RING_CLASS,
+  FOCUS_RING_CLASS,
+  FOCUS_WITHIN_INSET_RING_CLASS,
+  FOCUS_WITHIN_RING_CLASS,
+  MOTION_ALL_CLASS,
+  MOTION_COLOR_CLASS,
+  MOTION_OPACITY_CLASS,
+} from "./ui/focus";
 
 export const themePreset = signal<ThemePreset>("default");
 const themePresetRevision = signal(0);
@@ -54,12 +65,17 @@ export const textClasses = {
 } as const;
 
 export const motionClasses = {
-  color: "transition-colors duration-150 motion-reduce:transition-none",
-  opacity: "transition-opacity duration-150 motion-reduce:transition-none",
-  all: "transition-all duration-150 motion-reduce:transition-none",
+  color: MOTION_COLOR_CLASS,
+  opacity: MOTION_OPACITY_CLASS,
+  all: MOTION_ALL_CLASS,
 } as const;
 
-export const focusRingClass = "focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2";
+export const focusRingClass = FOCUS_RING_CLASS;
+export const focusInsetRingClass = FOCUS_INSET_RING_CLASS;
+export const focusWithinRingClass = FOCUS_WITHIN_RING_CLASS;
+export const focusWithinInsetRingClass = FOCUS_WITHIN_INSET_RING_CLASS;
+export const resizeHandleClass = buildResizeHandleClass();
+export const resizeHandleThumbClass = buildResizeHandleThumbClass();
 
 export const modalScrimClass = "bg-overlay-scrim";
 export const popoverScrimClass = "bg-overlay-scrim-soft";

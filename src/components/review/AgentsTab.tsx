@@ -1,5 +1,5 @@
 import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Input } from "nsh/base";
+import { Button as BaseButton } from "nsh/base";
 import {
   ARIA_LABELS,
   ariaKillPane,
@@ -30,9 +30,7 @@ import {
   workspace,
 } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
-import { Badge } from "../../ui/badge";
-import { Button } from "../../ui/button";
-import { Icon } from "../../ui/icon";
+import { Badge, Button, Icon, Input } from "../../ui";
 import { InlineConfirm } from "../../ui/inline-confirm";
 
 export function AgentsTab() {
@@ -151,7 +149,7 @@ export function AgentsTab() {
                     onSubmit={() => void replyAdvisor(req().id, req().question, draftFor(req().id))}
                     placeholder="回复子代理问题…"
                     accessibilityLabel="回复子代理问题"
-                    class="min-w-0 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-[13px] leading-4 text-foreground placeholder:text-dim-foreground"
+                    class="min-w-0 flex-1"
                   />
                   <Button
                     variant="primary"

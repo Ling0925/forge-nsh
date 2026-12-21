@@ -1,7 +1,7 @@
 import { effect, horizontalSizeClass, split, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Input, type InputProps } from "nsh/base";
-import { focusRingClass } from "../theme";
+import { focusRingClass, motionClasses } from "../theme";
 import {
   buildFormInputAriaProps,
   createFormFieldIds,
@@ -122,7 +122,7 @@ export function FormInput(props: FormInputProps) {
         own.readonly
           ? "border-border-subtle bg-control-disabled text-control-disabled-foreground"
           : `${own.invalid ? "border-danger" : "border-input"} bg-background text-foreground`
-      } ${focusRingClass} ${own.class ?? ""}`}
+      } ${motionClasses.color} ${focusRingClass} ${own.class ?? ""}`}
     />
   );
 }

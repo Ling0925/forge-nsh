@@ -12,7 +12,7 @@ import {
   Text,
   View,
 } from "nsh";
-import { Button as BaseButton, Input } from "nsh/base";
+import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh, REASONING_OPTIONS_ZH } from "../copy";
 import { attentionLabel, workspaceDisplayName } from "../fleet";
 import { errorText } from "../format";
@@ -81,7 +81,7 @@ import {
   resolveThemeToggleTarget,
   selectRecentThreadIds,
 } from "../triage-model";
-import { Button, createCombobox, Icon, isImeComposingEvent, Kbd, ModalDialog } from "../ui";
+import { Button, createCombobox, Icon, isImeComposingEvent, Kbd, ModalDialog, SearchInput } from "../ui";
 
 export function CommandPalette() {
   const combobox = createCombobox("command-palette");
@@ -763,26 +763,28 @@ export function CommandPalette() {
         class="w-full min-w-0 overflow-hidden rounded-(--radius-2xl) border border-border bg-surface-overlay"
         style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
-        <View testID={combobox.inputHostId} class="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
-          <Icon name="search" size="sm" tone="muted" />
-          <Input
-            ref={(el) => { searchInputRef = el; }}
-            autoFocus
-            value={query()}
-            onChange={(event) => {
-              query.set(event.value);
-              highlightedId.set(undefined);
-              scrollOffsetY = 0;
-              scrollRef?.scrollTo({ y: 0, animated: false });
-            }}
-            onKeyPress={(event) => {
-              if (event.key === "Escape" && !isImeComposingEvent(event)) close();
-            }}
-            onSubmit={submitHighlighted}
-            placeholder="跳转到线程、工作区或执行操作…"
-            accessibilityLabel={ARIA_LABELS.commandPalette}
-            class="min-w-0 flex-1 bg-transparent text-[14px] leading-5 text-foreground placeholder:text-dim-foreground"
-          />
+        <SearchInput
+          testID={combobox.inputHostId}
+          ref={(el) => { searchInputRef = el; }}
+          iconSize="sm"
+          insetFocus
+          autoFocus
+          value={query()}
+          onChange={(event) => {
+            query.set(event.value);
+            highlightedId.set(undefined);
+            scrollOffsetY = 0;
+            scrollRef?.scrollTo({ y: 0, animated: false });
+          }}
+          onKeyPress={(event) => {
+            if (event.key === "Escape" && !isImeComposingEvent(event)) close();
+          }}
+          onSubmit={submitHighlighted}
+          placeholder="跳转到线程、工作区或执行操作…"
+          accessibilityLabel={ARIA_LABELS.commandPalette}
+          containerClass="gap-2.5 border-b border-border-subtle px-4 py-3"
+          inputClass="text-[14px] leading-5"
+        >
           <Button
             variant="ghost"
             size="icon"
@@ -792,7 +794,7 @@ export function CommandPalette() {
           >
             <Icon name="close" size="xs" tone="muted" />
           </Button>
-        </View>
+        </SearchInput>
 
         <View testID={combobox.listboxHostId} class="p-2">
           <Scroll
