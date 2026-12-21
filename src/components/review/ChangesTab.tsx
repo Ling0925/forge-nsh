@@ -1,4 +1,4 @@
-import { Clipboard, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, computed, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, DiffView, type DiffLineRange, type DiffViewClasses, type DiffViewRef, type DiffViewStyles } from "nsh/base";
 import {
   ARIA_LABELS,
@@ -219,7 +219,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
   const isCleanEmpty = () =>
     fileList().length === 0 && checkpoints().length === 0 && !diffCompareError() && !dirtyWithoutDiff();
 
-  const fileList = () => {
+  const fileList = computed(() => {
     if (isGit() && changesSourceMode() !== "checkpoints") {
       return (gitDiffData()?.files ?? []).map((f) => ({
         path: f.path,
@@ -238,14 +238,16 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
       unstaged: undefined as boolean | undefined,
       untracked: undefined as boolean | undefined,
     }));
-  };
+  });
 
-  const activeFile = () => {
+  const activeFile = computed(() => {
     const chosen = selectedDiffPath();
     const list = fileList();
     if (chosen) return list.find((f) => f.path === chosen) ?? list[0];
     return list[0];
-  };
+  });
+
+  const selectedStageSet = computed(() => new Set(selectedStagePaths()));
 
   const selectedCheckpoint = () => {
     const cid = selectedCheckpointId();
@@ -297,12 +299,12 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
     void openWorkspaceFileAtLine(targetPath, line);
   };
 
-  const hunkCount = () => {
+  const hunkCount = computed(() => {
     const patch = activePatch();
     if (!patch) return 0;
     const matches = patch.match(/^@@ /gm);
     return matches ? matches.length : 0;
-  };
+  });
 
   const jumpHunk = (delta: number) => {
     const count = hunkCount();
@@ -519,7 +521,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
           <Each of={fileList()} key={(file) => file.path}>
             {(file) => {
               const selected = () => !selectedCheckpointId() && activeFile()?.path === file().path;
-              const staged = () => selectedStagePaths().includes(file().path);
+              const staged = () => selectedStageSet().has(file().path);
               const stageBadge = () =>
                 changesSourceMode() === "working"
                   ? fileStageBadgeZh({

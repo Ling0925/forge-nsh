@@ -198,7 +198,9 @@ export function AgentsTab() {
                   <View class="flex-row flex-wrap items-center justify-between gap-2">
                     <BaseButton
                       onPress={() => focusPane(pane().id, "split")}
-                      class="min-w-0 flex-1 flex-row items-center gap-2"
+                      class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) px-1.5 py-1 ${
+                        horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
+                      } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
                       <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane().state)}`} />
                       <Text class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>

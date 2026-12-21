@@ -194,6 +194,60 @@ function scanScreenTokens(text, onToken, state) {
   }
 }
 
+function findTailSliceStart(rawText, clampedLines) {
+  let newlineCount = 0;
+  let searchEnd = rawText.length - 1;
+  let candidateStart = 0;
+
+  while (searchEnd >= 0) {
+    const nlIndex = rawText.lastIndexOf("\n", searchEnd);
+    if (nlIndex < 0) {
+      candidateStart = 0;
+      break;
+    }
+    newlineCount += 1;
+    if (newlineCount < clampedLines) {
+      searchEnd = nlIndex - 1;
+      continue;
+    }
+    // Verify nlIndex is not inside an OSC sequence (\x1b]... without terminating \x07 or \x1b\\).
+    if (nlIndex > 0) {
+      const lastEsc = rawText.lastIndexOf("\x1b", nlIndex - 1);
+      if (
+        lastEsc >= 0 &&
+        rawText.charCodeAt(lastEsc + 1) === 0x5d &&
+        rawText.lastIndexOf("\x07", nlIndex - 1) < lastEsc
+      ) {
+        newlineCount -= 1;
+        searchEnd = lastEsc - 1;
+        continue;
+      }
+    }
+    candidateStart = nlIndex + 1;
+    break;
+  }
+
+  // Narrow further if an unescaped clear-screen (\x1b[2J or \x1b[3J) appears inside the candidate tail.
+  const tail = candidateStart > 0 ? rawText.slice(candidateStart) : rawText;
+  let clearSearchEnd = tail.length - 1;
+  while (clearSearchEnd >= 3) {
+    const jIndex = tail.lastIndexOf("J", clearSearchEnd);
+    if (jIndex < 3) break;
+    const prev = tail.charCodeAt(jIndex - 1);
+    if (
+      (prev === 0x32 || prev === 0x33) &&
+      tail.charCodeAt(jIndex - 2) === 0x5b &&
+      tail.charCodeAt(jIndex - 3) === 0x1b &&
+      (jIndex === 3 || tail.charCodeAt(jIndex - 4) !== 0x1b)
+    ) {
+      return candidateStart + jIndex - 3;
+    }
+    clearSearchEnd = jIndex - 1;
+  }
+
+  return candidateStart;
+}
+
 function onStripToken(state, type, start, end) {
   const lines = state.lines;
   if (type === TOK_TEXT) {
@@ -211,18 +265,29 @@ function onStripToken(state, type, start, end) {
     lines.length = 1;
     lines[0] = "";
     state.carriageReturn = false;
+    state.sawClearScreen = true;
   } else if (type === TOK_ERASE_LINE || (type === TOK_ERASE_LINE_CR && state.carriageReturn)) {
     lines[lines.length - 1] = "";
     state.carriageReturn = false;
   }
 }
 
-export function stripAnsiForTail(rawText, { maxLines = 500, maxChars = 32 * 1024 } = {}) {
-  if (!rawText) return "";
-  const state = { text: rawText, lines: [""], carriageReturn: false };
-  scanScreenTokens(rawText, onStripToken, state);
+function tokenizeTailSlice(text) {
+  const state = { text, lines: [""], carriageReturn: false, sawClearScreen: false };
+  scanScreenTokens(text, onStripToken, state);
+  return { lines: state.lines, sawClearScreen: state.sawClearScreen };
+}
+
+export function stripAnsiForTailWithMeta(rawText, { maxLines = 500, maxChars = 32 * 1024 } = {}) {
+  if (!rawText) return { text: "", lineCount: 0, sawClearScreen: false };
   const clampedLines = Math.max(1, Math.min(500, Number(maxLines) || 80));
-  let joined = state.lines.slice(-clampedLines).join("\n");
+  const sliceStart = findTailSliceStart(rawText, clampedLines);
+  const candidate = sliceStart > 0 ? rawText.slice(sliceStart) : rawText;
+  let { lines, sawClearScreen } = tokenizeTailSlice(candidate);
+  if (sliceStart > 0 && !sawClearScreen && lines.length < clampedLines) {
+    ({ lines, sawClearScreen } = tokenizeTailSlice(rawText));
+  }
+  let joined = lines.slice(-clampedLines).join("\n");
   if (joined.length > maxChars) {
     joined = joined.slice(-maxChars);
     const firstNewline = joined.indexOf("\n");
@@ -230,7 +295,11 @@ export function stripAnsiForTail(rawText, { maxLines = 500, maxChars = 32 * 1024
       joined = joined.slice(firstNewline + 1);
     }
   }
-  return joined;
+  return { text: joined, lineCount: lines.length, sawClearScreen };
+}
+
+export function stripAnsiForTail(rawText, options) {
+  return stripAnsiForTailWithMeta(rawText, options).text;
 }
 
 function trimDetectorWindow(s) {
