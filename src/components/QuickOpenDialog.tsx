@@ -1,5 +1,17 @@
-import { effect, horizontalSizeClass, type InputRef, type KeyEvent, Scroll, signal, Text, View } from "nsh";
+import {
+  effect,
+  horizontalSizeClass,
+  type InputRef,
+  type KeyEvent,
+  Scroll,
+  type ScrollEvent,
+  type ScrollRef,
+  signal,
+  Text,
+  View,
+} from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
+import { computeScrollIntoViewOffset } from "../header-model";
 import { isAbortError } from "../http-client";
 import {
   citeFileSelectionIntoComposer,
@@ -29,6 +41,11 @@ export function QuickOpenDialog() {
   const totalCount = signal(0);
   const loading = signal(false);
   let searchInputRef: InputRef | undefined;
+  let scrollRef: ScrollRef | undefined;
+  let scrollOffsetY = 0;
+  let scrollViewportHeight = 0;
+  let fallbackViewportHeight = 316;
+  const rowBounds = new Map<string, { y: number; height: number }>();
   let searchSeq = 0;
   let searchAbort: AbortController | undefined;
   let loadingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -83,6 +100,8 @@ export function QuickOpenDialog() {
       results.set(res.files);
       selectedIndex.set(0);
       totalCount.set(res.total);
+      scrollOffsetY = 0;
+      scrollRef?.scrollTo({ y: 0, animated: false });
     } catch (error) {
       if (isAbortError(error)) return;
       if (seq === searchSeq) {
@@ -104,6 +123,8 @@ export function QuickOpenDialog() {
     query.set("");
     selectedIndex.set(0);
     loading.set(false);
+    scrollOffsetY = 0;
+    rowBounds.clear();
   };
 
   // Instant (0ms debounce) client fuzzy search backed by searchWorkspaceFilesFast SWR cache.
@@ -129,6 +150,26 @@ export function QuickOpenDialog() {
     showToast(`已引用 @${relPath}`);
   };
 
+  const scrollRowIntoView = (index: number, list: readonly string[]) => {
+    const relPath = list[index];
+    if (!relPath) return;
+    const measured = rowBounds.get(relPath);
+    const itemTop = measured ? measured.y : index * 40;
+    const itemHeight = measured ? measured.height : 36;
+    const viewportHeightPx = scrollViewportHeight > 0 ? scrollViewportHeight : fallbackViewportHeight;
+    const nextY = computeScrollIntoViewOffset({
+      itemTop,
+      itemHeight,
+      scrollOffsetY,
+      viewportHeight: viewportHeightPx,
+      padding: 4,
+    });
+    if (nextY !== undefined) {
+      scrollOffsetY = nextY;
+      scrollRef?.scrollTo({ y: nextY, animated: false });
+    }
+  };
+
   const handleKeyDown = (event: KeyEvent) => {
     const list = results();
     if ((event.key === "Escape" || event.key === "escape") && !isImeComposingEvent(event)) {
@@ -137,11 +178,15 @@ export function QuickOpenDialog() {
     }
     if (list.length === 0) return;
     if (event.key === "ArrowDown") {
-      selectedIndex.set((selectedIndex() + 1) % list.length);
+      const nextIndex = (selectedIndex() + 1) % list.length;
+      selectedIndex.set(nextIndex);
+      scrollRowIntoView(nextIndex, list);
       return;
     }
     if (event.key === "ArrowUp") {
-      selectedIndex.set((selectedIndex() - 1 + list.length) % list.length);
+      const nextIndex = (selectedIndex() - 1 + list.length) % list.length;
+      selectedIndex.set(nextIndex);
+      scrollRowIntoView(nextIndex, list);
       return;
     }
     if (event.key === "Enter" && event.modifiers.shift) {
@@ -167,7 +212,9 @@ export function QuickOpenDialog() {
         chromeHeight: 140,
       })}
     >
-      {(modal) => (
+      {(modal) => {
+        fallbackViewportHeight = modal.scrollMaxHeight;
+        return (
       <View
         captureKeys={["up", "down", "shift+enter", "escape"]}
         onKeyDown={handleKeyDown}
@@ -202,7 +249,23 @@ export function QuickOpenDialog() {
         </View>
 
         <View class="p-2">
-          <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-1">
+          <Scroll
+            ref={(ref) => { scrollRef = ref; }}
+            class="w-full min-w-0"
+            style={{ maxHeight: modal.scrollMaxHeight }}
+            contentClass="gap-1"
+            scrollEventThrottle={16}
+            onLayout={(event) => {
+              scrollViewportHeight = event.bounds.size.height;
+            }}
+            onScroll={(event: ScrollEvent) => {
+              scrollOffsetY = event.offset.y;
+              if (event.size.height > 0) scrollViewportHeight = event.size.height;
+            }}
+            onScrollEnd={(event) => {
+              scrollOffsetY = event.offset.y;
+            }}
+          >
             <If
               when={results().length > 0}
               else={(
@@ -219,6 +282,12 @@ export function QuickOpenDialog() {
                   const isModified = () => modifiedPathsSet().has(relPath());
                   return (
                     <View
+                      onLayout={(event) => {
+                        rowBounds.set(relPath(), {
+                          y: event.bounds.origin.y,
+                          height: event.bounds.size.height,
+                        });
+                      }}
                       onMouseEnter={() => selectedIndex.set(index())}
                       class={`group flex-row items-center gap-1 rounded-(--radius) ${
                         active() ? "bg-surface-hover" : "bg-transparent"
@@ -261,7 +330,8 @@ export function QuickOpenDialog() {
           </Scroll>
         </View>
       </View>
-      )}
+        );
+      }}
     </ModalDialog>
   );
 }

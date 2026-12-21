@@ -18,7 +18,7 @@ import { Sidebar } from "./src/components/Sidebar";
 import { TerminalDock } from "./src/components/terminal/TerminalDock";
 import { ToastHost } from "./src/components/ToastHost";
 import { Transcript } from "./src/components/Transcript";
-import { resolveWorkbenchLayout } from "./src/header-model";
+import { resolveEffectiveStageMode, resolveWorkbenchLayout } from "./src/header-model";
 import {
   authChecked,
   authState,
@@ -86,12 +86,12 @@ function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
   const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
   const isCompact = () => !layout().dockSidebar;
   const dockInspector = () => layout().dockInspector;
-  const effectiveStage = () => {
-    if (isPtyThread(activeSessionId())) return "terminal";
-    const mode = stageMode();
-    if (horizontalSizeClass() !== "regular" && mode === "split") return "terminal";
-    return mode;
-  };
+  const effectiveStage = () =>
+    resolveEffectiveStageMode({
+      stageMode: stageMode(),
+      isRegular: horizontalSizeClass() === "regular",
+      isPtyThread: isPtyThread(activeSessionId()),
+    });
   const activeDismissableBlocked = () =>
     activeAttention()?.state === "blocked" && activeAttention()?.dismissable === true;
 
@@ -219,7 +219,8 @@ function Workbench() {
   const toggleTerminalDock = () => {
     const mode = stageMode();
     if (mode === "chat") {
-      setStageMode("split");
+      const targetMode = isRegular() ? "split" : "terminal";
+      setStageMode(targetMode);
       const tid = activeSessionId();
       if (panesForThread(tid).length === 0) {
         void spawnThreadPane({
@@ -227,7 +228,7 @@ function Workbench() {
           workspace: activeThreadMeta()?.repoRoot || currentCwd(),
           cwd: currentCwd(),
           preset: "shell",
-          openMode: "split",
+          openMode: targetMode,
         });
       }
     } else {
@@ -333,7 +334,12 @@ function Workbench() {
       else openPendingBoard();
     },
     "mod+l": () => {
-      if (stageMode() === "terminal" && !isPtyThread(activeSessionId())) {
+      const effective = resolveEffectiveStageMode({
+        stageMode: stageMode(),
+        isRegular: isRegular(),
+        isPtyThread: isPtyThread(activeSessionId()),
+      });
+      if (effective === "terminal" && !isPtyThread(activeSessionId())) {
         setStageMode(isRegular() ? "split" : "chat");
       }
       focusComposer();

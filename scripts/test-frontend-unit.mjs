@@ -5236,4 +5236,159 @@ describe("Decouple tool-loop refreshes and coalesce session summary updates", ()
   });
 });
 
+describe("Compact terminal input, stage mode, and dialog scroll", () => {
+  it("resolves effective stage mode across compact toggles, desktop-to-compact resizes, and PTY threads", async () => {
+    const mod = await import("../src/header-model.ts");
+
+    // Regular desktop preserves chat, split, and terminal.
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "chat", isRegular: true }), "chat");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "split", isRegular: true }), "split");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "terminal", isRegular: true }), "terminal");
+
+    // Compact viewports map split -> terminal (e.g. resizing from desktop split down to compact).
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "chat", isRegular: false }), "chat");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "split", isRegular: false }), "terminal");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "terminal", isRegular: false }), "terminal");
+
+    // PTY threads always resolve to terminal regardless of viewport size or stored stageMode.
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "chat", isRegular: true, isPtyThread: true }), "terminal");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "split", isRegular: true, isPtyThread: true }), "terminal");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "chat", isRegular: false, isPtyThread: true }), "terminal");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "split", isRegular: false, isPtyThread: true }), "terminal");
+  });
+
+  it("preserves mobile drafts when disconnected and clears them only after a confirmed send", async () => {
+    const mod = await import("../src/header-model.ts");
+
+    assert.deepEqual(mod.resolveMobileDraftSubmission("npm test", false), {
+      nextDraft: "npm test",
+      sent: false,
+    });
+    assert.deepEqual(mod.resolveMobileDraftSubmission("npm test", true), {
+      nextDraft: "",
+      sent: true,
+    });
+    assert.deepEqual(mod.resolveMobileDraftSubmission("", false), {
+      nextDraft: "",
+      sent: false,
+    });
+    assert.deepEqual(mod.resolveMobileDraftSubmission("", true), {
+      nextDraft: "",
+      sent: true,
+    });
+  });
+
+  it("clamps dialog keyboard scroll-into-view offsets only when the active row leaves the viewport", async () => {
+    const mod = await import("../src/header-model.ts");
+
+    // Row already fully inside visible viewport -> no scroll needed.
+    assert.equal(
+      mod.computeScrollIntoViewOffset({
+        itemTop: 40,
+        itemHeight: 36,
+        scrollOffsetY: 0,
+        viewportHeight: 200,
+        padding: 4,
+      }),
+      undefined,
+    );
+
+    // Row below visible viewport -> minimal downward scroll.
+    assert.equal(
+      mod.computeScrollIntoViewOffset({
+        itemTop: 220,
+        itemHeight: 36,
+        scrollOffsetY: 0,
+        viewportHeight: 200,
+        padding: 4,
+      }),
+      60,
+    );
+
+    // Row above visible viewport -> minimal upward scroll.
+    assert.equal(
+      mod.computeScrollIntoViewOffset({
+        itemTop: 40,
+        itemHeight: 36,
+        scrollOffsetY: 120,
+        viewportHeight: 200,
+        padding: 4,
+      }),
+      36,
+    );
+
+    // Top-most row clamps to 0; when already at 0, returns undefined to avoid redundant scrollTo.
+    assert.equal(
+      mod.computeScrollIntoViewOffset({
+        itemTop: 0,
+        itemHeight: 36,
+        scrollOffsetY: 80,
+        viewportHeight: 200,
+        padding: 4,
+      }),
+      0,
+    );
+    assert.equal(
+      mod.computeScrollIntoViewOffset({
+        itemTop: 0,
+        itemHeight: 36,
+        scrollOffsetY: 0,
+        viewportHeight: 200,
+        padding: 4,
+      }),
+      undefined,
+    );
+
+    // Invalid/zero viewport height is a safe no-op.
+    assert.equal(
+      mod.computeScrollIntoViewOffset({
+        itemTop: 120,
+        itemHeight: 36,
+        scrollOffsetY: 0,
+        viewportHeight: 0,
+        padding: 4,
+      }),
+      undefined,
+    );
+  });
+
+  it("wires compact terminal guards, unified stage mode resolution, and keyboard-only dialog scroll", async () => {
+    const [terminalPaneSrc, appSrc, sidebarSrc, composerSrc, commandPaletteSrc, quickOpenSrc] = await Promise.all([
+      readFile(join(REPO_ROOT, "src/components/terminal/TerminalPane.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "App.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/QuickOpenDialog.tsx"), "utf8"),
+    ]);
+
+    // TerminalPane: sendRaw returns boolean, submitMobileDraft preserves draft on failure, send button disables when disconnected, compact reconnect banner renders.
+    assert.match(terminalPaneSrc, /const sendRaw = \(data: string\): boolean =>/);
+    assert.match(terminalPaneSrc, /resolveMobileDraftSubmission\(value,\s*sent\)/);
+    assert.match(terminalPaneSrc, /disabled=\{!connected\(\)\}/);
+    assert.match(terminalPaneSrc, /props\.compactHeader === true && !connected\(\) && pane\(\)\?\.exited !== true/);
+    assert.match(terminalPaneSrc, /resolveEffectiveStageMode\(/);
+
+    // Unified compact stage mode across App, Sidebar, Composer, and CommandPalette.
+    assert.match(appSrc, /resolveEffectiveStageMode\(/);
+    assert.match(appSrc, /const targetMode = isRegular\(\) \? "split" : "terminal";/);
+    assert.match(sidebarSrc, /resolveEffectiveStageMode\(/);
+    assert.match(composerSrc, /case "term":[\s\S]{0,160}isRegular\(\) \? "split" : "terminal"/);
+    assert.match(commandPaletteSrc, /id === "action:toggle-terminal"[\s\S]{0,160}isRegular\(\) \? "split" : "terminal"/);
+
+    // CommandPalette and QuickOpenDialog: ScrollRef + computeScrollIntoViewOffset in handleKeyDown, never in onMouseEnter.
+    for (const [name, src] of [["CommandPalette.tsx", commandPaletteSrc], ["QuickOpenDialog.tsx", quickOpenSrc]]) {
+      assert.match(src, /let scrollRef: ScrollRef \| undefined;/, `${name} must declare ScrollRef`);
+      assert.match(src, /ref=\{\(ref\) => \{ scrollRef = ref; \}\}/, `${name} must attach ref to Scroll`);
+      assert.match(src, /computeScrollIntoViewOffset\(/, `${name} must use computeScrollIntoViewOffset`);
+      assert.match(src, /scrollRef\?\.scrollTo\(\{ y: nextY/, `${name} must scroll only when row leaves viewport`);
+      const mouseEnterMatches = [...src.matchAll(/onMouseEnter=\{[\s\S]*?\}\}/g)];
+      for (const m of mouseEnterMatches) {
+        assert.doesNotMatch(m[0], /scrollTo|scrollItemIntoView|scrollRowIntoView/, `${name} must not auto-scroll on mouse hover`);
+      }
+    }
+  });
+});
+
+
 
