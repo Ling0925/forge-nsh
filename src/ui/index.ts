@@ -17,6 +17,31 @@ export { Badge, type BadgeProps, type BadgeTone } from "./badge";
 export { Button, type ButtonSize, type ButtonVariant, type UiButtonProps } from "./button";
 export { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, type CardProps } from "./card";
 export { Checkbox, type UiCheckboxProps } from "./checkbox";
+export {
+  buildComboboxInputAriaProps,
+  buildComboboxListboxAriaProps,
+  buildComboboxOptionAriaProps,
+  createCombobox,
+  createComboboxId,
+  createComboboxIds,
+  createComboboxOptionId,
+  resolveActiveComboboxPopup,
+  scheduleMultiTrayComboboxSync,
+  syncComboboxDom,
+  syncDomAttributes,
+  syncMenuPanelItemsDom,
+  syncMenuTriggerDom,
+  type ComboboxAutocomplete,
+  type ComboboxController,
+  type ComboboxIds,
+  type ComboboxInputAriaProps,
+  type ComboboxListboxAriaProps,
+  type ComboboxOptionAriaProps,
+  type ComboboxOptionDescriptor,
+  type ComboboxPopupState,
+  type ComboboxSyncRequest,
+  type ResolvedActiveCombobox,
+} from "./combobox";
 export { RowContextMenu, type RowContextMenuProps } from "./context-menu";
 export { ModalDialog, type ModalDialogProps } from "./dialog";
 export { Disclosure, type DisclosureProps } from "./disclosure";
@@ -66,6 +91,20 @@ export {
   type SearchInputContainerClassOptions,
 } from "./focus";
 export {
+  buildFormInputAriaProps,
+  createFormFieldIds,
+  createFormInputTestId,
+  FormField,
+  type FormFieldContext,
+  type FormFieldDensity,
+  type FormFieldIds,
+  type FormFieldProps,
+  FormInput,
+  type FormInputProps,
+  syncFormFieldDomAttributes,
+  syncFormInputDomAttributes,
+} from "./form-field";
+export {
   Heading,
   type HeadingLevel,
   type HeadingProps,
@@ -91,6 +130,15 @@ export { ProgressBar, type ProgressBarProps, type ProgressTone } from "./progres
 export { SegmentedControl, type SegmentedControlProps, type SegmentedOption } from "./segmented-control";
 export { OptionSelect, type OptionSelectProps, type SelectOption } from "./select";
 export { Separator, type SeparatorProps } from "./separator";
+export {
+  resolveStatusIndicatorLabel,
+  STATUS_INDICATOR_SPECS,
+  StatusIndicator,
+  type StatusIndicatorProps,
+  type StatusIndicatorShape,
+  type StatusIndicatorSize,
+  type StatusIndicatorState,
+} from "./status-indicator";
 export { Surface, type SurfaceProps, type SurfaceVariant } from "./surface";
 export { Switch, type UiSwitchProps } from "./switch";
 export { Tab, TabPanel, type TabPanelProps, type TabProps, Tabs, type TabsProps } from "./tabs";

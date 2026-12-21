@@ -19,6 +19,7 @@ import {
   applyMentionReplacement,
   extractMentionQuery,
   formatContextCompactPillLabel,
+  getSlashCommandInsertion,
   INITIAL_PROMPT_HISTORY_STATE,
   MAX_COMPOSER_IMAGE_BYTES,
   MAX_COMPOSER_IMAGES,
@@ -75,7 +76,6 @@ import {
   openSettings,
   quickOpenDialogOpen,
   recentPrompts,
-  reconnectNow,
   removeComposerImage,
   runningSubmitMode,
   saveSettings,
@@ -86,12 +86,26 @@ import {
   socketState,
   toggleInputQueuePause,
   transcriptSearchOpen,
+  transcriptSearchQuery,
   workspace,
 } from "../store";
 import { cardShadow, composerShadow, elevatedShadow, focusRingClass, motionClasses, subtleShadow } from "../theme";
 import { showToast } from "../toast";
 import { isExpandableApprovalCommand } from "../transcript-actions";
-import { Button, createStatusAnnouncer, Icon, type IconName, Kbd, ProgressBar, SegmentedControl, StatusMessage, Surface } from "../ui";
+import {
+  Button,
+  createCombobox,
+  createComboboxId,
+  createStatusAnnouncer,
+  Icon,
+  type IconName,
+  Kbd,
+  ProgressBar,
+  scheduleMultiTrayComboboxSync,
+  SegmentedControl,
+  StatusMessage,
+  Surface,
+} from "../ui";
 
 const PERMISSION_MODES: readonly {
   value: PermissionPreference;
@@ -685,13 +699,9 @@ const statusDotClasses: Record<StatusTone, string> = {
 
 function StatusLine() {
   const run = () => activeRun();
-  const reconnecting = signal(false);
-  const isOffline = () => connectionState() !== "online";
 
   const text = () => {
-    if (connectionState() === "offline") return "连接已断开";
-    if (connectionState() !== "online") return "正在重连…";
-    if (socketState() !== "live") return "正在连接事件流…";
+    if (connectionState() === "online" && socketState() !== "live") return "正在连接事件流…";
     if (run().error) return run().error ?? "";
     if (lastError()) return lastError() ?? "";
     // Avoid duplicating the live activity text already shown inside LiveWorkingRow right above.
@@ -700,9 +710,9 @@ function StatusLine() {
     if (run().currentTool) return run().currentTool ?? "";
     return "";
   };
-  const tone = (): StatusTone => run().error || lastError() || connectionState() === "offline"
+  const tone = (): StatusTone => run().error || lastError()
     ? "danger"
-    : connectionState() !== "online" || socketState() !== "live"
+    : connectionState() === "online" && socketState() !== "live"
       ? "neutral"
       : run().activity || run().currentTool
         ? "accent"
@@ -711,13 +721,13 @@ function StatusLine() {
   const announcer = createStatusAnnouncer({ debounceMs: 180 });
   effect(() => {
     const next = text();
-    const urgent = tone() === "danger" || isOffline();
+    const urgent = tone() === "danger";
     announcer.update(next, { immediate: urgent });
     return () => announcer.dispose();
   });
 
   return (
-    <StatusMessage politeness="polite" when={announcer.value().length > 0 || isOffline()}>
+    <StatusMessage politeness="polite" when={announcer.value().length > 0}>
       <View class="mb-2 min-h-8 flex-row items-center justify-between gap-2 px-1">
         <View class="min-w-0 flex-1 flex-row items-center gap-2">
           <View
@@ -730,34 +740,13 @@ function StatusLine() {
             {announcer.value()}
           </Text>
         </View>
-        <If when={isOffline()}>
-          <Button
-            variant="outline"
-            size="xs"
-            icon="refresh"
-            label={reconnecting() ? "重连中…" : "立即重连"}
-            disabled={reconnecting()}
-            accessibilityLabel={ARIA_LABELS.reconnectNow}
-            onPress={() => {
-              if (reconnecting()) return;
-              reconnecting.set(true);
-              void reconnectNow()
-                .then((ok) => {
-                  if (ok) showToast("已重新连接", { tone: "primary" });
-                  else showToast("重连失败，请检查网络或服务状态", { tone: "danger" });
-                })
-                .finally(() => {
-                  reconnecting.set(false);
-                });
-            }}
-          />
-        </If>
       </View>
     </StatusMessage>
   );
 }
 
 function SlashCommandTray(props: {
+  listboxHostId: string;
   matches: () => readonly SlashCommandSpec[];
   activeIndex: () => number;
   onHighlight: (index: number) => void;
@@ -766,11 +755,21 @@ function SlashCommandTray(props: {
   const isRegular = () => horizontalSizeClass() === "regular";
   return (
     <If when={props.matches().length > 0}>
-      <View class="mx-auto mb-2 w-full max-w-[780px] rounded-(--radius-xl) border border-border bg-surface-overlay p-1.5" style={{ boxShadow: elevatedShadow() }}>
-        <Scroll style={{ maxHeight: 240 }} contentClass="gap-1">
+      <View
+        testID={props.listboxHostId}
+        class="mx-auto mb-2 w-full max-w-[780px] rounded-(--radius-xl) border border-border bg-surface-overlay p-1.5"
+        style={{ boxShadow: elevatedShadow() }}
+      >
+        <Scroll
+          role="listbox"
+          accessibilityLabel="斜杠命令建议"
+          style={{ maxHeight: 240 }}
+          contentClass="gap-1"
+        >
           <Each of={props.matches()} key={(item) => item.cmd}>
             {(item, index) => (
               <BaseButton
+                role="option"
                 onMouseEnter={() => props.onHighlight(index())}
                 onPress={() => props.onPick(item())}
                 selected={props.activeIndex() === index()}
@@ -798,6 +797,7 @@ function SlashCommandTray(props: {
 }
 
 function FileMentionTray(props: {
+  listboxHostId: string;
   results: () => readonly string[];
   activeIndex: () => number;
   onHighlight: (index: number) => void;
@@ -806,10 +806,17 @@ function FileMentionTray(props: {
   const isRegular = () => horizontalSizeClass() === "regular";
   return (
     <If when={props.results().length > 0}>
-      <View class="mx-auto mb-2 w-full max-w-[780px] gap-1 rounded-(--radius-xl) border border-border bg-surface-overlay p-1.5" style={{ boxShadow: elevatedShadow() }}>
+      <View
+        testID={props.listboxHostId}
+        role="listbox"
+        accessibilityLabel="引用工作区文件"
+        class="mx-auto mb-2 w-full max-w-[780px] gap-1 rounded-(--radius-xl) border border-border bg-surface-overlay p-1.5"
+        style={{ boxShadow: elevatedShadow() }}
+      >
         <Each of={props.results()} key={(rel) => rel}>
           {(rel, index) => (
             <BaseButton
+              role="option"
               onMouseEnter={() => props.onHighlight(index())}
               onPress={() => props.onPick(rel())}
               selected={props.activeIndex() === index()}
@@ -831,6 +838,9 @@ function FileMentionTray(props: {
 }
 
 export function Composer() {
+  const composerInputHostId = `${createComboboxId("composer")}-input-host`;
+  const slashCombobox = createCombobox("composer-slash");
+  const mentionCombobox = createCombobox("composer-mention");
   const isRegular = () => horizontalSizeClass() === "regular";
   const draggingFiles = signal(false);
   const historyOpen = signal(false);
@@ -929,6 +939,41 @@ export function Composer() {
   const activeMentionResults = () => (isTrayDismissed() ? [] : mentionResults());
   const hasActiveTray = () => activeMentionResults().length > 0 || slashMatches().length > 0;
 
+  effect(() => {
+    const mentions = activeMentionResults();
+    const mIdx = mentions.length > 0 && mentionIndex() >= 0 && mentionIndex() < mentions.length ? mentionIndex() : 0;
+    const activeMention = mentions.length > 0 ? mentions[mIdx] : undefined;
+
+    const slashes = slashMatches();
+    const sIdx = slashes.length > 0 && slashIndex() >= 0 && slashIndex() < slashes.length ? slashIndex() : 0;
+    const activeSlash = slashes.length > 0 ? slashes[sIdx] : undefined;
+
+    return scheduleMultiTrayComboboxSync({
+      inputHostId: composerInputHostId,
+      inputRef,
+      popups: [
+        mentionCombobox.buildPopupState({
+          open: mentions.length > 0,
+          activeKey: activeMention,
+          listboxLabel: "引用工作区文件",
+          items: mentions.map((rel, i) => ({
+            key: rel,
+            selected: i === mIdx,
+          })),
+        }),
+        slashCombobox.buildPopupState({
+          open: slashes.length > 0,
+          activeKey: activeSlash?.cmd,
+          listboxLabel: "斜杠命令建议",
+          items: slashes.map((spec, i) => ({
+            key: spec.cmd,
+            selected: i === sIdx,
+          })),
+        }),
+      ],
+    });
+  });
+
   const requestOpenConfig = (openModels = false) => {
     configOpenRequest.update((prev) => ({ tick: prev.tick + 1, openModels }));
   };
@@ -1010,8 +1055,16 @@ export function Composer() {
           showToast("可选执行权限：readonly / workspace / unrestricted", { tone: "danger" });
           return;
         }
-        await setPermissionMode(mode);
-        showToast(`执行权限已切换为：${permissionLabelZh(mode)}`);
+        const status = await setPermissionMode(mode);
+        if (status === "updated") {
+          showToast(`执行权限已切换为：${permissionLabelZh(mode)}`);
+        } else if (status === "busy") {
+          showToast("执行权限正在更新，请稍后再试");
+        } else if (status === "offline") {
+          showToast("当前处于离线状态，无法切换执行权限", { tone: "danger" });
+        } else {
+          showToast(lastError() ?? "切换执行权限失败", { tone: "danger" });
+        }
         return;
       }
       case "clear": {
@@ -1041,6 +1094,9 @@ export function Composer() {
       }
       case "find": {
         composerText.set("");
+        if (arg) {
+          transcriptSearchQuery.set(arg);
+        }
         transcriptSearchOpen.set(true);
         if (arg) {
           showToast(`已打开对话搜索：${arg}`);
@@ -1088,7 +1144,7 @@ export function Composer() {
       }
       case "term": {
         composerText.set("");
-        setStageMode(stageMode() === "chat" ? "split" : "chat");
+        setStageMode(stageMode() === "chat" ? (isRegular() ? "split" : "terminal") : "chat");
         return;
       }
       case "new": {
@@ -1100,6 +1156,20 @@ export function Composer() {
   };
 
   const pickSlashCommand = (item: SlashCommandSpec) => {
+    const insertion = getSlashCommandInsertion(item);
+    if (insertion !== undefined) {
+      dismissedForText.set(undefined);
+      slashIndex.set(0);
+      promptHistory.set(INITIAL_PROMPT_HISTORY_STATE);
+      composerText.set(insertion);
+      queueMicrotask(() => {
+        if (!inputRef) return;
+        inputRef.focus();
+        const len = composerText().length;
+        inputRef.setSelection(len, len);
+      });
+      return;
+    }
     void executeSlashCommand(item, "");
   };
 
@@ -1211,17 +1281,25 @@ export function Composer() {
         return;
       }
     }
+    const parsedSlash = parseSlashCommand(composerText());
     const slashes = slashMatches();
     if (slashes.length > 0) {
       const chosen = slashes[slashIndex()] ?? slashes[0];
       if (chosen) {
-        pickSlashCommand(chosen);
+        if (parsedSlash?.spec && chosen.name === parsedSlash.spec.name) {
+          void executeSlashCommand(parsedSlash.spec, parsedSlash.arg);
+        } else {
+          pickSlashCommand(chosen);
+        }
         return;
       }
     }
-    const parsedSlash = parseSlashCommand(composerText());
-    if (parsedSlash?.spec) {
-      void executeSlashCommand(parsedSlash.spec, parsedSlash.arg);
+    if (parsedSlash) {
+      if (parsedSlash.spec) {
+        void executeSlashCommand(parsedSlash.spec, parsedSlash.arg);
+        return;
+      }
+      showToast(`未知命令：${parsedSlash.cmd}`, { tone: "danger" });
       return;
     }
     if (canSend()) {
@@ -1283,36 +1361,39 @@ export function Composer() {
     files: { file: File | null; name: string; type: string; size: number; status: "read" | "tooLarge" }[];
   }) => {
     draggingFiles.set(false);
-    const images: ImageAttachment[] = [];
-    const citedPaths: string[] = [];
-    const root = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || workspace();
-
-    for (const item of event.files) {
-      if (item.status === "tooLarge") {
-        showToast(`${item.name} 超过大小限制`, { tone: "danger" });
-        continue;
-      }
-      if (item.file && /^image\/(png|jpeg|webp|gif)$/i.test(item.type || item.file.type)) {
-        if (item.size <= MAX_COMPOSER_IMAGE_BYTES) {
-          if (composerImages().length + images.length >= MAX_COMPOSER_IMAGES) {
-            showToast(`最多可添加 ${MAX_COMPOSER_IMAGES} 张图片`, { tone: "danger" });
-            continue;
-          }
-          const dataUrl = await fileToDataUrl(item.file);
-          images.push({ name: item.name || "dropped.png", dataUrl });
-        } else {
-          showToast(`图片 ${item.name} 超过 2 MiB 上限`, { tone: "danger" });
-        }
-      } else if (item.name) {
-        citedPaths.push(item.name);
-      }
+    if (event.files.length === 0 && event.uris.length === 0) {
+      return;
     }
+    const root = activeSnapshot()?.workspace || activeThreadMeta()?.worktreePath || activeThreadMeta()?.workspace || workspace();
+    const readableFiles = event.files.filter((item) => item.status !== "tooLarge");
+    const tooLargeFiles = event.files.filter((item) => item.status === "tooLarge");
+    const plan = planPasteAttachments({
+      files: readableFiles.map((item) => ({
+        name: item.name,
+        type: item.type || item.file?.type || "",
+        size: item.size,
+      })),
+      tooLarge: tooLargeFiles.map((item) => ({
+        name: item.name,
+        type: item.type || item.file?.type || "",
+        size: item.size,
+      })),
+      uris: event.uris,
+      existingImageCount: composerImages().length,
+      maxImages: MAX_COMPOSER_IMAGES,
+      maxBytes: MAX_COMPOSER_IMAGE_BYTES,
+      workspaceRoot: root,
+    });
 
-    if (images.length === 0 && citedPaths.length === 0 && event.uris.length > 0) {
-      for (const uri of event.uris) {
-        const clean = uri.replace(/^file:\/\//, "");
-        const rel = root && clean.startsWith(`${root}/`) ? clean.slice(root.length + 1) : clean;
-        if (rel) citedPaths.push(rel);
+    const images: ImageAttachment[] = [];
+    for (const idx of plan.acceptedImageIndices) {
+      const item = readableFiles[idx];
+      if (!item?.file) continue;
+      try {
+        const dataUrl = await fileToDataUrl(item.file);
+        images.push({ name: item.name || "dropped.png", dataUrl });
+      } catch (err) {
+        showToast(errorText(err), { tone: "danger" });
       }
     }
 
@@ -1320,11 +1401,20 @@ export function Composer() {
       addComposerImages(images);
       showToast(`已添加 ${images.length} 张图片`, { tone: "primary" });
     }
-    if (citedPaths.length > 0) {
-      const refs = citedPaths.map((p) => `@${p}`).join(" ");
+    if (plan.tooLargeNames.length > 0) {
+      showToast(`图片 ${plan.tooLargeNames[0]} 超过 2 MiB 上限`, { tone: "danger" });
+    }
+    if (plan.skippedLimitCount > 0) {
+      showToast(`最多可添加 ${MAX_COMPOSER_IMAGES} 张图片，已跳过 ${plan.skippedLimitCount} 张`, { tone: "danger" });
+    }
+    if (plan.unsupportedImageNames.length > 0) {
+      showToast(`暂不支持该图片格式：${plan.unsupportedImageNames[0]}`, { tone: "danger" });
+    }
+    if (plan.citedPaths.length > 0) {
+      const refs = plan.citedPaths.map((p) => `@${p}`).join(" ");
       const cur = composerText();
       composerText.set(cur.trim() ? `${cur.trimEnd()} ${refs} ` : `${refs} `);
-      showToast(`已引用 ${citedPaths.length} 个文件`);
+      showToast(`已引用 ${plan.citedPaths.length} 个文件`);
     }
   };
 
@@ -1376,12 +1466,14 @@ export function Composer() {
         </View>
       </If>
       <SlashCommandTray
+        listboxHostId={slashCombobox.listboxHostId}
         matches={slashMatches}
         activeIndex={slashIndex}
         onHighlight={(idx) => slashIndex.set(idx)}
         onPick={pickSlashCommand}
       />
       <FileMentionTray
+        listboxHostId={mentionCombobox.listboxHostId}
         results={activeMentionResults}
         activeIndex={mentionIndex}
         onHighlight={(idx) => mentionIndex.set(idx)}
@@ -1399,6 +1491,7 @@ export function Composer() {
           onFileDrop={(e) => void handleFileDrop(e)}
         >
           <View
+            testID={composerInputHostId}
             class={`gap-2.5 rounded-(--radius-2xl) border bg-surface-composer px-4 pt-3.5 pb-3 ${motionClasses.color} ${
               draggingFiles() ? "border-border-strong" : "border-border"
             }`}

@@ -1,5 +1,17 @@
-import { effect, horizontalSizeClass, type InputRef, type KeyEvent, Scroll, signal, Text, View } from "nsh";
+import {
+  effect,
+  horizontalSizeClass,
+  type InputRef,
+  type KeyEvent,
+  Scroll,
+  type ScrollEvent,
+  type ScrollRef,
+  signal,
+  Text,
+  View,
+} from "nsh";
 import { Button as BaseButton } from "nsh/base";
+import { computeScrollIntoViewOffset } from "../header-model";
 import { isAbortError } from "../http-client";
 import {
   citeFileSelectionIntoComposer,
@@ -10,6 +22,7 @@ import {
 import {
   activeSnapshot,
   activeThreadMeta,
+  canHover,
   connectInfo,
   focusComposer,
   openReview,
@@ -17,11 +30,12 @@ import {
   viewportHeight,
   workspace,
 } from "../store";
-import { elevatedShadow, focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, intentRevealClassFor, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
-import { Button, Icon, isImeComposingEvent, ModalDialog, SearchInput } from "../ui";
+import { Button, createCombobox, Icon, isImeComposingEvent, ModalDialog, SearchInput } from "../ui";
 
 export function QuickOpenDialog() {
+  const combobox = createCombobox("quick-open");
   const isRegular = () => horizontalSizeClass() === "regular";
   const query = signal("");
   const results = signal<readonly string[]>([]);
@@ -29,6 +43,11 @@ export function QuickOpenDialog() {
   const totalCount = signal(0);
   const loading = signal(false);
   let searchInputRef: InputRef | undefined;
+  let scrollRef: ScrollRef | undefined;
+  let scrollOffsetY = 0;
+  let scrollViewportHeight = 0;
+  let fallbackViewportHeight = 316;
+  const rowBounds = new Map<string, { y: number; height: number }>();
   let searchSeq = 0;
   let searchAbort: AbortController | undefined;
   let loadingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -83,6 +102,8 @@ export function QuickOpenDialog() {
       results.set(res.files);
       selectedIndex.set(0);
       totalCount.set(res.total);
+      scrollOffsetY = 0;
+      scrollRef?.scrollTo({ y: 0, animated: false });
     } catch (error) {
       if (isAbortError(error)) return;
       if (seq === searchSeq) {
@@ -104,6 +125,8 @@ export function QuickOpenDialog() {
     query.set("");
     selectedIndex.set(0);
     loading.set(false);
+    scrollOffsetY = 0;
+    rowBounds.clear();
   };
 
   // Instant (0ms debounce) client fuzzy search backed by searchWorkspaceFilesFast SWR cache.
@@ -114,6 +137,24 @@ export function QuickOpenDialog() {
     }
     const q = query();
     void runSearch(q);
+  });
+
+  effect(() => {
+    const open = quickOpenDialogOpen();
+    const list = results();
+    const idx = selectedIndex();
+    const activeIdx = open && list.length > 0 ? (idx >= 0 && idx < list.length ? idx : 0) : -1;
+    const activePath = activeIdx >= 0 ? list[activeIdx] : undefined;
+    return combobox.scheduleSync({
+      open,
+      inputRef: searchInputRef,
+      listboxLabel: "搜索工作区文件",
+      activeOptionId: activePath ? combobox.optionId(activePath) : undefined,
+      options: list.map((relPath, i) => ({
+        id: combobox.optionId(relPath),
+        selected: i === activeIdx,
+      })),
+    });
   });
 
   const openFile = (relPath: string) => {
@@ -129,6 +170,26 @@ export function QuickOpenDialog() {
     showToast(`已引用 @${relPath}`);
   };
 
+  const scrollRowIntoView = (index: number, list: readonly string[]) => {
+    const relPath = list[index];
+    if (!relPath) return;
+    const measured = rowBounds.get(relPath);
+    const itemTop = measured ? measured.y : index * 40;
+    const itemHeight = measured ? measured.height : 36;
+    const viewportHeightPx = scrollViewportHeight > 0 ? scrollViewportHeight : fallbackViewportHeight;
+    const nextY = computeScrollIntoViewOffset({
+      itemTop,
+      itemHeight,
+      scrollOffsetY,
+      viewportHeight: viewportHeightPx,
+      padding: 4,
+    });
+    if (nextY !== undefined) {
+      scrollOffsetY = nextY;
+      scrollRef?.scrollTo({ y: nextY, animated: false });
+    }
+  };
+
   const handleKeyDown = (event: KeyEvent) => {
     const list = results();
     if ((event.key === "Escape" || event.key === "escape") && !isImeComposingEvent(event)) {
@@ -137,11 +198,15 @@ export function QuickOpenDialog() {
     }
     if (list.length === 0) return;
     if (event.key === "ArrowDown") {
-      selectedIndex.set((selectedIndex() + 1) % list.length);
+      const nextIndex = (selectedIndex() + 1) % list.length;
+      selectedIndex.set(nextIndex);
+      scrollRowIntoView(nextIndex, list);
       return;
     }
     if (event.key === "ArrowUp") {
-      selectedIndex.set((selectedIndex() - 1 + list.length) % list.length);
+      const nextIndex = (selectedIndex() - 1 + list.length) % list.length;
+      selectedIndex.set(nextIndex);
+      scrollRowIntoView(nextIndex, list);
       return;
     }
     if (event.key === "Enter" && event.modifiers.shift) {
@@ -167,7 +232,9 @@ export function QuickOpenDialog() {
         chromeHeight: 140,
       })}
     >
-      {(modal) => (
+      {(modal) => {
+        fallbackViewportHeight = modal.scrollMaxHeight;
+        return (
       <View
         captureKeys={["up", "down", "shift+enter", "escape"]}
         onKeyDown={handleKeyDown}
@@ -175,6 +242,7 @@ export function QuickOpenDialog() {
         style={{ boxShadow: elevatedShadow(), maxHeight: modal.cardMaxHeight }}
       >
         <SearchInput
+          testID={combobox.inputHostId}
           ref={(el) => { searchInputRef = el; }}
           iconSize="sm"
           insetFocus
@@ -202,8 +270,26 @@ export function QuickOpenDialog() {
           </Button>
         </SearchInput>
 
-        <View class="p-2">
-          <Scroll class="w-full min-w-0" style={{ maxHeight: modal.scrollMaxHeight }} contentClass="gap-1">
+        <View testID={combobox.listboxHostId} class="p-2">
+          <Scroll
+            ref={(ref) => { scrollRef = ref; }}
+            role="listbox"
+            accessibilityLabel="搜索工作区文件"
+            class="w-full min-w-0"
+            style={{ maxHeight: modal.scrollMaxHeight }}
+            contentClass="gap-1"
+            scrollEventThrottle={16}
+            onLayout={(event) => {
+              scrollViewportHeight = event.bounds.size.height;
+            }}
+            onScroll={(event: ScrollEvent) => {
+              scrollOffsetY = event.offset.y;
+              if (event.size.height > 0) scrollViewportHeight = event.size.height;
+            }}
+            onScrollEnd={(event) => {
+              scrollOffsetY = event.offset.y;
+            }}
+          >
             <If
               when={results().length > 0}
               else={(
@@ -220,12 +306,19 @@ export function QuickOpenDialog() {
                   const isModified = () => modifiedPathsSet().has(relPath());
                   return (
                     <View
+                      onLayout={(event) => {
+                        rowBounds.set(relPath(), {
+                          y: event.bounds.origin.y,
+                          height: event.bounds.size.height,
+                        });
+                      }}
                       onMouseEnter={() => selectedIndex.set(index())}
                       class={`group flex-row items-center gap-1 rounded-(--radius) ${
                         active() ? "bg-surface-hover" : "bg-transparent"
                       } ${motionClasses.color}`}
                     >
                       <BaseButton
+                        role="option"
                         selected={active()}
                         onPress={() => openFile(relPath())}
                         accessibilityLabel={`打开 ${relPath()}`}
@@ -245,7 +338,7 @@ export function QuickOpenDialog() {
                           </View>
                         </If>
                       </BaseButton>
-                      <View class={isRegular() && !active() ? intentRevealClass : ""}>
+                      <View class={intentRevealClassFor(canHover() && !active())}>
                         <Button
                           variant="ghost"
                           size="xs"
@@ -262,7 +355,8 @@ export function QuickOpenDialog() {
           </Scroll>
         </View>
       </View>
-      )}
+        );
+      }}
     </ModalDialog>
   );
 }

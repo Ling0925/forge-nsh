@@ -399,6 +399,7 @@ export function FilesTab() {
               editorRef = ref;
               flushQueuedJumpLine();
             }}
+            accessibilityLabel={formatEditorAccessibilityLabel(filePreview()!.path, fileEditing())}
             value={fileEditing() ? fileEditDraft() : filePreview()!.content}
             language={filePreview()!.path}
             readOnly={!fileEditing()}

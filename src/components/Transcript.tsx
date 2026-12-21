@@ -56,6 +56,7 @@ import {
   showLiveWorking,
   snapshots,
   transcriptSearchOpen,
+  transcriptSearchQuery,
   type TranscriptItem,
 } from "../store";
 import { elevatedShadow, focusRingClass, motionClasses, subtleShadow, textClasses } from "../theme";
@@ -70,7 +71,7 @@ import {
   type TraceStep,
   type TranscriptSearchMatch,
 } from "../transcript-actions";
-import { Button, Disclosure, Heading, Icon, type IconName, SearchInput, StatusMessage } from "../ui";
+import { Button, Disclosure, Heading, Icon, type IconName, SearchInput, StatusIndicator, StatusMessage } from "../ui";
 import { BotDispatchCard, BotManagedStrip, DispatcherNoticeCard } from "./transcript/BotCards";
 import {
   AssistantMessageRow,
@@ -274,14 +275,16 @@ function PlanStrip() {
                 <Each of={plan()?.steps ?? []} key={(step, idx) => `${idx}-${step.step}`}>
                   {(step) => (
                     <View class="flex-row items-start gap-2">
-                      <View
-                        class={`mt-1.5 size-1.5 shrink-0 rounded-full ${
+                      <StatusIndicator
+                        state={
                           step().status === "completed"
-                            ? "bg-success"
+                            ? "completed"
                             : step().status === "in_progress"
-                              ? "bg-primary animate-pulse motion-reduce:animate-none"
-                              : "bg-muted-foreground/40"
-                        }`}
+                              ? "working"
+                              : "pending"
+                        }
+                        size="sm"
+                        class="mt-0.5"
                       />
                       <Text
                         class={`min-w-0 flex-1 text-[12px] leading-4 ${
@@ -333,11 +336,7 @@ function SubAgentsStrip() {
           } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
           <View class="flex-row items-center gap-2">
-            <View
-              class={`size-1.5 rounded-full ${
-                runningCount() > 0 ? "bg-foreground animate-pulse motion-reduce:animate-none" : "bg-muted-foreground"
-              }`}
-            />
+            <StatusIndicator state={runningCount() > 0 ? "working" : "idle"} size="sm" />
             <Icon name="bot" size="xs" tone={runningCount() > 0 ? "default" : "muted"} />
             <Text class="text-[12px] font-medium leading-4 text-foreground tabular-nums">
               {agentCount()} 个子代理
@@ -841,10 +840,9 @@ export function Transcript() {
   });
   const isRegular = () => horizontalSizeClass() === "regular";
   let searchInputRef: InputRef | undefined;
-  const searchQuery = signal("");
   const searchMatchIndex = signal(0);
   const searchMatches = computed(() =>
-    transcriptSearchOpen() ? findTranscriptMatches(groupedEntries(), searchQuery()) : [],
+    transcriptSearchOpen() ? findTranscriptMatches(groupedEntries(), transcriptSearchQuery()) : [],
   );
   const activeSearchMatch = computed<TranscriptSearchMatch | undefined>(() => {
     const matches = searchMatches();
@@ -926,7 +924,7 @@ export function Transcript() {
 
   effect(() => {
     activeSessionId();
-    searchQuery.set("");
+    transcriptSearchQuery.set("");
     searchMatchIndex.set(0);
   });
   effect(() => {
@@ -944,20 +942,22 @@ export function Transcript() {
       lastAutoScrolledQuery = "";
       return;
     }
-    const q = searchQuery().trim();
+    const q = transcriptSearchQuery().trim();
     const matches = searchMatches();
     if (!q || matches.length === 0) {
       searchMatchIndex.set(0);
       lastAutoScrolledQuery = q;
       return;
     }
+    if (q !== lastAutoScrolledQuery) {
+      lastAutoScrolledQuery = q;
+      searchMatchIndex.set(0);
+      scrollToSearchEntry(matches[0]?.entryId);
+      return;
+    }
     const clamped = Math.max(0, Math.min(searchMatchIndex(), matches.length - 1));
     if (clamped !== searchMatchIndex()) {
       searchMatchIndex.set(clamped);
-    }
-    if (q !== lastAutoScrolledQuery) {
-      lastAutoScrolledQuery = q;
-      scrollToSearchEntry(matches[clamped]?.entryId);
     }
   });
 
@@ -977,10 +977,10 @@ export function Transcript() {
               ref={(ref) => { searchInputRef = ref; }}
               iconSize="xs"
               autoFocus
-              value={searchQuery()}
+              value={transcriptSearchQuery()}
               onChange={(e) => {
                 searchMatchIndex.set(0);
-                searchQuery.set(e.value);
+                transcriptSearchQuery.set(e.value);
               }}
               onSubmit={() => stepSearch(1)}
               placeholder="搜索当前对话…"
@@ -995,7 +995,7 @@ export function Transcript() {
                 class="shrink-0"
                 textClass={`${textClasses.stat} text-muted-foreground`}
                 message={formatTranscriptSearchStatus(
-                  searchQuery(),
+                  transcriptSearchQuery(),
                   searchMatchIndex(),
                   searchMatches().length,
                 )}
@@ -1139,7 +1139,7 @@ export function Transcript() {
                   const entryId = entry().id;
                   const isSearchActive = () =>
                     transcriptSearchOpen() &&
-                    searchQuery().trim().length > 0 &&
+                    transcriptSearchQuery().trim().length > 0 &&
                     activeSearchEntryId() === entryId;
                   return (
                     <View

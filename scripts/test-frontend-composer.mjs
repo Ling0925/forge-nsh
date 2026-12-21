@@ -25,6 +25,8 @@ registerHooks({
 
 const model = await import("../src/composer-model.ts");
 const keyboardExit = await import("../src/keyboard-exit.ts");
+const comboboxModel = await import("../src/ui/combobox-model.ts");
+const menuModel = await import("../src/ui/menu-model.ts");
 
 describe("composer-model: inline-argument slash command parser", () => {
   it("parses commands with and without inline arguments cleanly", () => {
@@ -76,6 +78,37 @@ describe("composer-model: inline-argument slash command parser", () => {
     assert.equal(model.parseSlashCommand("/usr/local/bin/node"), undefined);
     assert.equal(model.parseSlashCommand("/etc/hosts check"), undefined);
     assert.equal(model.parseSlashCommand(""), undefined);
+  });
+
+  it("parses unknown slash commands without a spec so submit can block typos", () => {
+    const typo = model.parseSlashCommand("/plna refactor");
+    assert.ok(typo);
+    assert.equal(typo.cmd, "/plna");
+    assert.equal(typo.name, "plna");
+    assert.equal(typo.arg, "refactor");
+    assert.equal(typo.hasTrailingSpace, true);
+    assert.equal(typo.spec, undefined);
+
+    const bareUnknown = model.parseSlashCommand("/unknown");
+    assert.ok(bareUnknown);
+    assert.equal(bareUnknown.cmd, "/unknown");
+    assert.equal(bareUnknown.spec, undefined);
+
+    const bareSlash = model.parseSlashCommand("/");
+    assert.ok(bareSlash);
+    assert.equal(bareSlash.cmd, "/");
+    assert.equal(bareSlash.spec, undefined);
+  });
+
+  it("returns prefix insertion strings only for argument-accepting slash commands", () => {
+    for (const spec of model.SLASH_COMMAND_SPECS) {
+      const insertion = model.getSlashCommandInsertion(spec);
+      if (spec.acceptsArgs) {
+        assert.equal(insertion, `${spec.cmd} `, `Expected "${spec.cmd} " for ${spec.cmd}`);
+      } else {
+        assert.equal(insertion, undefined, `Expected undefined for bare command ${spec.cmd}`);
+      }
+    }
   });
 
   it("filters slash autocomplete matches and hides tray once inline args begin", () => {
@@ -319,6 +352,32 @@ describe("composer-model: context >= 80% threshold, unconfigured CTA & paste val
     assert.deepEqual(uriPlan.citedPaths, ["src/components/Composer.tsx", "/tmp/other file.txt"]);
   });
 
+  it("aggregates skipped counts when dropped image batches exceed MAX_COMPOSER_IMAGES", () => {
+    const droppedBatch = Array.from({ length: model.MAX_COMPOSER_IMAGES + 3 }, (_, idx) => ({
+      name: `drop-${idx + 1}.png`,
+      type: "image/png",
+      size: 128_000,
+    }));
+    const plan = model.planPasteAttachments({
+      files: [
+        ...droppedBatch,
+        { name: "diagram.svg", type: "image/svg+xml", size: 4_096 },
+        { name: "README.md", type: "text/markdown", size: 2_048 },
+      ],
+      tooLarge: [{ name: "raw-capture.png", type: "image/png", size: model.MAX_COMPOSER_IMAGE_BYTES + 10 }],
+      existingImageCount: 1,
+      maxImages: model.MAX_COMPOSER_IMAGES,
+      maxBytes: model.MAX_COMPOSER_IMAGE_BYTES,
+      workspaceRoot: "/repo/app",
+    });
+
+    assert.deepEqual(plan.acceptedImageIndices, [0, 1, 2]);
+    assert.equal(plan.skippedLimitCount, 4);
+    assert.deepEqual(plan.tooLargeNames, ["raw-capture.png"]);
+    assert.deepEqual(plan.unsupportedImageNames, ["diagram.svg"]);
+    assert.deepEqual(plan.citedPaths, ["README.md"]);
+  });
+
   it("extracts and replaces @mention queries cleanly", () => {
     assert.equal(model.extractMentionQuery("check @comp"), "comp");
     assert.equal(model.extractMentionQuery("@"), "");
@@ -356,13 +415,31 @@ describe("Composer & ShortcutsDialog Phase 2B wiring & design compliance", () =>
     assert.match(src, /openSettings\("provider"\)/);
     assert.match(src, /shouldShowContextCompactPill\(/);
     assert.match(src, /formatContextCompactPillLabel\(/);
-    assert.match(src, /立即重连/);
-    assert.match(src, /reconnectNow\(/);
+    assert.doesNotMatch(src, /立即重连/);
+    assert.doesNotMatch(src, /reconnectNow\(/);
     assert.match(src, /<Kbd>⌘⇧Y<\/Kbd>/);
     assert.match(src, /<Kbd>⌘⇧N<\/Kbd>/);
     assert.match(src, /transcriptSearchOpen\.set\(true\)/);
+    assert.match(src, /transcriptSearchQuery\.set\(arg\)/);
+    assert.match(src, /getSlashCommandInsertion\(/);
+    assert.match(src, /未知命令：/);
     assert.match(src, /exportActiveSessionMarkdown\(\)/);
     assert.doesNotMatch(src, /\btext-primary(?!-foreground)\b/);
+  });
+
+  it("wires shared transcriptSearchQuery and permission status handling across store, Transcript, and Composer", async () => {
+    const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+    const transcriptSrc = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
+    const composerSrc = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+
+    assert.match(storeSrc, /export const transcriptSearchQuery = signal\(""\)/);
+    assert.match(storeSrc, /Promise<"updated" \| "busy" \| "offline" \| "error">/);
+    assert.match(transcriptSrc, /transcriptSearchQuery\(\)/);
+    assert.doesNotMatch(transcriptSrc, /const searchQuery = signal\(/);
+    assert.match(composerSrc, /const status = await setPermissionMode\(mode\)/);
+    assert.match(composerSrc, /status === "updated"/);
+    assert.match(composerSrc, /status === "busy"/);
+    assert.match(composerSrc, /status === "offline"/);
   });
 
   it("documents all Phase 2A/2B shortcuts in ShortcutsDialog.tsx in Chinese", async () => {
@@ -388,5 +465,221 @@ describe("Composer & ShortcutsDialog Phase 2B wiring & design compliance", () =>
     }
     assert.equal(src.includes("Shift+Tab"), false, "ShortcutsDialog.tsx should no longer advertise Shift+Tab");
     assert.doesNotMatch(src, /\btext-primary(?!-foreground)\b/);
+  });
+});
+
+describe("combobox-model & menu-model: WCAG 2.2 ARIA state transitions and DOM bridging", () => {
+  it("generates stable, whitespace-free, collision-resistant listbox and option IDs", () => {
+    const ids = comboboxModel.createComboboxIds("composer-slash", "slash-demo");
+    assert.equal(ids.inputHostId, "slash-demo-input-host");
+    assert.equal(ids.listboxId, "slash-demo-listbox");
+    assert.equal(ids.listboxHostId, "slash-demo-listbox-host");
+
+    const optA = ids.optionId("src/a/b.ts");
+    const optB = ids.optionId("src-a-b-ts");
+    const optSpace = ids.optionId("docs/设计 规范.md");
+    assert.notEqual(optA, optB, "similar paths with different punctuation must not collide");
+    assert.equal(ids.optionId("src/a/b.ts"), optA, "optionId must be deterministic across renders");
+    assert.doesNotMatch(optA, /\s/);
+    assert.doesNotMatch(optSpace, /\s/);
+  });
+
+  it("builds combobox/listbox/option ARIA props and clears aria-activedescendant when closed or empty", () => {
+    const collapsed = comboboxModel.buildComboboxInputAriaProps({
+      expanded: false,
+      controlsId: "lb-1",
+      activeDescendantId: "lb-1-opt-1",
+    });
+    assert.deepEqual(collapsed, {
+      role: "combobox",
+      "aria-expanded": "false",
+      "aria-autocomplete": "list",
+    });
+
+    const expandedWithActive = comboboxModel.buildComboboxInputAriaProps({
+      expanded: true,
+      controlsId: "lb-1",
+      activeDescendantId: "lb-1-opt-1",
+    });
+    assert.deepEqual(expandedWithActive, {
+      role: "combobox",
+      "aria-expanded": "true",
+      "aria-autocomplete": "list",
+      "aria-controls": "lb-1",
+      "aria-activedescendant": "lb-1-opt-1",
+    });
+
+    const expandedEmpty = comboboxModel.buildComboboxInputAriaProps({
+      expanded: true,
+      controlsId: "lb-1",
+      activeDescendantId: undefined,
+    });
+    assert.deepEqual(expandedEmpty, {
+      role: "combobox",
+      "aria-expanded": "true",
+      "aria-autocomplete": "list",
+      "aria-controls": "lb-1",
+    });
+
+    assert.deepEqual(
+      comboboxModel.buildComboboxListboxAriaProps({ id: "lb-1", label: "斜杠命令建议" }),
+      { id: "lb-1", role: "listbox", "aria-label": "斜杠命令建议" },
+    );
+    assert.deepEqual(
+      comboboxModel.buildComboboxOptionAriaProps({ id: "lb-1-opt-1", selected: true }),
+      { id: "lb-1-opt-1", role: "option", "aria-selected": "true" },
+    );
+    assert.deepEqual(
+      comboboxModel.buildComboboxOptionAriaProps({ id: "lb-1-opt-2", selected: false, disabled: true }),
+      { id: "lb-1-opt-2", role: "option", "aria-selected": "false", "aria-disabled": "true" },
+    );
+  });
+
+  it("switches Composer combobox DOM ARIA dynamically between SlashCommandTray and FileMentionTray and clears when both close", () => {
+    const makeEl = (tag, initAttrs = {}) => {
+      const attrs = new Map(Object.entries(initAttrs));
+      return {
+        tagName: tag,
+        attrs,
+        getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+        setAttribute(name, value) { attrs.set(name, String(value)); },
+        removeAttribute(name) { attrs.delete(name); },
+      };
+    };
+
+    const textarea = makeEl("TEXTAREA");
+    const slashOpt0 = makeEl("BUTTON", { role: "option" });
+    const slashOpt1 = makeEl("BUTTON", { role: "option" });
+    const slashListbox = {
+      ...makeEl("DIV", { role: "listbox" }),
+      querySelectorAll(sel) { return sel === '[role="option"]' ? [slashOpt0, slashOpt1] : []; },
+    };
+    const mentionOpt0 = makeEl("BUTTON", { role: "option" });
+    const mentionListbox = {
+      ...makeEl("DIV", { role: "listbox" }),
+      querySelectorAll(sel) { return sel === '[role="option"]' ? [mentionOpt0] : []; },
+    };
+
+    const mockDoc = {
+      querySelector(sel) {
+        if (sel === '[data-testid="composer-input-host"]') return { querySelector: () => textarea };
+        if (sel === '[data-testid="slash-listbox-host"]') return { querySelector: () => slashListbox };
+        if (sel === '[data-testid="mention-listbox-host"]') return mentionListbox;
+        return null;
+      },
+    };
+
+    const slashIds = comboboxModel.createComboboxIds("composer-slash", "slash");
+    const mentionIds = comboboxModel.createComboboxIds("composer-mention", "mention");
+
+    // 1. SlashCommandTray open with second command highlighted.
+    const slashRes = comboboxModel.syncComboboxDom({
+      inputHostId: "composer-input-host",
+      globals: { document: mockDoc },
+      popups: [
+        {
+          open: false,
+          listboxId: mentionIds.listboxId,
+          listboxHostId: "mention-listbox-host",
+          options: [],
+        },
+        {
+          open: true,
+          listboxId: slashIds.listboxId,
+          listboxHostId: "slash-listbox-host",
+          listboxLabel: "斜杠命令建议",
+          activeOptionId: slashIds.optionId("/build"),
+          options: [
+            { id: slashIds.optionId("/plan"), selected: false },
+            { id: slashIds.optionId("/build"), selected: true },
+          ],
+        },
+      ],
+    });
+    assert.equal(slashRes.inputSynced, true);
+    assert.equal(slashRes.listboxSynced, true);
+    assert.equal(slashRes.optionsSynced, 2);
+    assert.equal(textarea.getAttribute("role"), "combobox");
+    assert.equal(textarea.getAttribute("aria-expanded"), "true");
+    assert.equal(textarea.getAttribute("aria-autocomplete"), "list");
+    assert.equal(textarea.getAttribute("aria-controls"), slashIds.listboxId);
+    assert.equal(textarea.getAttribute("aria-activedescendant"), slashIds.optionId("/build"));
+    assert.equal(slashListbox.getAttribute("id"), slashIds.listboxId);
+    assert.equal(slashOpt0.getAttribute("aria-selected"), "false");
+    assert.equal(slashOpt1.getAttribute("aria-selected"), "true");
+    assert.equal(slashOpt1.getAttribute("id"), slashIds.optionId("/build"));
+
+    // 2. Switch to FileMentionTray.
+    const mentionRes = comboboxModel.syncComboboxDom({
+      inputHostId: "composer-input-host",
+      globals: { document: mockDoc },
+      popups: [
+        {
+          open: true,
+          listboxId: mentionIds.listboxId,
+          listboxHostId: "mention-listbox-host",
+          listboxLabel: "引用工作区文件",
+          activeOptionId: mentionIds.optionId("src/components/Composer.tsx"),
+          options: [
+            { id: mentionIds.optionId("src/components/Composer.tsx"), selected: true },
+          ],
+        },
+        {
+          open: false,
+          listboxId: slashIds.listboxId,
+          listboxHostId: "slash-listbox-host",
+          options: [],
+        },
+      ],
+    });
+    assert.equal(mentionRes.optionsSynced, 1);
+    assert.equal(textarea.getAttribute("aria-expanded"), "true");
+    assert.equal(textarea.getAttribute("aria-controls"), mentionIds.listboxId);
+    assert.equal(textarea.getAttribute("aria-activedescendant"), mentionIds.optionId("src/components/Composer.tsx"));
+    assert.equal(mentionOpt0.getAttribute("aria-selected"), "true");
+
+    // 3. Both trays closed: aria-expanded="false" and aria-activedescendant/aria-controls removed.
+    comboboxModel.syncComboboxDom({
+      inputHostId: "composer-input-host",
+      globals: { document: mockDoc },
+      popups: [
+        { open: false, listboxId: mentionIds.listboxId, listboxHostId: "mention-listbox-host", options: [] },
+        { open: false, listboxId: slashIds.listboxId, listboxHostId: "slash-listbox-host", options: [] },
+      ],
+    });
+    assert.equal(textarea.getAttribute("aria-expanded"), "false");
+    assert.equal(textarea.getAttribute("aria-controls"), null);
+    assert.equal(textarea.getAttribute("aria-activedescendant"), null);
+  });
+
+  it("decouples CascadeMenu keyboard navigation from pointer exit and gates hover submenu focus", () => {
+    const items = [
+      { id: "first" },
+      { id: "sub", children: [{ id: "child-1" }] },
+      { id: "last" },
+    ];
+    const state = menuModel.createMenuPanelFocusState();
+    menuModel.applyMenuRowFocus(state, 1);
+    menuModel.applyMenuRowEnter(state, 1);
+    menuModel.applyMenuRowLeave(state, 1);
+    assert.equal(state.pointerIndex, null);
+    assert.equal(state.activeIndex, 1);
+    assert.equal(menuModel.resolveMenuArrowTarget(items, state.activeIndex, "ArrowDown"), 2);
+
+    // Hover timer opens submenu without autofocusing; keyboard activation sets submenuFocusOnOpen=true.
+    menuModel.applyMenuOpenSubmenu(state, 1, false);
+    assert.equal(state.submenuFocusOnOpen, false);
+    menuModel.applyMenuOpenSubmenu(state, 1, true);
+    assert.equal(state.submenuFocusOnOpen, true);
+  });
+
+  it("wires SlashCommandTray and FileMentionTray listbox/option roles and combobox sync in Composer.tsx", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+    assert.match(src, /createCombobox\("composer-slash"\)/);
+    assert.match(src, /createCombobox\("composer-mention"\)/);
+    assert.match(src, /scheduleMultiTrayComboboxSync\(/);
+    assert.match(src, /role="listbox"\s+accessibilityLabel="斜杠命令建议"/);
+    assert.match(src, /role="listbox"\s+accessibilityLabel="引用工作区文件"/);
+    assert.match(src, /<BaseButton\s+role="option"/);
   });
 });

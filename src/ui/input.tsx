@@ -36,6 +36,8 @@ export interface SearchInputProps extends InputProps {
   iconSize?: IconSize;
   /** Use an inset focus-within outline (`-outline-offset-2`) to prevent clipping inside overflow-hidden containers. */
   insetFocus?: boolean;
+  /** Optional testID applied to the outer composite search row wrapper (e.g. `combobox.inputHostId`). */
+  testID?: string;
   /** Additional classes for the outer composite search row wrapper. */
   containerClass?: string;
   /** Optional inline styles for the outer composite search row wrapper (e.g. `subtleShadow()`). */
@@ -52,6 +54,7 @@ export function SearchInput(props: SearchInputProps) {
   const [own, rest] = split(props, [
     "iconSize",
     "insetFocus",
+    "testID",
     "containerClass",
     "containerStyle",
     "inputClass",
@@ -62,6 +65,7 @@ export function SearchInput(props: SearchInputProps) {
   const fieldClass = () => [own.inputClass, own.class].filter(Boolean).join(" ");
   return (
     <View
+      testID={own.testID}
       class={buildSearchInputContainerClass({
         insetFocus: own.insetFocus,
         extraClass: own.containerClass,

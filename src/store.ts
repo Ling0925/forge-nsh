@@ -28,7 +28,7 @@ import {
 } from "./git-client";
 import {
   allAttentionPanes,
-  authState,
+  authPhase,
   blockedPaneForThread,
   checkAuthAndAutoPair,
   closePane,
@@ -82,6 +82,11 @@ import {
   type WorkItem,
   type WorkspaceDirectoryPage,
 } from "./protocol";
+import {
+  bindHoverCapability,
+  type HoverWindowLike,
+  readInitialHoverCapability,
+} from "./hover-capability";
 import {
   createFleetHelloFallback,
   createWorkspaceAllowDeduper,
@@ -295,6 +300,11 @@ function readInitialViewportHeight(): number {
 
 export const viewportWidth = signal<number>(readInitialViewportWidth());
 export const viewportHeight = signal<number>(readInitialViewportHeight());
+export const canHover = signal<boolean>(readInitialHoverCapability(readViewportWin() as HoverWindowLike | undefined));
+
+export function setCanHover(next: boolean): void {
+  if (canHover() !== next) canHover.set(next);
+}
 
 export function setViewportWidth(width: number): void {
   if (Number.isFinite(width) && width > 0) {
@@ -485,6 +495,7 @@ export const recentPrompts = signal<readonly string[]>([]);
 export const runningSubmitMode = signal<RunningSubmitMode>("steer");
 export const composerFocusTick = signal(0);
 export const transcriptSearchOpen = signal(false);
+export const transcriptSearchQuery = signal("");
 const busyActions = signal<ReadonlySet<BusyAction>>(new Set());
 export const sidebarOpen = signal(false);
 export const sidebarCollapsed = signal(false);
@@ -2561,7 +2572,7 @@ function bindComposerPersistence(): void {
   effect(() => {
     composerText();
     recentPrompts();
-    if (!bootStarted) return;
+    if (!localHydrated) return;
     schedulePersistComposerDrafts();
   });
 }
@@ -2872,8 +2883,12 @@ export function applyThemePreset(preset: ThemePreset): void {
   });
 }
 
-export async function setPermissionMode(mode: PermissionPreference): Promise<void> {
-  if (connectionState() !== "online" || isBusy("permission")) return;
+export async function setPermissionMode(
+  mode: PermissionPreference,
+): Promise<"updated" | "busy" | "offline" | "error"> {
+  if (connectionState() !== "online") return "offline";
+  if (isBusy("permission")) return "busy";
+  const previous = permissionMode();
   permissionMode.set(mode);
   setBusy("permission", true);
   lastError.set(undefined);
@@ -2890,8 +2905,11 @@ export async function setPermissionMode(mode: PermissionPreference): Promise<voi
     if (settingsWritable()) {
       await saveSettings({ settings: { defaultPermission: mode } });
     }
+    return "updated";
   } catch (error) {
+    permissionMode.set(previous);
     lastError.set(errorText(error));
+    return "error";
   } finally {
     setBusy("permission", false);
   }
@@ -2908,6 +2926,35 @@ export async function enableAutoAndApprove(): Promise<void> {
 export function closeSettings(): void {
   holdPairingGate.set(false);
   settingsOpen.set(false);
+}
+
+type SettingsCloseGuard = () => Promise<boolean>;
+let settingsCloseGuard: SettingsCloseGuard | undefined;
+
+export function registerSettingsCloseGuard(guard: SettingsCloseGuard): void {
+  settingsCloseGuard = guard;
+}
+
+export async function confirmLeaveSettingsIfOpen(): Promise<boolean> {
+  if (!settingsOpen()) return true;
+  if (settingsCloseGuard) {
+    const closed = await settingsCloseGuard();
+    return closed && !settingsOpen();
+  }
+  closeSettings();
+  return !settingsOpen();
+}
+
+export async function navigateToSessionFromToast(sessionId: string): Promise<boolean> {
+  if (!(await confirmLeaveSettingsIfOpen())) return false;
+  await selectSession(sessionId);
+  return true;
+}
+
+export async function navigateToBotSessionFromToast(): Promise<boolean> {
+  if (!(await confirmLeaveSettingsIfOpen())) return false;
+  await openBotSession();
+  return true;
 }
 
 export async function createSession(
@@ -3042,8 +3089,11 @@ export async function archiveSession(sessionId: string, archived: boolean): Prom
       showToast(`已归档「${targetTitle}」`, {
         durationMs: 6000,
         actionLabel: "撤销",
-        onAction: () => {
-          void archiveSession(sessionId, false).then(() => selectSession(sessionId));
+        onAction: async () => {
+          if (!(await confirmLeaveSettingsIfOpen())) return false;
+          await archiveSession(sessionId, false);
+          await selectSession(sessionId);
+          return true;
         },
       });
     }
@@ -3058,8 +3108,11 @@ export async function archiveSession(sessionId: string, archived: boolean): Prom
       showToast(`已归档「${targetTitle}」`, {
         durationMs: 6000,
         actionLabel: "撤销",
-        onAction: () => {
-          void archiveSession(sessionId, false).then(() => selectSession(sessionId));
+        onAction: async () => {
+          if (!(await confirmLeaveSettingsIfOpen())) return false;
+          await archiveSession(sessionId, false);
+          await selectSession(sessionId);
+          return true;
         },
       });
     }
@@ -3558,12 +3611,13 @@ export async function cancelQueuedInput(sessionId: string, inputId: string): Pro
       ...(removedPrompt
         ? {
             actionLabel: "撤销",
-            onAction: () => {
+            onAction: async () => {
+              if (!(await confirmLeaveSettingsIfOpen())) return false;
               if (activeSessionId() !== sessionId) {
-                void selectSession(sessionId).then(() => insertTextIntoComposer(removedPrompt, { focus: true }));
-              } else {
-                insertTextIntoComposer(removedPrompt, { focus: true });
+                await selectSession(sessionId);
               }
+              insertTextIntoComposer(removedPrompt, { focus: true });
+              return true;
             },
           }
         : {}),
@@ -3882,12 +3936,12 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
         }
         queueRefresh(pending, disp.dispatcherSessionId, true);
         queueRefresh(pending, disp.notice.childSessionId, true);
-        const active = activeSessionId();
+        const active = settingsOpen() ? undefined : activeSessionId();
         if (disp.notice.kind === "approval_requested" && active !== disp.notice.childSessionId) {
           showToast(`待审批 · ${disp.notice.title}`, {
             tone: "danger",
             actionLabel: "打开调度中心",
-            onAction: () => void openBotSession(),
+            onAction: () => navigateToBotSessionFromToast(),
           });
         } else if (
           (disp.notice.kind === "completed" || disp.notice.kind === "failed") &&
@@ -3899,7 +3953,7 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
             {
               tone: disp.notice.kind === "failed" ? "danger" : "primary",
               actionLabel: "打开",
-              onAction: () => void selectSession(disp.notice.childSessionId),
+              onAction: () => navigateToSessionFromToast(disp.notice.childSessionId),
             },
           );
         }
@@ -4264,7 +4318,9 @@ function handleHostEvent(host: HostEvent, pending: PendingRefresh): void {
 let reconnectTimer: number | undefined;
 let reconnectAttempt = 0;
 let reconnectInFlight: Promise<boolean> | undefined;
-let bootStarted = false;
+let localHydrated = false;
+let localHydrationInFlight: Promise<void> | undefined;
+let bootInFlight: Promise<void> | undefined;
 let networkLifecycleBound = false;
 
 function nextReconnectDelayMs(): number {
@@ -4335,7 +4391,7 @@ function openEventStream(cursor: number): void {
   });
 }
 
-async function reconnect(options?: { readonly forceFull?: boolean }): Promise<boolean> {
+async function reconnect(options?: { readonly forceFull?: boolean; readonly coldBoot?: boolean }): Promise<boolean> {
   if (reconnectInFlight) return reconnectInFlight;
   const run = (async (): Promise<boolean> => {
     connectionState.set("connecting");
@@ -4354,7 +4410,9 @@ async function reconnect(options?: { readonly forceFull?: boolean }): Promise<bo
         }
       }
 
-      workspaceAllowDeduper.reset();
+      if (!options?.coldBoot) {
+        workspaceAllowDeduper.reset();
+      }
       const info = await client.connect();
       reconnectAttempt = 0;
       batch(() => {
@@ -4364,15 +4422,27 @@ async function reconnect(options?: { readonly forceFull?: boolean }): Promise<bo
         lastCursor.set(info.cursor);
       });
       openEventStream(info.cursor);
-      connectFleetEvents();
-      await Promise.all([
-        refreshThreadMeta(),
-        refreshPtyState(),
-        refreshProjects(),
-        refreshSessions(),
-        syncHostState(),
-        refreshCoreConfig(),
-      ]);
+      if (options?.coldBoot) {
+        fleetHelloFallback.resetBeforeConnect();
+        connectFleetEvents();
+        fleetHelloFallback.arm();
+        await Promise.all([
+          refreshProjects(),
+          refreshSessions(),
+          syncHostState(),
+          refreshCoreConfig(),
+        ]);
+      } else {
+        connectFleetEvents();
+        await Promise.all([
+          refreshThreadMeta(),
+          refreshPtyState(),
+          refreshProjects(),
+          refreshSessions(),
+          syncHostState(),
+          refreshCoreConfig(),
+        ]);
+      }
       void refreshSuperAgent();
       return true;
     } catch (error) {
@@ -4395,6 +4465,9 @@ async function reconnect(options?: { readonly forceFull?: boolean }): Promise<bo
   return run;
 }
 
+export const manualReconnecting = signal(false);
+let manualReconnectInFlight: Promise<boolean> | undefined;
+
 export async function reconnectNow(): Promise<boolean> {
   reconnectAttempt = 0;
   if (reconnectTimer !== undefined) {
@@ -4403,6 +4476,27 @@ export async function reconnectNow(): Promise<boolean> {
   }
   reconnectFleetEventsNow(true);
   return reconnect();
+}
+
+export function triggerManualReconnect(): Promise<boolean> {
+  if (manualReconnectInFlight) return manualReconnectInFlight;
+  manualReconnecting.set(true);
+  const run = reconnectNow()
+    .then((ok) => {
+      if (ok) showToast("已重新连接", { tone: "primary" });
+      else showToast("重连失败，请检查网络或服务状态", { tone: "danger" });
+      return ok;
+    })
+    .catch(() => {
+      showToast("重连失败，请检查网络或服务状态", { tone: "danger" });
+      return false;
+    })
+    .finally(() => {
+      manualReconnectInFlight = undefined;
+      manualReconnecting.set(false);
+    });
+  manualReconnectInFlight = run;
+  return run;
 }
 
 function scheduleReconnect(): void {
@@ -4437,12 +4531,15 @@ function bindNetworkLifecycle(): void {
     fleetHelloFallback.cancel();
   });
   win?.window?.addEventListener?.("online", () => {
+    if (authPhase() !== "ready") return;
     void reconnectNow();
   });
   win?.window?.addEventListener?.("resize", syncViewportFromWindow);
   win?.window?.visualViewport?.addEventListener?.("resize", syncViewportFromWindow);
+  bindHoverCapability(win?.window as HoverWindowLike | undefined, setCanHover);
   win?.document?.addEventListener?.("visibilitychange", () => {
     if (win.document?.visibilityState !== "visible") return;
+    if (authPhase() !== "ready") return;
     if (connectionState() !== "online" || socketState() !== "live") {
       void reconnectNow();
     } else {
@@ -4487,56 +4584,67 @@ function bindFleetSync(): void {
   });
 }
 
+async function ensureLocalHydrated(): Promise<void> {
+  if (localHydrated) return;
+  if (localHydrationInFlight) return localHydrationInFlight;
+  const run = (async () => {
+    await Promise.all([hydrateFleetMeta(), hydrateComposerState()]);
+    for (const dir of registeredWorkspaces()) {
+      if (dir) void allowWorkspaceOnce(dir).catch(() => {});
+    }
+    localHydrated = true;
+  })().finally(() => {
+    localHydrationInFlight = undefined;
+  });
+  localHydrationInFlight = run;
+  return run;
+}
+
 export async function boot(): Promise<void> {
   syncRuntimeThemePreset(themePreset());
   bindFleetSync();
   bindNetworkLifecycle();
   bindComposerPersistence();
-  if (bootStarted && connectionState() === "online") return;
-  const authed = await checkAuthAndAutoPair();
-  if (!authed) {
-    if (authState().required && !authState().authenticated) {
+  if (localHydrated && connectionState() === "online") return;
+  if (bootInFlight) return bootInFlight;
+  const run = (async () => {
+    const authed = await checkAuthAndAutoPair();
+    if (!authed) {
+      workspaceAllowDeduper.reset();
+      connectionState.set("offline");
+      if (authPhase() === "pairing_required" || authPhase() === "error") {
+        return;
+      }
+      scheduleReconnect();
       return;
     }
-    workspaceAllowDeduper.reset();
-    connectionState.set("offline");
-    scheduleReconnect();
-    return;
+    await ensureLocalHydrated();
+    if (connectionState() === "online") return;
+    await reconnect({ forceFull: true, coldBoot: true });
+  })().finally(() => {
+    bootInFlight = undefined;
+  });
+  bootInFlight = run;
+  return run;
+}
+
+export async function resumeAfterPairing(): Promise<boolean> {
+  syncRuntimeThemePreset(themePreset());
+  bindFleetSync();
+  bindNetworkLifecycle();
+  bindComposerPersistence();
+  if (!localHydrated) {
+    await boot();
+    return connectionState() === "online";
   }
-  if (bootStarted) return;
-  bootStarted = true;
-  await Promise.all([hydrateFleetMeta(), hydrateComposerState()]);
-  for (const dir of registeredWorkspaces()) {
-    if (dir) void allowWorkspaceOnce(dir).catch(() => {});
+  reconnectAttempt = 0;
+  if (reconnectTimer !== undefined) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
   }
-  connectionState.set("connecting");
-  try {
-    const info = await client.connect();
-    batch(() => {
-      connectInfo.set(info);
-      if (!workspace()) workspace.set(info.workspace);
-      connectionState.set("online");
-      lastCursor.set(info.cursor);
-    });
-    openEventStream(info.cursor);
-    fleetHelloFallback.resetBeforeConnect();
-    connectFleetEvents();
-    fleetHelloFallback.arm();
-    await Promise.all([
-      refreshProjects(),
-      refreshSessions(),
-      syncHostState(),
-      refreshCoreConfig(),
-    ]);
-    void refreshSuperAgent();
-  } catch (error) {
-    bootStarted = false;
-    workspaceAllowDeduper.reset();
-    fleetHelloFallback.cancel();
-    connectionState.set("offline");
-    lastError.set(errorText(error));
-    scheduleReconnect();
-  }
+  lastError.set(undefined);
+  reconnectFleetEventsNow(true);
+  return reconnect({ forceFull: true });
 }
 
 export const activeSnapshotLoading = computed(() => {

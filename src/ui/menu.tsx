@@ -4,8 +4,13 @@ import { Overlay } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS } from "../copy";
 import { elevatedShadow, focusRingClass, motionClasses } from "../theme";
+import { syncMenuPanelItemsDom, syncMenuTriggerDom } from "./combobox";
 import { createOverlayId, pushOverlay, removeOverlay } from "./focus";
 import { Icon, type IconName } from "./icon";
+import {
+  findNextEnabledMenuIndex,
+  resolveMenuArrowTarget,
+} from "./menu-model";
 
 export const MENU_OPEN_DELAY_MS = 120;
 export const MENU_CLOSE_DELAY_MS = 220;
@@ -47,16 +52,6 @@ export function buildSafeTriangle(
   return [exitPoint, topEdge, bottomEdge];
 }
 
-function findNextEnabledIndex(items: readonly CascadeMenuItem[], start: number, delta: 1 | -1): number | null {
-  const len = items.length;
-  if (len === 0) return null;
-  for (let step = 0; step < len; step += 1) {
-    const idx = (start + delta * step + len) % len;
-    if (!items[idx]?.disabled) return idx;
-  }
-  return null;
-}
-
 function MenuPanel(props: {
   items: readonly CascadeMenuItem[];
   accessibilityLabel: string;
@@ -66,8 +61,11 @@ function MenuPanel(props: {
   onLeaveSubmenu?: () => void;
   autoFocusFirst?: boolean;
 }) {
-  const hoveredIndex = signal<number | null>(null);
+  const panelTestId = createOverlayId("cascade-menu-panel");
+  const activeIndex = signal<number | null>(null);
+  const pointerIndex = signal<number | null>(null);
   const openIndex = signal<number | null>(null);
+  const submenuFocusOnOpen = signal(false);
   const submenuMeta = signal<{ bounds: Bounds; placement: "left" | "right" } | undefined>(undefined);
   const itemRefs: (ViewRef | undefined)[] = [];
   let panelRef: ViewRef | undefined;
@@ -76,21 +74,22 @@ function MenuPanel(props: {
   let closeTimer: number | undefined;
 
   const focusItem = (index: number | null) => {
-    hoveredIndex.set(index);
+    activeIndex.set(index);
     if (index !== null) {
       queueMicrotask(() => itemRefs[index]?.focus());
     }
   };
 
-  if (props.autoFocusFirst) {
-    const first = findNextEnabledIndex(props.items, 0, 1);
+  effect(() => {
+    if (!props.autoFocusFirst) return;
+    const first = findNextEnabledMenuIndex(props.items, 0, 1);
     if (first !== null) {
-      hoveredIndex.set(first);
+      activeIndex.set(first);
       queueMicrotask(() => itemRefs[first]?.focus() ?? panelRef?.focus());
     } else {
       queueMicrotask(() => panelRef?.focus());
     }
-  }
+  });
 
   const clearTimers = () => {
     if (openTimer !== undefined) {
@@ -107,6 +106,39 @@ function MenuPanel(props: {
     clearTimers();
   });
 
+  const closeSubmenu = () => {
+    openIndex.set(null);
+    submenuFocusOnOpen.set(false);
+    submenuMeta.set(undefined);
+    exitPoint = undefined;
+  };
+
+  const openSubmenu = (index: number, focusFirst: boolean) => {
+    exitPoint = undefined;
+    submenuMeta.set(undefined);
+    submenuFocusOnOpen.set(focusFirst);
+    openIndex.set(index);
+  };
+
+  effect(() => {
+    const activeOpen = openIndex();
+    const descriptors = props.items.map((item, idx) => ({
+      hasChildren: (item.children?.length ?? 0) > 0,
+      isOpen: activeOpen === idx,
+    }));
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      syncMenuPanelItemsDom({
+        panelTestId,
+        items: descriptors,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
+
   const inSafeTriangle = (point: Point): boolean => {
     const meta = submenuMeta();
     if (openIndex() === null || !exitPoint || !meta) return false;
@@ -119,9 +151,7 @@ function MenuPanel(props: {
     if (openIndex() === null) return;
     closeTimer = setTimeout(() => {
       closeTimer = undefined;
-      openIndex.set(null);
-      submenuMeta.set(undefined);
-      exitPoint = undefined;
+      closeSubmenu();
     }, MENU_CLOSE_DELAY_MS);
   };
 
@@ -136,9 +166,8 @@ function MenuPanel(props: {
       if (active !== index) {
         openTimer = setTimeout(() => {
           openTimer = undefined;
-          exitPoint = undefined;
-          submenuMeta.set(undefined);
-          openIndex.set(index);
+          // Hover-opened submenus must not steal keyboard focus (WCAG 2.2 SC 3.2.1 / G107).
+          openSubmenu(index, false);
         }, MENU_OPEN_DELAY_MS);
       }
     } else if (active !== null) {
@@ -147,7 +176,8 @@ function MenuPanel(props: {
   };
 
   const handleRowEnter = (index: number, item: CascadeMenuItem, pagePoint: Point) => {
-    hoveredIndex.set(index);
+    pointerIndex.set(index);
+    activeIndex.set(index);
     const active = openIndex();
     if (active !== null && active !== index && inSafeTriangle(pagePoint)) {
       return;
@@ -156,19 +186,25 @@ function MenuPanel(props: {
   };
 
   const handleRowLeave = (index: number, pagePoint: Point) => {
-    if (hoveredIndex() === index) hoveredIndex.set(null);
+    if (pointerIndex() === index) pointerIndex.set(null);
     if (openIndex() === index) {
       exitPoint = pagePoint;
     }
+  };
+
+  const handleRowFocus = (index: number) => {
+    activeIndex.set(index);
   };
 
   const handleRowPress = (index: number, item: CascadeMenuItem) => {
     if (item.disabled) return;
     if (item.children?.length) {
       clearTimers();
-      exitPoint = undefined;
-      submenuMeta.set(undefined);
-      openIndex.set(openIndex() === index ? null : index);
+      if (openIndex() === index && submenuFocusOnOpen()) {
+        closeSubmenu();
+      } else {
+        openSubmenu(index, true);
+      }
       return;
     }
     item.onSelect?.();
@@ -187,9 +223,7 @@ function MenuPanel(props: {
       if (openIndex() !== null) {
         clearTimers();
         const prev = openIndex();
-        openIndex.set(null);
-        submenuMeta.set(undefined);
-        exitPoint = undefined;
+        closeSubmenu();
         if (prev !== null) focusItem(prev);
       } else {
         props.onCloseSelf?.();
@@ -197,28 +231,26 @@ function MenuPanel(props: {
       return;
     }
     if (event.key === "ArrowDown") {
-      const current = hoveredIndex();
-      const next = findNextEnabledIndex(props.items, current === null ? 0 : (current + 1) % len, 1);
+      const next = resolveMenuArrowTarget(props.items, activeIndex(), "ArrowDown");
       if (next !== null) focusItem(next);
       return;
     }
     if (event.key === "ArrowUp") {
-      const current = hoveredIndex();
-      const next = findNextEnabledIndex(props.items, current === null ? len - 1 : (current - 1 + len) % len, -1);
+      const next = resolveMenuArrowTarget(props.items, activeIndex(), "ArrowUp");
       if (next !== null) focusItem(next);
       return;
     }
     if (event.key === "Home") {
-      const first = findNextEnabledIndex(props.items, 0, 1);
+      const first = resolveMenuArrowTarget(props.items, activeIndex(), "Home");
       if (first !== null) focusItem(first);
       return;
     }
     if (event.key === "End") {
-      const last = findNextEnabledIndex(props.items, len - 1, -1);
+      const last = resolveMenuArrowTarget(props.items, activeIndex(), "End");
       if (last !== null) focusItem(last);
       return;
     }
-    const idx = hoveredIndex();
+    const idx = activeIndex();
     if (idx === null) return;
     const item = props.items[idx];
     if (!item || item.disabled) return;
@@ -226,9 +258,7 @@ function MenuPanel(props: {
     if (event.key === "ArrowRight") {
       if (item.children?.length) {
         clearTimers();
-        exitPoint = undefined;
-        submenuMeta.set(undefined);
-        openIndex.set(idx);
+        openSubmenu(idx, true);
       }
       return;
     }
@@ -249,7 +279,7 @@ function MenuPanel(props: {
       {(item, index) => {
         const isOpen = () => openIndex() === index();
         const hasChildren = () => (item().children?.length ?? 0) > 0;
-        const isHighlighted = () => hoveredIndex() === index() || isOpen();
+        const isHighlighted = () => activeIndex() === index() || isOpen();
         return (
           <BaseButton
             ref={(ref) => { itemRefs[index()] = ref; }}
@@ -257,6 +287,7 @@ function MenuPanel(props: {
             disabled={item().disabled}
             selected={item().selected === true || isOpen()}
             accessibilityLabel={item().label}
+            onFocus={() => handleRowFocus(index())}
             onMouseEnter={(event) => handleRowEnter(index(), item(), event.pagePosition)}
             onMouseLeave={(event) => handleRowLeave(index(), event.pagePosition)}
             onPress={() => handleRowPress(index(), item())}
@@ -301,6 +332,7 @@ function MenuPanel(props: {
     <View
       ref={(ref) => { panelRef = ref; }}
       role="menu"
+      testID={panelTestId}
       focusable
       captureKeys={["up", "down", "left", "right", "home", "end", "escape"]}
       onKeyDown={handleKeyDown}
@@ -316,7 +348,7 @@ function MenuPanel(props: {
           clearTimers();
           return;
         }
-        const idx = hoveredIndex();
+        const idx = pointerIndex();
         const active = openIndex();
         if (active !== null && idx !== null && idx !== active && openTimer === undefined && closeTimer === undefined) {
           const item = props.items[idx];
@@ -354,14 +386,12 @@ function MenuPanel(props: {
           <MenuPanel
             items={activeChildItem()?.children ?? []}
             accessibilityLabel={activeChildItem()?.label ?? ARIA_LABELS.submenu}
-            autoFocusFirst
+            autoFocusFirst={submenuFocusOnOpen()}
             onCloseAll={props.onCloseAll}
             onCloseSelf={() => {
               const prev = openIndex();
               clearTimers();
-              openIndex.set(null);
-              submenuMeta.set(undefined);
-              exitPoint = undefined;
+              closeSubmenu();
               if (prev !== null) focusItem(prev);
             }}
             onEnterSubmenu={() => {
@@ -394,8 +424,25 @@ export interface CascadeMenuProps {
 /** Desktop cascading menu with open/close delays and safe-triangle pointer protection. */
 export function CascadeMenu(props: CascadeMenuProps) {
   const overlayId = createOverlayId("cascade-menu");
+  const triggerHostId = `${overlayId}-trigger-host`;
   const open = signal(false);
   let triggerRef: ViewRef | undefined;
+
+  effect(() => {
+    const isOpen = open();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      syncMenuTriggerDom({
+        triggerHostId,
+        triggerRef,
+        open: isOpen,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
 
   effect(() => {
     if (!open()) return;
@@ -414,7 +461,7 @@ export function CascadeMenu(props: CascadeMenuProps) {
     queueMicrotask(() => triggerRef?.focus());
   };
   return (
-    <View>
+    <View testID={triggerHostId}>
       <BaseButton
         ref={(ref) => {
           triggerRef = ref;

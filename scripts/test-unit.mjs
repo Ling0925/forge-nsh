@@ -14,13 +14,19 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
-import { serveStatic } from "./forge-nsh.mjs";
-import { acceptWebSocket } from "../server/ws.mjs";
+import { createFleetEventBroadcaster, serveStatic } from "./forge-nsh.mjs";
+import { acceptWebSocket, encodeJsonFrame, encodeTextFrame } from "../server/ws.mjs";
 import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
 import { createControlSocket } from "../server/control-socket.mjs";
 import { createAllowedRoots, createFleetStore } from "../server/fleet-store.mjs";
-import { createGitService, parseSafeHttpUrl } from "../server/git/service.mjs";
+import {
+  createGitService,
+  createNulPathDecoder,
+  parseSafeHttpUrl,
+  selectTopSearchMatches,
+  toSearchEntry,
+} from "../server/git/service.mjs";
 import { createPaneDetector, stripAnsiForTail } from "../server/pty/detector.mjs";
 import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
 import { createPtyManager } from "../server/pty/manager.mjs";
@@ -2316,6 +2322,253 @@ describe("PTY bridge lifecycle and terminal bytes", () => {
     assert.equal(staleClient.messages[0].type, "snapshot");
     assert.ok(staleClient.messages[0].offset > afterDeltaOffset + 256 * 1024);
   });
+
+  async function spawnNonProcBridge(t, { argv, psDelaySeconds = 0, trackStarted = false }) {
+    const dir = await tempDirectory(t, "pty-nonproc");
+    const psLog = join(dir, "ps.log");
+    const psStarted = join(dir, "ps.started");
+    const fakePs = join(dir, "ps");
+    await writeFile(fakePs, [
+      "#!/usr/bin/env python3",
+      "import os, sys, time",
+      'with open(os.environ["PS_LOG"], "a", encoding="utf-8") as f:',
+      '    f.write(f"{os.getpid()} " + " ".join(sys.argv[1:]) + "\\n")',
+      'if os.environ.get("PS_STARTED"):',
+      '    with open(os.environ["PS_STARTED"], "w", encoding="utf-8") as f:',
+      '        f.write("1")',
+      'delay = float(os.environ.get("PS_DELAY_S", "0"))',
+      "if delay > 0:",
+      "    time.sleep(delay)",
+      "args = sys.argv[1:]",
+      'pids = [int(x) for x in args[args.index("-p") + 1].split(",") if x]',
+      'fmt = args[args.index("-o") + 1]',
+      "for pid in pids:",
+      "    try:",
+      '        comm = open(f"/proc/{pid}/comm", encoding="utf-8").read().strip()',
+      "    except OSError:",
+      "        continue",
+      '    print(f"{pid} {comm}" if "pid=" in fmt else comm)',
+    ].join("\n"), "utf8");
+    await chmod(fakePs, 0o755);
+
+    const ptyDir = join(dirname(fileURLToPath(import.meta.url)), "..", "server", "pty");
+    const wrapper = [
+      "import sys",
+      `sys.path.insert(0, ${JSON.stringify(ptyDir)})`,
+      "import pty_bridge",
+      "pty_bridge.has_proc_fs = lambda: False",
+      "pty_bridge.main()",
+    ].join("\n");
+    const cfg = JSON.stringify({ argv, cwd: dir, cols: 80, rows: 24 });
+    const env = {
+      ...process.env,
+      PATH: `${dir}:${process.env.PATH ?? ""}`,
+      PS_LOG: psLog,
+      PS_DELAY_S: String(psDelaySeconds),
+      ...(trackStarted ? { PS_STARTED: psStarted } : {}),
+    };
+    const child = spawn("python3", ["-B", "-u", "-c", wrapper, cfg], { env, stdio: ["pipe", "pipe", "pipe"] });
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.stdin.write('{"t":"k"}\n'); } catch {}
+        child.kill("SIGKILL");
+        await once(child, "exit").catch(() => {});
+      }
+    });
+
+    const frames = [];
+    const waiters = [];
+    let buf = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      buf += chunk;
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        frames.push(msg);
+        for (let i = waiters.length - 1; i >= 0; i -= 1) {
+          if (waiters[i].pred(msg)) {
+            const [w] = waiters.splice(i, 1);
+            clearTimeout(w.timer);
+            w.resolve(msg);
+          }
+        }
+      }
+    });
+
+    function waitForFrame(pred, timeoutMs = 4000) {
+      const existing = frames.find(pred);
+      if (existing) return Promise.resolve(existing);
+      return new Promise((resolve, reject) => {
+        const entry = {
+          pred,
+          resolve,
+          timer: setTimeout(() => {
+            const idx = waiters.indexOf(entry);
+            if (idx >= 0) waiters.splice(idx, 1);
+            reject(new Error(`Timed out waiting for bridge frame after ${timeoutMs}ms`));
+          }, timeoutMs),
+        };
+        waiters.push(entry);
+      });
+    }
+
+    async function readPsInvocations() {
+      try {
+        const text = await readFile(psLog, "utf8");
+        return text.trim().split("\n").filter(Boolean);
+      } catch {
+        return [];
+      }
+    }
+
+    function sendInput(text) {
+      child.stdin.write(`${JSON.stringify({ t: "i", d: Buffer.from(text, "utf8").toString("base64") })}\n`);
+    }
+
+    async function stop() {
+      child.stdin.write('{"t":"k"}\n');
+      await once(child, "exit");
+    }
+
+    return { child, frames, waitForFrame, readPsInvocations, sendInput, stop, psStarted };
+  }
+
+  it("skips redundant ps forks on idle ticks on non-/proc hosts", { timeout: 6000 }, async (t) => {
+    const bridge = await spawnNonProcBridge(t, { argv: ["/bin/sleep", "30"] });
+    const ready = await bridge.waitForFrame((m) => m.t === "ready");
+    const firstFg = await bridge.waitForFrame((m) => m.t === "fg");
+    assert.equal(firstFg.pgrp, ready.pid);
+    assert.equal(firstFg.comm, "sleep");
+    assert.equal(firstFg.shell, false);
+
+    const initialCalls = await bridge.readPsInvocations();
+    assert.equal(initialCalls.length, 1);
+    assert.match(initialCalls[0], new RegExp(`-o pid=,comm= -p ${ready.pid}$`));
+
+    // Wait across >2 probe intervals (0.45s each) on an idle pane and confirm zero extra ps forks.
+    await new Promise((r) => setTimeout(r, 1100));
+    const afterIdleCalls = await bridge.readPsInvocations();
+    assert.equal(afterIdleCalls.length, 1);
+
+    await bridge.stop();
+  });
+
+  it("emits accurate fg frames on pgrp changes and reaps timed-out ps probes on non-/proc hosts", { timeout: 8000 }, async (t) => {
+    const syncDir = await tempDirectory(t, "pty-pgrp-sync");
+    const reclaimFlag = join(syncDir, "reclaim");
+    const controller = [
+      "import os, signal, sys, time",
+      "signal.signal(signal.SIGTTOU, signal.SIG_IGN)",
+      "print('READY', flush=True)",
+      "sys.stdin.readline()",
+      "child = os.fork()",
+      "if child == 0:",
+      "    os.setpgid(0, 0)",
+      "    os.execv('/bin/sleep', ['/bin/sleep', '30'])",
+      "try:",
+      "    os.setpgid(child, child)",
+      "except OSError:",
+      "    pass",
+      "os.tcsetpgrp(0, child)",
+      "print(f'CHILD={child}', flush=True)",
+      `while not os.path.exists(${JSON.stringify(reclaimFlag)}):`,
+      "    time.sleep(0.01)",
+      "os.kill(child, signal.SIGKILL)",
+      "os.waitpid(child, 0)",
+      "os.tcsetpgrp(0, os.getpgrp())",
+      "print('RECLAIMED', flush=True)",
+      "time.sleep(30)",
+    ].join("\n");
+
+    const bridge = await spawnNonProcBridge(t, { argv: ["python3", "-c", controller] });
+    const ready = await bridge.waitForFrame((m) => m.t === "ready");
+    const initialFg = await bridge.waitForFrame((m) => m.t === "fg" && m.pgrp === ready.pid);
+    assert.match(initialFg.comm, /^python/);
+    assert.equal(initialFg.shell, false);
+
+    let out = "";
+    await bridge.waitForFrame((m) => {
+      if (m.t === "o") out += Buffer.from(m.d, "base64").toString("utf8");
+      return out.includes("READY");
+    });
+
+    bridge.sendInput("\n");
+    await bridge.waitForFrame((m) => {
+      if (m.t === "o") out += Buffer.from(m.d, "base64").toString("utf8");
+      return /CHILD=\d+/.test(out);
+    });
+    const childPid = Number(out.match(/CHILD=(\d+)/)[1]);
+    assert.ok(childPid > 1 && childPid !== ready.pid);
+
+    const childFg = await bridge.waitForFrame((m) => m.t === "fg" && m.pgrp === childPid);
+    assert.equal(childFg.comm, "sleep");
+    assert.equal(childFg.shell, false);
+
+    const calls = await bridge.readPsInvocations();
+    assert.ok(calls.some((line) => line.includes(`-p ${childPid},${ready.pid}`)));
+
+    await writeFile(reclaimFlag, "1", "utf8");
+    const reclaimedFg = await bridge.waitForFrame(
+      (m) => m.t === "fg" && m.pgrp === ready.pid && bridge.frames.indexOf(m) > bridge.frames.indexOf(childFg),
+    );
+    assert.match(reclaimedFg.comm, /^python/);
+    await bridge.stop();
+
+    // Verify a hung ps probe (>0.15s timeout) is killed and reaped without hanging bridge shutdown.
+    const slowBridge = await spawnNonProcBridge(t, { argv: ["/bin/sleep", "30"], psDelaySeconds: 2.0, trackStarted: true });
+    while (true) {
+      try { await readFile(slowBridge.psStarted, "utf8"); break; } catch { await new Promise((r) => setTimeout(r, 10)); }
+    }
+    const slowCalls = await slowBridge.readPsInvocations();
+    const psPid = Number(slowCalls[0].split(" ")[0]);
+    assert.ok(psPid > 1);
+    await new Promise((r) => setTimeout(r, 260));
+    assert.throws(() => process.kill(psPid, 0), { code: "ESRCH" });
+    await slowBridge.stop();
+  });
+
+  it("keeps master_fd I/O non-blocking during a slow 120ms ps probe on non-/proc hosts", { timeout: 6000 }, async (t) => {
+    const echoProgram = [
+      "import os, tty",
+      "tty.setraw(0)",
+      "os.write(1, b'ECHO_READY\\n')",
+      "while True:",
+      "    b = os.read(0, 64)",
+      "    if not b: break",
+      "    os.write(1, b)",
+    ].join("\n");
+
+    const bridge = await spawnNonProcBridge(t, {
+      argv: ["python3", "-c", echoProgram],
+      psDelaySeconds: 0.12,
+      trackStarted: true,
+    });
+
+    // Wait until the 120ms ps subprocess has actually started.
+    while (true) {
+      try { await readFile(bridge.psStarted, "utf8"); break; } catch { await new Promise((r) => setTimeout(r, 5)); }
+    }
+
+    const t0 = performance.now();
+    let echoed = "";
+    const echoReceived = bridge.waitForFrame((m) => {
+      if (m.t === "o") echoed += Buffer.from(m.d, "base64").toString("utf8");
+      return echoed.includes("PING_NONBLOCK");
+    });
+    bridge.sendInput("PING_NONBLOCK");
+    await echoReceived;
+    const echoLatencyMs = performance.now() - t0;
+
+    // Must be serviced immediately without waiting for the 120ms ps call to complete.
+    assert.ok(echoLatencyMs < 80, `expected non-blocking echo latency < 80ms during 120ms ps, got ${echoLatencyMs.toFixed(1)}ms`);
+
+    const fg = await bridge.waitForFrame((m) => m.t === "fg");
+    assert.match(fg.comm, /^python/);
+    await bridge.stop();
+  });
 });
 
 function createFocusSpy(label) {
@@ -2967,20 +3220,32 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
       }
     }
 
-    // 5. Review form inputs adopt shared Input from src/ui/index.ts.
-    for (const file of [
-      "src/components/review/ChangesTab.tsx",
-      "src/components/review/AgentsTab.tsx",
-    ]) {
-      const content = await readSrc(file);
-      assert.doesNotMatch(
-        content,
-        /import\s*\{[^}]*\bInput\b[^}]*\}\s*from\s*["']nsh\/base["']/,
-        `${file} must not import Input directly from nsh/base`,
-      );
-      assert.match(content, /import\s*\{[^}]*\bInput\b[^}]*\}\s*from\s*["']\.\.\/\.\.\/ui["']/, `${file} must import Input from src/ui`);
-      assert.match(content, /<Input\b/, `${file} must render shared Input`);
-    }
+    // 5. Review form inputs adopt shared Input / FormInput primitives from src/ui/index.ts.
+    const changesTabSrc = await readSrc("src/components/review/ChangesTab.tsx");
+    assert.doesNotMatch(
+      changesTabSrc,
+      /import\s*\{[^}]*\bInput\b[^}]*\}\s*from\s*["']nsh\/base["']/,
+      "src/components/review/ChangesTab.tsx must not import Input directly from nsh/base",
+    );
+    assert.match(
+      changesTabSrc,
+      /import\s*\{[^}]*\bFormInput\b[^}]*\}\s*from\s*["']\.\.\/\.\.\/ui["']/,
+      "src/components/review/ChangesTab.tsx must import FormInput from src/ui",
+    );
+    assert.match(changesTabSrc, /<FormInput\b/, "src/components/review/ChangesTab.tsx must render shared FormInput");
+
+    const agentsTabSrc = await readSrc("src/components/review/AgentsTab.tsx");
+    assert.doesNotMatch(
+      agentsTabSrc,
+      /import\s*\{[^}]*\bInput\b[^}]*\}\s*from\s*["']nsh\/base["']/,
+      "src/components/review/AgentsTab.tsx must not import Input directly from nsh/base",
+    );
+    assert.match(
+      agentsTabSrc,
+      /import\s*\{[^}]*\bInput\b[^}]*\}\s*from\s*["']\.\.\/\.\.\/ui["']/,
+      "src/components/review/AgentsTab.tsx must import Input from src/ui",
+    );
+    assert.match(agentsTabSrc, /<Input\b/, "src/components/review/AgentsTab.tsx must render shared Input");
 
     // 6. Both ResizablePanelGroup blocks in App.tsx use resizeHandleClass & resizeHandleThumbClass.
     const appSrc = await readSrc("App.tsx");
@@ -5064,5 +5329,680 @@ describe("Sidebar diff counts, draft set stability, selector memoization, and be
       snapshotOptimizedMs < snapshotBaselineMs / 10,
       `Expected >=10x faster snapshot updates: baseline=${snapshotBaselineMs.toFixed(2)}ms, optimized=${snapshotOptimizedMs.toFixed(2)}ms`,
     );
+  });
+});
+
+function referenceEncodeTextFrame(text) {
+  const payload = Buffer.from(String(text), "utf8");
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.alloc(2);
+    header[0] = 0x81;
+    header[1] = len;
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+function decodeServerTextFrame(frame) {
+  assert.ok(Buffer.isBuffer(frame), "Expected a Buffer frame");
+  assert.equal(frame[0], 0x81, "Expected FIN=1 text opcode 0x1");
+  assert.equal(frame[1] & 0x80, 0, "Expected unmasked server frame");
+  let len = frame[1] & 0x7f;
+  let offset = 2;
+  if (len === 126) {
+    len = frame.readUInt16BE(2);
+    offset = 4;
+  } else if (len === 127) {
+    len = Number(frame.readBigUInt64BE(2));
+    offset = 10;
+  }
+  assert.equal(frame.length, offset + len, "Frame length must match header + payload");
+  return frame.subarray(offset).toString("utf8");
+}
+
+describe("Pre-encoded shared WebSocket frames & broadcast", () => {
+  it("encodes RFC 6455 text/JSON frames identically to reference across all length tiers without Buffer.concat", (t) => {
+    const cases = [
+      "",
+      "hello",
+      "你好🙂",
+      "a".repeat(125),
+      "a".repeat(126),
+      "中".repeat(5461), // ~16 KiB UTF-8
+      "x".repeat(65535),
+      "x".repeat(65536),
+      JSON.stringify({ type: "snapshot", data: "R".repeat(256 * 1024), offset: 262144 }),
+    ];
+
+    const expectedFrames = cases.map((text) => referenceEncodeTextFrame(text));
+
+    let concatCalls = 0;
+    const origConcat = Buffer.concat;
+    Buffer.concat = (...args) => {
+      concatCalls += 1;
+      return origConcat(...args);
+    };
+    t.after(() => { Buffer.concat = origConcat; });
+
+    for (let i = 0; i < cases.length; i += 1) {
+      const actual = encodeTextFrame(cases[i]);
+      assert.equal(Buffer.compare(actual, expectedFrames[i]), 0, `Wire mismatch for case ${i}`);
+      assert.equal(decodeServerTextFrame(actual), cases[i]);
+    }
+
+    // Verify encodeJsonFrame and single-client sendJson (including 256 KiB replay) avoid Buffer.concat.
+    const replayPayload = { type: "snapshot", data: "Z".repeat(256 * 1024), offset: 262144 };
+    const preEncodedReplay = encodeJsonFrame(replayPayload);
+    const { ws, socket } = websocketFixture(t);
+    assert.equal(ws.sendJson(replayPayload), true);
+    assert.equal(Buffer.compare(socket.writes.at(-1), preEncodedReplay), 0);
+    assert.deepEqual(JSON.parse(decodeServerTextFrame(socket.writes.at(-1))), replayPayload);
+    assert.equal(ws.sendText("ping-text"), true);
+    assert.equal(decodeServerTextFrame(socket.writes.at(-1)), "ping-text");
+    ws.close(1000, "done");
+
+    assert.equal(concatCalls, 0, "Expected zero Buffer.concat calls across frame encoding and sends");
+  });
+
+  it("enforces MAX_WRITE_QUEUE, closed-socket checks, and write-error termination in sendFrame", (t) => {
+    const frame = encodeJsonFrame({ type: "data", data: "hello", offset: 5 });
+
+    // Normal send writes the exact shared Buffer reference.
+    const { ws, socket } = websocketFixture(t);
+    assert.equal(ws.sendFrame(frame), true);
+    assert.strictEqual(socket.writes.at(-1), frame);
+
+    // Slow consumer past 4 MiB is terminated without writing.
+    socket.writableLength = 4 * 1024 * 1024;
+    const writesBefore = socket.writes.length;
+    assert.equal(ws.sendFrame(frame), false);
+    assert.equal(socket.writes.length, writesBefore);
+    assert.equal(socket.destroyed, true);
+    assert.equal(ws.isOpen(), false);
+
+    // Closed socket returns false without throwing.
+    assert.equal(ws.sendFrame(frame), false);
+
+    // Throwing socket.write terminates cleanly and returns false.
+    const { ws: throwingWs, socket: throwingSocket } = websocketFixture(t);
+    throwingSocket.write = () => { throw new Error("EPIPE"); };
+    assert.equal(throwingWs.sendFrame(frame), false);
+    assert.equal(throwingSocket.destroyed, true);
+    assert.equal(throwingWs.isOpen(), false);
+  });
+
+  it("serializes and encodes once per PTY broadcast across K clients and skips encoding when 0 clients are attached", { timeout: 8000 }, async (t) => {
+    const { launchWorkspace } = await workspaceFixture(t);
+    const pty = createPtyManager({ launchWorkspace });
+    t.after(() => pty.disposeAll());
+
+    const program = [
+      "import sys",
+      "sys.stdout.write('HELLO-BROADCAST\\n')",
+      "sys.stdout.flush()",
+      "sys.stdin.readline()",
+    ].join("\n");
+    const pane = await pty.spawnPane({ argv: ["python3", "-u", "-c", program] });
+
+    const K = 5;
+    const clients = Array.from({ length: K }, () => websocketFixture(t));
+    for (const { ws } of clients) pty.attachClient(pane.id, ws);
+
+    // Spy on JSON.stringify for pane broadcast messages and Buffer.concat.
+    const broadcastTypes = new Set(["data", "state", "exit"]);
+    let broadcastStringifyCount = 0;
+    const origStringify = JSON.stringify;
+    JSON.stringify = (value, ...rest) => {
+      if (value && typeof value === "object" && broadcastTypes.has(value.type)) {
+        broadcastStringifyCount += 1;
+      }
+      return origStringify(value, ...rest);
+    };
+    let concatCalls = 0;
+    const origConcat = Buffer.concat;
+    Buffer.concat = (...args) => {
+      concatCalls += 1;
+      return origConcat(...args);
+    };
+    t.after(() => {
+      JSON.stringify = origStringify;
+      Buffer.concat = origConcat;
+    });
+
+    const waitForMsg = (clientIdx, predicate) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Timed out waiting for WS frame")), 4000);
+      const poll = setInterval(() => {
+        const frames = clients[clientIdx].socket.writes.slice(1); // skip HTTP 101
+        for (const f of frames) {
+          const parsed = JSON.parse(decodeServerTextFrame(f));
+          if (predicate(parsed)) {
+            clearTimeout(timer);
+            clearInterval(poll);
+            resolve(parsed);
+            return;
+          }
+        }
+      }, 10);
+    });
+
+    // 1. Live output broadcast (flushPaneOutput)
+    await waitForMsg(0, (m) => (m.type === "data" || m.type === "snapshot") && m.data.includes("HELLO-BROADCAST"));
+
+    // 2. State broadcast (broadcastPaneState via settlePane)
+    const countBeforeSettle = broadcastStringifyCount;
+    const writesBeforeSettle = clients.map((c) => c.socket.writes.length);
+    pty.settlePane(pane.id);
+    assert.equal(broadcastStringifyCount - countBeforeSettle, 1, "broadcastPaneState must serialize once for K clients");
+    const stateFrames = clients.map((c, i) => c.socket.writes[writesBeforeSettle[i]]);
+    for (let i = 1; i < K; i += 1) {
+      assert.strictEqual(stateFrames[i], stateFrames[0], "All clients must receive the exact shared state frame Buffer");
+    }
+    assert.equal(JSON.parse(decodeServerTextFrame(stateFrames[0])).type, "state");
+
+    // 3. Restart broadcast (restartPane banner + state)
+    const countBeforeRestart = broadcastStringifyCount;
+    const writesBeforeRestart = clients.map((c) => c.socket.writes.length);
+    await pty.restartPane(pane.id);
+    // Restart emits at least banner ("data") + state ("state"), each serialized once (not K times).
+    const restartDelta = clients[0].socket.writes.length - writesBeforeRestart[0];
+    assert.ok(restartDelta >= 2, "Expected restart banner and state frames");
+    for (let offset = 0; offset < restartDelta; offset += 1) {
+      const ref = clients[0].socket.writes[writesBeforeRestart[0] + offset];
+      for (let i = 1; i < K; i += 1) {
+        assert.strictEqual(
+          clients[i].socket.writes[writesBeforeRestart[i] + offset],
+          ref,
+          "All clients must share the exact same Buffer on restart broadcasts",
+        );
+      }
+    }
+    assert.equal(
+      broadcastStringifyCount - countBeforeRestart,
+      restartDelta,
+      "Each broadcast during restartPane must serialize exactly once",
+    );
+
+    // 4. Exit broadcast (finishPane)
+    const countBeforeExit = broadcastStringifyCount;
+    const writesBeforeExit = clients.map((c) => c.socket.writes.length);
+    pty.writeInput(pane.id, "\n");
+    await waitForMsg(0, (m) => m.type === "exit");
+    const exitDelta = clients[0].socket.writes.length - writesBeforeExit[0];
+    assert.ok(exitDelta >= 1);
+    for (let offset = 0; offset < exitDelta; offset += 1) {
+      const ref = clients[0].socket.writes[writesBeforeExit[0] + offset];
+      for (let i = 1; i < K; i += 1) {
+        assert.strictEqual(
+          clients[i].socket.writes[writesBeforeExit[i] + offset],
+          ref,
+          "All clients must share the exact same Buffer on exit/output broadcasts",
+        );
+      }
+    }
+    assert.equal(
+      broadcastStringifyCount - countBeforeExit,
+      exitDelta,
+      "Each broadcast through finishPane must serialize exactly once",
+    );
+
+    // 5. Zero clients attached: skip frame encoding completely.
+    const unattached = await pty.spawnPane({ argv: ["python3", "-u", "-c", "print('NO-CLIENTS', flush=True)"] });
+    const countBeforeZero = broadcastStringifyCount;
+    pty.settlePane(unattached.id);
+    await pty.restartPane(unattached.id);
+    // Wait briefly for the short-lived process to exit with 0 clients attached.
+    for (let i = 0; i < 40 && !pty.getPane(unattached.id)?.exited; i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(
+      broadcastStringifyCount - countBeforeZero,
+      0,
+      "Expected zero pane broadcast serializations when pane.clients.size === 0",
+    );
+    assert.equal(concatCalls, 0, "Expected zero Buffer.concat calls during PTY broadcasts");
+  });
+
+  it("encodes sendFleetEvent once for K clients, prunes closed clients, and replays pre-encoded fleetHistory frames", (t) => {
+    const broadcaster = createFleetEventBroadcaster({ historySize: 128, initialCursor: 1000 });
+    const K = 5;
+    const openClients = Array.from({ length: K }, () => websocketFixture(t));
+    const deadClient = websocketFixture(t);
+    for (const { ws } of openClients) broadcaster.addClient(ws);
+    broadcaster.addClient(deadClient.ws);
+    deadClient.ws.close();
+    assert.equal(deadClient.ws.isOpen(), false);
+
+    let stringifyCalls = 0;
+    const origStringify = JSON.stringify;
+    JSON.stringify = (...args) => {
+      stringifyCalls += 1;
+      return origStringify(...args);
+    };
+    let concatCalls = 0;
+    const origConcat = Buffer.concat;
+    Buffer.concat = (...args) => {
+      concatCalls += 1;
+      return origConcat(...args);
+    };
+    t.after(() => {
+      JSON.stringify = origStringify;
+      Buffer.concat = origConcat;
+    });
+
+    broadcaster.sendFleetEvent({ type: "pane_updated", pane: { id: "p-1", state: "working" } });
+    broadcaster.sendFleetEvent({ type: "pane_updated", pane: { id: "p-1", state: "done" } });
+    broadcaster.sendFleetEvent({ type: "git_pulse", workspace: "/tmp/ws" });
+
+    assert.equal(broadcaster.clients.has(deadClient.ws), false, "Dead client must be pruned from fleetWsClients");
+    assert.equal(broadcaster.clients.size, K);
+    assert.equal(stringifyCalls, 3, "Expected JSON.stringify once per sendFleetEvent regardless of client count");
+    assert.equal(concatCalls, 0, "Expected zero Buffer.concat calls in sendFleetEvent");
+
+    const liveFrames = [1, 2, 3].map((idx) => openClients[0].socket.writes[idx]);
+    for (let c = 1; c < K; c += 1) {
+      for (let i = 0; i < 3; i += 1) {
+        assert.strictEqual(
+          openClients[c].socket.writes[i + 1],
+          liveFrames[i],
+          `Client ${c} event ${i} must share the exact pre-encoded Buffer`,
+        );
+      }
+    }
+    assert.equal(JSON.parse(decodeServerTextFrame(liveFrames[0])).cursor, 1001);
+    assert.equal(JSON.parse(decodeServerTextFrame(liveFrames[2])).cursor, 1003);
+
+    // Cursor replay delivers stored pre-encoded Buffers without re-encoding them.
+    const reconnected = websocketFixture(t);
+    const stringifyBeforeReplay = stringifyCalls;
+    const resumed = broadcaster.replayCursor(reconnected.ws, 1001);
+    assert.equal(resumed, true);
+    assert.equal(
+      stringifyCalls - stringifyBeforeReplay,
+      1,
+      "Cursor replay must only serialize the final 'resumed' envelope, not replayed history frames",
+    );
+    assert.strictEqual(reconnected.socket.writes[1], liveFrames[1]);
+    assert.strictEqual(reconnected.socket.writes[2], liveFrames[2]);
+    assert.deepEqual(JSON.parse(decodeServerTextFrame(reconnected.socket.writes[3])), {
+      type: "resumed",
+      cursor: 1003,
+      replayed: 2,
+    });
+    assert.equal(concatCalls, 0);
+  });
+
+  it("benchmark: 1,000 broadcasts of 16 KiB PTY chunks and fleet events across K = 1, 5, 20 mock sockets", (t) => {
+    const BROADCASTS = 1000;
+    const chunk16k = "0123456789abcdef".repeat(1024); // 16 KiB
+    const clientCounts = [1, 5, 20];
+
+    class SinkSocket extends EventEmitter {
+      writable = true;
+      writableLength = 0;
+      destroyed = false;
+      bytesWritten = 0;
+      lastFrame = null;
+      write(data) {
+        this.bytesWritten += typeof data === "string" ? Buffer.byteLength(data) : data.length;
+        this.lastFrame = data;
+      }
+      end(done) { done?.(); }
+      destroy() {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.emit("close");
+      }
+    }
+
+    function makeClients(k) {
+      const list = [];
+      for (let i = 0; i < k; i += 1) {
+        const socket = new SinkSocket();
+        const ws = acceptWebSocket({ headers: { "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } }, socket);
+        t.after(() => ws.close());
+        list.push({ ws, socket });
+      }
+      return list;
+    }
+
+    // Baseline helper reproducing pre-optimization per-client JSON.stringify + Buffer.from + Buffer.concat.
+    function baselineSendJson(socket, value) {
+      const frame = referenceEncodeTextFrame(JSON.stringify(value));
+      socket.write(frame);
+    }
+
+    const ptyResults = [];
+    for (const k of clientCounts) {
+      const baseClients = makeClients(k);
+      const optClients = makeClients(k);
+
+      const heapBeforeBase = process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
+      const t0Base = performance.now();
+      for (let i = 0; i < BROADCASTS; i += 1) {
+        const msg = { type: "data", data: chunk16k, offset: i * 16384 };
+        for (let c = 0; c < k; c += 1) {
+          baselineSendJson(baseClients[c].socket, msg);
+        }
+      }
+      const baseMs = performance.now() - t0Base;
+      const heapAfterBase = process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
+
+      const heapBeforeOpt = process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
+      const t0Opt = performance.now();
+      for (let i = 0; i < BROADCASTS; i += 1) {
+        const frame = encodeJsonFrame({ type: "data", data: chunk16k, offset: i * 16384 });
+        for (let c = 0; c < k; c += 1) {
+          optClients[c].ws.sendFrame(frame);
+        }
+      }
+      const optMs = performance.now() - t0Opt;
+      const heapAfterOpt = process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
+
+      // Exact wire-frame equivalence check on the last frame.
+      for (let c = 0; c < k; c += 1) {
+        assert.equal(Buffer.compare(optClients[c].socket.lastFrame, baseClients[c].socket.lastFrame), 0);
+        assert.equal(optClients[c].socket.bytesWritten, baseClients[c].socket.bytesWritten);
+      }
+
+      const speedup = baseMs / Math.max(optMs, 0.001);
+      ptyResults.push({ k, baseMs, optMs, speedup });
+      t.diagnostic(
+        `[benchmark flushPaneOutput 1000x16KiB K=${k}] baseline=${baseMs.toFixed(2)}ms (memDelta=${heapAfterBase - heapBeforeBase}B) vs optimized=${optMs.toFixed(2)}ms (memDelta=${heapAfterOpt - heapBeforeOpt}B) speedup=${speedup.toFixed(2)}x`,
+      );
+    }
+
+    // Fleet event broadcast benchmark across K = 1, 5, 20.
+    const fleetPayload = { type: "pane_updated", pane: { id: "pane-1", state: "working", data: "x".repeat(1024) } };
+    for (const k of clientCounts) {
+      const baseClients = makeClients(k);
+      const broadcaster = createFleetEventBroadcaster({ historySize: 128, initialCursor: 1 });
+      const optClients = makeClients(k);
+      for (const { ws } of optClients) broadcaster.addClient(ws);
+
+      const t0Base = performance.now();
+      for (let i = 0; i < BROADCASTS; i += 1) {
+        const text = JSON.stringify({ ...fleetPayload, cursor: i + 2, timestamp: "2026-01-01T00:00:00.000Z" });
+        for (let c = 0; c < k; c += 1) {
+          baseClients[c].socket.write(referenceEncodeTextFrame(text));
+        }
+      }
+      const baseMs = performance.now() - t0Base;
+
+      const t0Opt = performance.now();
+      for (let i = 0; i < BROADCASTS; i += 1) {
+        broadcaster.sendFleetEvent(fleetPayload);
+      }
+      const optMs = performance.now() - t0Opt;
+
+      const speedup = baseMs / Math.max(optMs, 0.001);
+      t.diagnostic(
+        `[benchmark sendFleetEvent 1000x K=${k}] baseline=${baseMs.toFixed(2)}ms vs optimized=${optMs.toFixed(2)}ms speedup=${speedup.toFixed(2)}x`,
+      );
+      if (k >= 5) {
+        assert.ok(
+          optMs < baseMs,
+          `Expected sendFleetEvent speedup at K=${k}: baseline=${baseMs.toFixed(2)}ms, optimized=${optMs.toFixed(2)}ms`,
+        );
+      }
+    }
+
+    // Verify clear speedup for K = 5 and K = 20 on 16 KiB PTY broadcasts.
+    const k5 = ptyResults.find((r) => r.k === 5);
+    const k20 = ptyResults.find((r) => r.k === 20);
+    assert.ok(k5.speedup > 2, `Expected >2x speedup at K=5, got ${k5.speedup.toFixed(2)}x`);
+    assert.ok(k20.speedup > 5, `Expected >5x speedup at K=20, got ${k20.speedup.toFixed(2)}x`);
+  });
+});
+
+describe("File search index precomputation, top-K selection, streaming git ls-files, and benchmark", () => {
+  function baselineSearchFiles(rawFiles, query, maxItems) {
+    const q = String(query ?? "").trim().toLowerCase();
+    const scored = [];
+    for (const file of rawFiles) {
+      const lower = file.toLowerCase();
+      const base = lower.split("/").pop() ?? lower;
+      let score = -1;
+      if (base === q) score = 1000;
+      else if (base.startsWith(q)) score = 700 - base.length;
+      else if (base.includes(q)) score = 500 - base.length;
+      else if (lower.includes(q)) score = 300 - lower.length;
+      else {
+        let qi = 0;
+        for (let i = 0; i < lower.length && qi < q.length; i += 1) {
+          if (lower[i] === q[qi]) qi += 1;
+        }
+        if (qi === q.length) score = 100 - lower.length;
+      }
+      if (score >= 0) scored.push({ file, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
+    return {
+      files: scored.slice(0, maxItems).map((s) => s.file),
+      total: scored.length,
+      truncated: scored.length > maxItems,
+    };
+  }
+
+  it("matches original full-sort ranking identically on mixed-case, Unicode, tie-broken, and edge-case paths", () => {
+    const rawFiles = [
+      "service",
+      "Service",
+      "src/Service.ts",
+      "src/service.ts",
+      "server/git/service.mjs",
+      "server/api/Service.mjs",
+      "server/beta/service.mjs",
+      "server/alpha/service.mjs",
+      "src/components/ServiceCard.tsx",
+      "src/components/MyService.tsx",
+      "src/services/index.ts",
+      "docs/报告.md",
+      "docs/季度报告/汇总.md",
+      "docs/报告/Index.md",
+      "src/café/Index.tsx",
+      "src/cafe/index.tsx",
+      "src/Äpfel/Service.ts",
+      "src/apfel/service.ts",
+      "a/b/c/s_r_v_c.txt",
+      "very/long/" + "nested/".repeat(16) + "s_e_r_v_i_c_e.txt",
+      "very/long/" + "nested/".repeat(16) + "service-match.txt",
+      "README.md",
+      "package.json",
+    ];
+    const entries = rawFiles.map(toSearchEntry);
+    const queries = ["service", "s", "sr", "报告", "index", "cafe", "café", "apf", "svc", "nonexistent"];
+    const limits = [1, 2, 5, 10, 60];
+
+    for (const query of queries) {
+      for (const limit of limits) {
+        const expected = baselineSearchFiles(rawFiles, query, limit);
+        const actual = selectTopSearchMatches(entries, query.trim().toLowerCase(), limit);
+        assert.deepEqual(
+          actual,
+          expected,
+          `Parity mismatch for query=${JSON.stringify(query)} limit=${limit}`,
+        );
+      }
+    }
+  });
+
+  it("decodes NUL-delimited UTF-8 paths across arbitrary chunk boundaries", () => {
+    const expected = [
+      "src/service.mjs",
+      "docs/季度报告/汇总.md",
+      "src/🚀/launch.ts",
+      "packages/café/über.tsx",
+      "trailing-without-nul.txt",
+    ];
+    const payload = Buffer.from(
+      `${expected[0]}\0${expected[1]}\0${expected[2]}\0\0${expected[3]}\0${expected[4]}`,
+      "utf8",
+    );
+
+    for (const chunkSize of [1, 2, 3, 5, 7, 16, payload.length]) {
+      const decoded = [];
+      const decoder = createNulPathDecoder((file) => decoded.push(file));
+      for (let offset = 0; offset < payload.length; offset += chunkSize) {
+        decoder.push(payload.subarray(offset, offset + chunkSize));
+      }
+      decoder.flush();
+      assert.deepEqual(decoded, expected, `Chunk size ${chunkSize} failed`);
+    }
+  });
+
+  it("streams git ls-files output past 2 MiB (40,000 files) without falling back to 2,500-file walk", async (t) => {
+    const { launchWorkspace: rootPath, gitService: service } = await workspaceFixture(t, { repo: true });
+    const emptyBlob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: rootPath,
+      input: "",
+      encoding: "utf8",
+    }).trim();
+
+    const FILE_COUNT = 40_000;
+    const lines = new Array(FILE_COUNT);
+    let expectedStdoutBytes = 0;
+    for (let i = 0; i < FILE_COUNT; i += 1) {
+      const pkg = String(i % 100).padStart(3, "0");
+      const feat = String(Math.floor(i / 100) % 50).padStart(2, "0");
+      const rel = `packages/pkg-${pkg}/src/components/feature-${feat}/service-${String(i).padStart(5, "0")}.ts`;
+      lines[i] = `100644 ${emptyBlob}\t${rel}`;
+      expectedStdoutBytes += Buffer.byteLength(rel, "utf8") + 1;
+    }
+    assert.ok(
+      expectedStdoutBytes > 2 * 1024 * 1024,
+      `Expected >2 MiB git ls-files stdout, got ${expectedStdoutBytes} bytes`,
+    );
+
+    execFileSync("git", ["update-index", "--index-info"], {
+      cwd: rootPath,
+      input: `${lines.join("\n")}\n`,
+    });
+
+    const emptyQueryRes = await service.searchFiles({ rootPath, query: "", limit: 60 });
+    assert.equal(emptyQueryRes.total, FILE_COUNT + 1);
+    assert.equal(emptyQueryRes.files.length, 60);
+    assert.equal(emptyQueryRes.truncated, true);
+    assert.equal(typeof emptyQueryRes.indexVersion, "number");
+
+    const exactRes = await service.searchFiles({ rootPath, query: "service-39999.ts", limit: 10 });
+    assert.equal(exactRes.total, 1);
+    assert.equal(exactRes.truncated, false);
+    assert.equal(exactRes.files.length, 1);
+    assert.ok(exactRes.files[0].endsWith("/service-39999.ts"));
+
+    const broadRes = await service.searchFiles({ rootPath, query: "service", limit: 60 });
+    assert.equal(broadRes.total, FILE_COUNT);
+    assert.equal(broadRes.files.length, 60);
+    assert.equal(broadRes.truncated, true);
+  });
+
+  it("preserves readdir fallback for non-Git roots and avoids fallback on empty Git repos", async (t) => {
+    const nonGit = await workspaceFixture(t, { repo: false });
+    await mkdir(join(nonGit.launchWorkspace, "nested"), { recursive: true });
+    await writeFile(join(nonGit.launchWorkspace, "nested", "plain.txt"), "hi");
+    const nonGitRes = await nonGit.gitService.searchFiles({ rootPath: nonGit.launchWorkspace, query: "plain" });
+    assert.deepEqual(nonGitRes.files, ["nested/plain.txt"]);
+    assert.equal(nonGitRes.total, 1);
+
+    const emptyGit = await workspaceFixture(t, { repo: true });
+    execFileSync("git", ["rm", "-f", "tracked.txt"], { cwd: emptyGit.launchWorkspace });
+    await writeFile(join(emptyGit.launchWorkspace, ".gitignore"), "ignored.txt\n.gitignore\n");
+    await writeFile(join(emptyGit.launchWorkspace, "ignored.txt"), "secret");
+    const emptyGitRes = await emptyGit.gitService.searchFiles({ rootPath: emptyGit.launchWorkspace, query: "" });
+    assert.deepEqual(emptyGitRes.files, []);
+    assert.equal(emptyGitRes.total, 0);
+  });
+
+  it("benchmark: 30,000-file top-K search latency vs baseline full sort", (t) => {
+    const FILE_COUNT = 30_000;
+    const dirs = [
+      "src/components",
+      "src/hooks",
+      "src/utils",
+      "src/pages",
+      "server/git",
+      "server/pty",
+      "server/routes",
+      "packages/core/src",
+      "packages/ui/components",
+      "scripts/tools",
+    ];
+    const stems = [
+      "service",
+      "component",
+      "search",
+      "store",
+      "controller",
+      "renderer",
+      "adapter",
+      "helper",
+      "dialog",
+      "panel",
+    ];
+    const exts = [".ts", ".tsx", ".mjs", ".css", ".json"];
+    const rawFiles = new Array(FILE_COUNT);
+    for (let i = 0; i < FILE_COUNT; i += 1) {
+      const dir = dirs[i % dirs.length];
+      const mod = String(Math.floor(i / 100)).padStart(3, "0");
+      const stem = stems[(i * 7) % stems.length];
+      const ext = exts[i % exts.length];
+      rawFiles[i] = `${dir}/mod-${mod}/${stem}-${i}${ext}`;
+    }
+    const entries = rawFiles.map(toSearchEntry);
+    const queries = ["s", "sr", "comp", "service"];
+    const LIMIT = 60;
+    const RUNS = 9;
+
+    const median = (values) => {
+      const sorted = [...values].sort((a, b) => a - b);
+      return sorted[Math.floor(sorted.length / 2)];
+    };
+
+    // Warm up JIT for both implementations
+    for (const q of queries) {
+      baselineSearchFiles(rawFiles, q, LIMIT);
+      selectTopSearchMatches(entries, q, LIMIT);
+    }
+
+    for (const q of queries) {
+      const baselineTimes = [];
+      const optimizedTimes = [];
+      let baselineOut;
+      let optimizedOut;
+      for (let r = 0; r < RUNS; r += 1) {
+        const t0 = performance.now();
+        baselineOut = baselineSearchFiles(rawFiles, q, LIMIT);
+        baselineTimes.push(performance.now() - t0);
+
+        const t1 = performance.now();
+        optimizedOut = selectTopSearchMatches(entries, q, LIMIT);
+        optimizedTimes.push(performance.now() - t1);
+      }
+      assert.deepEqual(optimizedOut, baselineOut, `Benchmark parity mismatch for query=${q}`);
+      const baseMed = median(baselineTimes);
+      const optMed = median(optimizedTimes);
+      t.diagnostic(
+        `[benchmark file-search 30k] query=${JSON.stringify(q)} total=${optimizedOut.total}: baseline=${baseMed.toFixed(2)}ms vs optimized=${optMed.toFixed(2)}ms (${(baseMed / Math.max(optMed, 0.01)).toFixed(1)}x)`,
+      );
+      assert.ok(
+        optMed < 10,
+        `Expected single-digit ms median for query=${JSON.stringify(q)}, got ${optMed.toFixed(2)}ms`,
+      );
+      assert.ok(
+        optMed < baseMed,
+        `Expected optimized (${optMed.toFixed(2)}ms) faster than baseline (${baseMed.toFixed(2)}ms) for query=${JSON.stringify(q)}`,
+      );
+    }
   });
 });

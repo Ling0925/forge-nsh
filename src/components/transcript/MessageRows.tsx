@@ -22,6 +22,7 @@ import {
   activeStatus,
   activeThreadMeta,
   activeWorking,
+  canHover,
   composerText,
   connectionState,
   focusComposer,
@@ -34,7 +35,7 @@ import {
   showLiveWorking,
   workspace,
 } from "../../store";
-import { focusRingClass, intentRevealClass, markdownClasses, motionClasses, textClasses } from "../../theme";
+import { focusRingClass, intentRevealClassFor, markdownClasses, motionClasses, textClasses } from "../../theme";
 import { showToast } from "../../toast";
 import {
   type AssistantTranscriptItem,
@@ -340,7 +341,7 @@ export function UserMessageRow(props: { item: UserTranscriptItem }) {
           <Badge tone="neutral" label={`${props.item.attachments} 个附件`} />
         </If>
       </View>
-      <View class={`min-h-8 flex-row items-center justify-end gap-1.5 ${isRegular() ? intentRevealClass : ""}`}>
+      <View class={`min-h-8 flex-row items-center justify-end gap-1.5 ${intentRevealClassFor(canHover())}`}>
         <If when={props.item.timestamp !== undefined}>
           <Text class={`${textClasses.stat} text-dim-foreground`}>
             {formatTime(props.item.timestamp)}
@@ -609,7 +610,7 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
           </View>
         </If>
         <If when={!isLive()}>
-          <View class={`flex-row items-center gap-0.5 ${isRegular() ? intentRevealClass : ""}`}>
+          <View class={`flex-row items-center gap-0.5 ${intentRevealClassFor(canHover())}`}>
             <CopyButton text={props.item.text} accessibilityLabel="复制回复" />
             <If when={!isBot() && activeSessionId() !== undefined && props.item.retryInput !== undefined}>
               <Button

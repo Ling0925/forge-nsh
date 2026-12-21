@@ -1,4 +1,5 @@
 import { createMotion, horizontalSizeClass, type KeyEvent, Text, View } from "nsh";
+import { resolveToastHostTopClass } from "../shell-layout";
 import { elevatedShadow } from "../theme";
 import { dismissToast, pauseToast, resumeToast, toasts, type ToastItem, type ToastTone } from "../toast";
 import { Button, Icon, type IconName, type IconTone } from "../ui";
@@ -73,8 +74,14 @@ function ToastRow(props: { item: ToastItem }) {
             onFocus={handleControlFocus}
             onBlur={handleControlBlur}
             onPress={() => {
-              props.item.onAction?.();
-              dismissToast(props.item.id);
+              const result = props.item.onAction?.();
+              if (result && typeof (result as Promise<unknown>).then === "function") {
+                void (result as Promise<unknown>).then((outcome) => {
+                  if (outcome !== false) dismissToast(props.item.id);
+                });
+              } else if (result !== false) {
+                dismissToast(props.item.id);
+              }
             }}
           />
         </If>
@@ -93,14 +100,20 @@ function ToastRow(props: { item: ToastItem }) {
   );
 }
 
-export function ToastHost() {
+export function ToastHost(props: { bannerVisible?: boolean; settingsOpen?: boolean }) {
   const isRegular = () => horizontalSizeClass() === "regular";
+  const topClass = () =>
+    resolveToastHostTopClass({
+      isRegular: isRegular(),
+      bannerVisible: Boolean(props.bannerVisible),
+      settingsOpen: Boolean(props.settingsOpen),
+    });
   return (
     <View
       role="status"
       accessibilityLabel="通知"
-      class={`pointer-events-none fixed z-40 gap-2 ${
-        isRegular() ? "top-14 right-5 max-w-[380px]" : "top-14 left-3 right-3"
+      class={`pointer-events-none fixed z-40 gap-2 ${topClass()} ${
+        isRegular() ? "right-5 max-w-[380px]" : "left-3 right-3"
       }`}
     >
       <Each of={toasts()} key={(item) => item.id}>

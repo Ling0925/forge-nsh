@@ -5,6 +5,7 @@ import { Head } from "nsh/web";
 import { CenterHeader } from "./src/components/CenterHeader";
 import { CommandPalette } from "./src/components/CommandPalette";
 import { Composer } from "./src/components/Composer";
+import { ConnectionBanner } from "./src/components/ConnectionBanner";
 import { RenameThreadDialog, WorkspaceBrowserDialog } from "./src/components/Dialogs";
 import { Inspector } from "./src/components/Inspector";
 import { NewThreadDialog } from "./src/components/NewThreadDialog";
@@ -18,10 +19,11 @@ import { Sidebar } from "./src/components/Sidebar";
 import { TerminalDock } from "./src/components/terminal/TerminalDock";
 import { ToastHost } from "./src/components/ToastHost";
 import { Transcript } from "./src/components/Transcript";
-import { resolveWorkbenchLayout } from "./src/header-model";
+import { resolveEffectiveStageMode, resolveWorkbenchLayout } from "./src/header-model";
+import { shouldShowConnectionBanner } from "./src/shell-layout";
 import {
-  authChecked,
-  authState,
+  authError,
+  authPhase,
   gitPulseTick,
   holdPairingGate,
   lastGitPulse,
@@ -49,6 +51,7 @@ import {
   boot,
   closeAllModals,
   commandPaletteOpen,
+  connectionState,
   dismissAllBlockedNotices,
   fleetCounts,
   focusComposer,
@@ -80,19 +83,19 @@ import {
   visibleSessions,
   workspace,
 } from "./src/store";
-import { focusRingClass, motionClasses, resizeHandleClass, resizeHandleThumbClass } from "./src/theme";
-import { applyDocumentLanguage, Button, focusLandmarkTarget, ModalDrawer, StatusMessage, TabPanel } from "./src/ui";
+import { elevatedShadow, focusRingClass, motionClasses, resizeHandleClass, resizeHandleThumbClass } from "./src/theme";
+import { applyDocumentLanguage, Button, focusLandmarkTarget, Heading, Icon, ModalDrawer, StatusMessage, TabPanel } from "./src/ui";
 
 function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
   const layout = () => resolveWorkbenchLayout(viewportWidth(), horizontalSizeClass());
   const isCompact = () => !layout().dockSidebar;
   const dockInspector = () => layout().dockInspector;
-  const effectiveStage = () => {
-    if (isPtyThread(activeSessionId())) return "terminal";
-    const mode = stageMode();
-    if (horizontalSizeClass() !== "regular" && mode === "split") return "terminal";
-    return mode;
-  };
+  const effectiveStage = () =>
+    resolveEffectiveStageMode({
+      stageMode: stageMode(),
+      isRegular: horizontalSizeClass() === "regular",
+      isPtyThread: isPtyThread(activeSessionId()),
+    });
   const activeDismissableBlocked = () =>
     activeAttention()?.state === "blocked" && activeAttention()?.dismissable === true;
 
@@ -233,7 +236,8 @@ function Workbench() {
   const toggleTerminalDock = () => {
     const mode = stageMode();
     if (mode === "chat") {
-      setStageMode("split");
+      const targetMode = isRegular() ? "split" : "terminal";
+      setStageMode(targetMode);
       const tid = activeSessionId();
       if (panesForThread(tid).length === 0) {
         void spawnThreadPane({
@@ -241,7 +245,7 @@ function Workbench() {
           workspace: activeThreadMeta()?.repoRoot || currentCwd(),
           cwd: currentCwd(),
           preset: "shell",
-          openMode: "split",
+          openMode: targetMode,
         });
       }
     } else {
@@ -347,7 +351,12 @@ function Workbench() {
       else openPendingBoard();
     },
     "mod+l": () => {
-      if (stageMode() === "terminal" && !isPtyThread(activeSessionId())) {
+      const effective = resolveEffectiveStageMode({
+        stageMode: stageMode(),
+        isRegular: isRegular(),
+        isPtyThread: isPtyThread(activeSessionId()),
+      });
+      if (effective === "terminal" && !isPtyThread(activeSessionId())) {
         setStageMode(isRegular() ? "split" : "chat");
       }
       focusComposer();
@@ -531,7 +540,57 @@ function Workbench() {
       <WorkspaceBrowserDialog />
       <RenameThreadDialog />
       <PendingBoardDialog />
-      <ToastHost />
+    </View>
+  );
+}
+
+function BootLoadingShell() {
+  return (
+    <View
+      role="main"
+      accessibilityLabel="正在检查访问状态"
+      class="h-full w-full items-center justify-center bg-background px-4 py-6"
+    >
+      <View class="items-center gap-3">
+        <Icon name="shield" size="lg" tone="muted" />
+        <Text class="text-[13px] leading-5 text-muted-foreground" role="status">
+          正在检查访问状态…
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function BootErrorShell() {
+  const isRegular = () => horizontalSizeClass() === "regular";
+
+  return (
+    <View
+      role="main"
+      accessibilityLabel="无法验证访问状态"
+      class={`h-full w-full items-center justify-center bg-background ${isRegular() ? "p-6" : "px-3 py-4"}`}
+    >
+      <View
+        class={`w-full max-w-[400px] gap-5 rounded-(--radius-2xl) border border-border bg-surface-overlay ${isRegular() ? "p-8" : "px-4 py-5"}`}
+        style={{ boxShadow: elevatedShadow() }}
+      >
+        <View class="items-center gap-3">
+          <Icon name="alert" size="lg" tone="danger" />
+          <Heading level={1} variant="heading" style={{ textAlign: "center" }}>
+            无法验证访问状态
+          </Heading>
+          <Text class="text-[13px] leading-5 text-muted-foreground" role="alert" style={{ textAlign: "center" }}>
+            {authError() ?? "请检查网络连接或服务端状态后重试"}
+          </Text>
+        </View>
+        <Button
+          variant="primary"
+          size="md"
+          icon="refresh"
+          label="重试连接"
+          onPress={() => void boot()}
+        />
+      </View>
     </View>
   );
 }
@@ -541,7 +600,7 @@ function App() {
   applyDocumentLanguage("zh-CN");
   // Components run once in NSH; boot is idempotent and owned by the store.
   queueMicrotask(() => void boot());
-  const needsPairing = () => authChecked() && authState().required && !authState().authenticated && !holdPairingGate();
+  const needsPairing = () => authPhase() === "pairing_required" && !holdPairingGate();
 
   let prevBlocked = 0;
   effect(() => {
@@ -567,6 +626,16 @@ function App() {
     return "Forge NSH";
   };
 
+  const inAuthenticatedShell = () =>
+    authPhase() !== "checking" && authPhase() !== "error" && !needsPairing();
+
+  const bannerVisible = () =>
+    inAuthenticatedShell() &&
+    shouldShowConnectionBanner({
+      connectionState: connectionState(),
+      needsPairing: needsPairing(),
+    });
+
   return (
     <View
       class="h-full w-full overflow-hidden bg-background"
@@ -574,15 +643,38 @@ function App() {
     >
       <Head title={pageTitle()} />
       <If
-        when={needsPairing()}
+        when={authPhase() === "checking"}
         else={(
-          <If when={settingsOpen()} else={<Workbench />}>
-            <SettingsScreen />
+          <If
+            when={authPhase() === "error"}
+            else={(
+              <If
+                when={needsPairing()}
+                else={(
+                  <View class="h-full w-full flex-col overflow-hidden bg-background">
+                    <ConnectionBanner needsPairing={needsPairing()} />
+                    <View class="min-h-0 flex-1 overflow-hidden">
+                      <If when={settingsOpen()} else={<Workbench />}>
+                        <SettingsScreen />
+                      </If>
+                    </View>
+                  </View>
+                )}
+              >
+                <PairingScreen />
+              </If>
+            )}
+          >
+            <BootErrorShell />
           </If>
         )}
       >
-        <PairingScreen />
+        <BootLoadingShell />
       </If>
+      <ToastHost
+        bannerVisible={bannerVisible()}
+        settingsOpen={inAuthenticatedShell() && settingsOpen()}
+      />
     </View>
   );
 }

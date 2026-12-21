@@ -655,6 +655,160 @@ describe("UI primitives sizing, focus rings, and keyboard handling", () => {
     );
   });
 
+  it("CascadeMenu exposes menu ARIA state, preserves keyboard index on pointer leave, syncs onFocus, and gates hover submenu autofocus", async () => {
+    const [menuModel, comboboxModel, menuSrc] = await Promise.all([
+      import("../src/ui/menu-model.ts"),
+      import("../src/ui/combobox-model.ts"),
+      readFile(join(REPO_ROOT, "src/ui/menu.tsx"), "utf8"),
+    ]);
+
+    // 1. Pure ARIA prop builders for root trigger and submenu parent rows.
+    assert.deepEqual(menuModel.buildMenuTriggerAriaProps(false), {
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+    });
+    assert.deepEqual(menuModel.buildMenuTriggerAriaProps(true), {
+      "aria-haspopup": "menu",
+      "aria-expanded": "true",
+    });
+    assert.deepEqual(menuModel.buildMenuItemAriaProps(false, false), {
+      role: "menuitem",
+    });
+    assert.deepEqual(menuModel.buildMenuItemAriaProps(true, false), {
+      role: "menuitem",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+    });
+    assert.deepEqual(menuModel.buildMenuItemAriaProps(true, true), {
+      role: "menuitem",
+      "aria-haspopup": "menu",
+      "aria-expanded": "true",
+    });
+
+    // 2. Pointer leave clears pointerIndex without resetting keyboard activeIndex; onFocus updates activeIndex.
+    const items = [
+      { id: "a" },
+      { id: "b", disabled: true },
+      { id: "c", children: [{ id: "c-1" }] },
+      { id: "d" },
+    ];
+    const state = menuModel.createMenuPanelFocusState();
+    menuModel.applyMenuRowFocus(state, 0);
+    assert.equal(state.activeIndex, 0);
+    menuModel.applyMenuRowEnter(state, 2);
+    assert.equal(state.pointerIndex, 2);
+    assert.equal(state.activeIndex, 2);
+    menuModel.applyMenuRowLeave(state, 2);
+    assert.equal(state.pointerIndex, null);
+    assert.equal(state.activeIndex, 2);
+    assert.equal(menuModel.resolveMenuArrowTarget(items, state.activeIndex, "ArrowDown"), 3);
+
+    // 3. Hover open keeps submenuFocusOnOpen=false, keyboard open sets submenuFocusOnOpen=true.
+    menuModel.applyMenuOpenSubmenu(state, 2, false);
+    assert.equal(state.openIndex, 2);
+    assert.equal(state.submenuFocusOnOpen, false);
+    menuModel.applyMenuOpenSubmenu(state, 2, true);
+    assert.equal(state.submenuFocusOnOpen, true);
+    assert.equal(menuModel.applyMenuCloseSubmenu(state), 2);
+    assert.equal(state.openIndex, null);
+    assert.equal(state.submenuFocusOnOpen, false);
+
+    // 4. DOM bridge syncs aria-haspopup/aria-expanded on trigger and direct submenu items only.
+    const makeEl = (tag, initAttrs = {}) => {
+      const attrs = new Map(Object.entries(initAttrs));
+      return {
+        tagName: tag,
+        attrs,
+        getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+        setAttribute(name, value) { attrs.set(name, String(value)); },
+        removeAttribute(name) { attrs.delete(name); },
+      };
+    };
+    const triggerBtn = makeEl("BUTTON");
+    const item0 = makeEl("BUTTON", { role: "menuitem" });
+    const item1 = makeEl("BUTTON", { role: "menuitem" });
+    const nestedChild = makeEl("BUTTON", { role: "menuitem" });
+    const nestedMenu = makeEl("DIV", { role: "menu" });
+    const panelEl = {
+      ...makeEl("DIV", { role: "menu" }),
+      querySelectorAll(sel) {
+        return sel === '[role="menuitem"]' ? [item0, item1, nestedChild] : [];
+      },
+    };
+    item0.closest = () => panelEl;
+    item1.closest = () => panelEl;
+    nestedChild.closest = () => nestedMenu;
+    const mockDoc = {
+      querySelector(sel) {
+        if (sel === '[data-testid="menu-trigger-host"]') return { querySelector: () => triggerBtn };
+        if (sel === '[data-testid="menu-panel-host"]') return panelEl;
+        return null;
+      },
+    };
+
+    assert.equal(
+      comboboxModel.syncMenuTriggerDom({ triggerHostId: "menu-trigger-host", open: false, globals: { document: mockDoc } }),
+      true,
+    );
+    assert.equal(triggerBtn.getAttribute("aria-haspopup"), "menu");
+    assert.equal(triggerBtn.getAttribute("aria-expanded"), "false");
+
+    assert.equal(
+      comboboxModel.syncMenuTriggerDom({ triggerHostId: "menu-trigger-host", open: true, globals: { document: mockDoc } }),
+      true,
+    );
+    assert.equal(triggerBtn.getAttribute("aria-expanded"), "true");
+
+    const syncedCount = comboboxModel.syncMenuPanelItemsDom({
+      panelTestId: "menu-panel-host",
+      items: [
+        { hasChildren: false, isOpen: false },
+        { hasChildren: true, isOpen: true },
+      ],
+      globals: { document: mockDoc },
+    });
+    assert.equal(syncedCount, 2);
+    assert.equal(item0.getAttribute("aria-haspopup"), null);
+    assert.equal(item1.getAttribute("aria-haspopup"), "menu");
+    assert.equal(item1.getAttribute("aria-expanded"), "true");
+    assert.equal(nestedChild.getAttribute("aria-haspopup"), null);
+
+    // 5. Source wiring checks in src/ui/menu.tsx.
+    assert.match(menuSrc, /syncMenuTriggerDom\(/);
+    assert.match(menuSrc, /syncMenuPanelItemsDom\(/);
+    assert.match(menuSrc, /onFocus=\{\(\) => handleRowFocus\(index\(\)\)\}/);
+    assert.match(menuSrc, /autoFocusFirst=\{submenuFocusOnOpen\(\)\}/);
+    assert.match(menuSrc, /openSubmenu\(index, false\)/);
+    assert.match(menuSrc, /openSubmenu\(idx, true\)/);
+    assert.doesNotMatch(menuSrc, /hoveredIndex\.set\(null\)/);
+  });
+
+  it("shared combobox primitive is exported and adopted by CommandPalette, QuickOpenDialog, and Composer", async () => {
+    const [uiIndexSrc, paletteSrc, quickOpenSrc, composerSrc] = await Promise.all([
+      readFile(join(REPO_ROOT, "src/ui/index.ts"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/QuickOpenDialog.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8"),
+    ]);
+
+    assert.match(uiIndexSrc, /export\s*\{[\s\S]*\bcreateCombobox\b[\s\S]*\}\s*from\s*"\.\/combobox"/);
+    assert.match(paletteSrc, /createCombobox\("command-palette"\)/);
+    assert.match(paletteSrc, /testID=\{combobox\.inputHostId\}/);
+    assert.match(paletteSrc, /testID=\{combobox\.listboxHostId\}/);
+
+    assert.match(quickOpenSrc, /createCombobox\("quick-open"\)/);
+    assert.match(quickOpenSrc, /role="listbox"/);
+    assert.match(quickOpenSrc, /<BaseButton[\s\S]*?role="option"/);
+    // Secondary "@ 引用" button must stay outside the role="option" BaseButton.
+    const optionEnd = quickOpenSrc.indexOf("</BaseButton>", quickOpenSrc.indexOf('role="option"'));
+    const citeIdx = quickOpenSrc.indexOf('label="@ 引用"');
+    assert.ok(optionEnd > 0 && citeIdx > optionEnd, 'QuickOpenDialog "@ 引用" button must remain outside role="option"');
+
+    assert.match(composerSrc, /createCombobox\("composer-slash"\)/);
+    assert.match(composerSrc, /createCombobox\("composer-mention"\)/);
+    assert.match(composerSrc, /scheduleMultiTrayComboboxSync\(/);
+  });
+
   it("Checkbox uses rounded-[4px] square indicator without altering global radius-sm token", async () => {
     const checkboxSrc = await readFile(join(REPO_ROOT, "src/ui/checkbox.tsx"), "utf8");
     assert.match(checkboxSrc, /indicatorClass="size-4 items-center justify-center rounded-\[4px\]/);
@@ -5235,5 +5389,160 @@ describe("Decouple tool-loop refreshes and coalesce session summary updates", ()
     }
   });
 });
+
+describe("Compact terminal input, stage mode, and dialog scroll", () => {
+  it("resolves effective stage mode across compact toggles, desktop-to-compact resizes, and PTY threads", async () => {
+    const mod = await import("../src/header-model.ts");
+
+    // Regular desktop preserves chat, split, and terminal.
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "chat", isRegular: true }), "chat");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "split", isRegular: true }), "split");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "terminal", isRegular: true }), "terminal");
+
+    // Compact viewports map split -> terminal (e.g. resizing from desktop split down to compact).
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "chat", isRegular: false }), "chat");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "split", isRegular: false }), "terminal");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "terminal", isRegular: false }), "terminal");
+
+    // PTY threads always resolve to terminal regardless of viewport size or stored stageMode.
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "chat", isRegular: true, isPtyThread: true }), "terminal");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "split", isRegular: true, isPtyThread: true }), "terminal");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "chat", isRegular: false, isPtyThread: true }), "terminal");
+    assert.equal(mod.resolveEffectiveStageMode({ stageMode: "split", isRegular: false, isPtyThread: true }), "terminal");
+  });
+
+  it("preserves mobile drafts when disconnected and clears them only after a confirmed send", async () => {
+    const mod = await import("../src/header-model.ts");
+
+    assert.deepEqual(mod.resolveMobileDraftSubmission("npm test", false), {
+      nextDraft: "npm test",
+      sent: false,
+    });
+    assert.deepEqual(mod.resolveMobileDraftSubmission("npm test", true), {
+      nextDraft: "",
+      sent: true,
+    });
+    assert.deepEqual(mod.resolveMobileDraftSubmission("", false), {
+      nextDraft: "",
+      sent: false,
+    });
+    assert.deepEqual(mod.resolveMobileDraftSubmission("", true), {
+      nextDraft: "",
+      sent: true,
+    });
+  });
+
+  it("clamps dialog keyboard scroll-into-view offsets only when the active row leaves the viewport", async () => {
+    const mod = await import("../src/header-model.ts");
+
+    // Row already fully inside visible viewport -> no scroll needed.
+    assert.equal(
+      mod.computeScrollIntoViewOffset({
+        itemTop: 40,
+        itemHeight: 36,
+        scrollOffsetY: 0,
+        viewportHeight: 200,
+        padding: 4,
+      }),
+      undefined,
+    );
+
+    // Row below visible viewport -> minimal downward scroll.
+    assert.equal(
+      mod.computeScrollIntoViewOffset({
+        itemTop: 220,
+        itemHeight: 36,
+        scrollOffsetY: 0,
+        viewportHeight: 200,
+        padding: 4,
+      }),
+      60,
+    );
+
+    // Row above visible viewport -> minimal upward scroll.
+    assert.equal(
+      mod.computeScrollIntoViewOffset({
+        itemTop: 40,
+        itemHeight: 36,
+        scrollOffsetY: 120,
+        viewportHeight: 200,
+        padding: 4,
+      }),
+      36,
+    );
+
+    // Top-most row clamps to 0; when already at 0, returns undefined to avoid redundant scrollTo.
+    assert.equal(
+      mod.computeScrollIntoViewOffset({
+        itemTop: 0,
+        itemHeight: 36,
+        scrollOffsetY: 80,
+        viewportHeight: 200,
+        padding: 4,
+      }),
+      0,
+    );
+    assert.equal(
+      mod.computeScrollIntoViewOffset({
+        itemTop: 0,
+        itemHeight: 36,
+        scrollOffsetY: 0,
+        viewportHeight: 200,
+        padding: 4,
+      }),
+      undefined,
+    );
+
+    // Invalid/zero viewport height is a safe no-op.
+    assert.equal(
+      mod.computeScrollIntoViewOffset({
+        itemTop: 120,
+        itemHeight: 36,
+        scrollOffsetY: 0,
+        viewportHeight: 0,
+        padding: 4,
+      }),
+      undefined,
+    );
+  });
+
+  it("wires compact terminal guards, unified stage mode resolution, and keyboard-only dialog scroll", async () => {
+    const [terminalPaneSrc, appSrc, sidebarSrc, composerSrc, commandPaletteSrc, quickOpenSrc] = await Promise.all([
+      readFile(join(REPO_ROOT, "src/components/terminal/TerminalPane.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "App.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/QuickOpenDialog.tsx"), "utf8"),
+    ]);
+
+    // TerminalPane: sendRaw returns boolean, submitMobileDraft preserves draft on failure, send button disables when disconnected, compact reconnect banner renders.
+    assert.match(terminalPaneSrc, /const sendRaw = \(data: string\): boolean =>/);
+    assert.match(terminalPaneSrc, /resolveMobileDraftSubmission\(value,\s*sent\)/);
+    assert.match(terminalPaneSrc, /disabled=\{!connected\(\)\}/);
+    assert.match(terminalPaneSrc, /props\.compactHeader === true && !connected\(\) && pane\(\)\?\.exited !== true/);
+    assert.match(terminalPaneSrc, /resolveEffectiveStageMode\(/);
+
+    // Unified compact stage mode across App, Sidebar, Composer, and CommandPalette.
+    assert.match(appSrc, /resolveEffectiveStageMode\(/);
+    assert.match(appSrc, /const targetMode = isRegular\(\) \? "split" : "terminal";/);
+    assert.match(sidebarSrc, /resolveEffectiveStageMode\(/);
+    assert.match(composerSrc, /case "term":[\s\S]{0,160}isRegular\(\) \? "split" : "terminal"/);
+    assert.match(commandPaletteSrc, /id === "action:toggle-terminal"[\s\S]{0,160}isRegular\(\) \? "split" : "terminal"/);
+
+    // CommandPalette and QuickOpenDialog: ScrollRef + computeScrollIntoViewOffset in handleKeyDown, never in onMouseEnter.
+    for (const [name, src] of [["CommandPalette.tsx", commandPaletteSrc], ["QuickOpenDialog.tsx", quickOpenSrc]]) {
+      assert.match(src, /let scrollRef: ScrollRef \| undefined;/, `${name} must declare ScrollRef`);
+      assert.match(src, /ref=\{\(ref\) => \{ scrollRef = ref; \}\}/, `${name} must attach ref to Scroll`);
+      assert.match(src, /computeScrollIntoViewOffset\(/, `${name} must use computeScrollIntoViewOffset`);
+      assert.match(src, /scrollRef\?\.scrollTo\(\{ y: nextY/, `${name} must scroll only when row leaves viewport`);
+      const mouseEnterMatches = [...src.matchAll(/onMouseEnter=\{[\s\S]*?\}\}/g)];
+      for (const m of mouseEnterMatches) {
+        assert.doesNotMatch(m[0], /scrollTo|scrollItemIntoView|scrollRowIntoView/, `${name} must not auto-scroll on mouse hover`);
+      }
+    }
+  });
+});
+
 
 

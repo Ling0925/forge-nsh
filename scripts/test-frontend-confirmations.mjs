@@ -331,7 +331,8 @@ describe("Inline confirmation & expandable command preview UI contracts", () => 
     const permEnd = storeSrc.indexOf("export async function enableAutoAndApprove(", permStart);
     assert.ok(permStart >= 0 && permEnd > permStart, "setPermissionMode must exist");
     const permSrc = storeSrc.slice(permStart, permEnd);
-    assert.match(permSrc, /if \(connectionState\(\) !== "online" \|\| isBusy\("permission"\)\) return;/);
+    assert.match(permSrc, /if \(connectionState\(\) !== "online"\) return "offline";/);
+    assert.match(permSrc, /if \(isBusy\("permission"\)\) return "busy";/);
 
     const autoEnd = storeSrc.indexOf("export function closeSettings(", permEnd);
     assert.ok(autoEnd > permEnd, "enableAutoAndApprove must exist");
