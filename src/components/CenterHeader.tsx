@@ -54,7 +54,7 @@ import {
 } from "../store";
 import { focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
 import { formatCompactDiffStat } from "../triage-model";
-import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Heading, Icon, registerFocusTarget } from "../ui";
 
 export function CenterHeader() {
   let projectTriggerRef: ViewRef | undefined;
@@ -422,6 +422,8 @@ export function CenterHeader() {
 
   return (
     <View
+      role="banner"
+      accessibilityLabel="工作台顶栏"
       onLayout={(event) => {
         const w = Math.round(event.bounds.size.width);
         if (w > 0 && w !== headerWidth()) headerWidth.set(w);
@@ -453,12 +455,14 @@ export function CenterHeader() {
         <If
           when={activeSnapshot() !== undefined}
           else={(
-            <Text
-              class="min-w-0 flex-1 truncate text-[14px] font-semibold leading-5 tracking-[-0.01em] text-foreground"
+            <Heading
+              level={1}
+              variant="title"
+              class="min-w-0 flex-1 truncate"
               style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
             >
               Forge NSH
-            </Text>
+            </Heading>
           )}
         >
           <View class="min-w-0 flex-1 flex-row items-center gap-1.5 overflow-hidden">
@@ -518,18 +522,20 @@ export function CenterHeader() {
             </If>
             <If when={!isBotSessionActive() || !density().showWorkspacePrefix || (activeSnapshot()?.title !== undefined && activeSnapshot()!.title !== "Bot")}>
               <View class={density().showTitleMinWidth ? "group min-w-[140px] flex-1 flex-row items-center gap-1 overflow-hidden" : "group min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden"}>
-                <Text
+                <Heading
+                  level={1}
+                  variant="title"
                   class={
                     density().showTitleMinWidth
-                      ? "min-w-[120px] flex-1 truncate text-[14px] font-semibold leading-5 tracking-[-0.01em] text-foreground"
-                      : "min-w-0 flex-1 truncate text-[14px] font-semibold leading-5 tracking-[-0.01em] text-foreground"
+                      ? "min-w-[120px] flex-1 truncate"
+                      : "min-w-0 flex-1 truncate"
                   }
                   style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                 >
                   {isBotSessionActive() && !density().showWorkspacePrefix && activeSnapshot()?.title === "Bot"
                     ? (botCounts().total > 0 ? `调度中心 · ${botCounts().total}` : "调度中心")
                     : (activeSnapshot()?.title ?? "未命名线程")}
-                </Text>
+                </Heading>
                 <If when={canRenameActive()}>
                   <View class={`shrink-0 ${intentRevealClass}`}>
                     <Button

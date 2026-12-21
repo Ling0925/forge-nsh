@@ -7,7 +7,7 @@ import { authState, checkAuthAndAutoPair, holdPairingGate } from "../../pty-stor
 import { closeSettings } from "../../store";
 import { textClasses } from "../../theme";
 import { showToast } from "../../toast";
-import { Badge, Button, InlineConfirm, Kbd, StatusMessage } from "../../ui";
+import { Badge, Button, Heading, InlineConfirm, Kbd, StatusMessage } from "../../ui";
 import { SettingsGroup } from "./SettingsControls";
 
 export function SecuritySettings() {
@@ -287,7 +287,7 @@ export function SecuritySettings() {
       <View class="border-t border-border-subtle pt-6">
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-2">
-            <Text class={textClasses.subheading}>桌面提醒通知</Text>
+            <Heading level={2} variant="subheading">桌面提醒通知</Heading>
             <Badge
               dot={notifPermission() === "granted"}
               tone={notifPermission() === "granted" ? "outline" : "neutral"}

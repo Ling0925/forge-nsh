@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
+import { lstatSync, statSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { createConnection, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { describe, it } from "node:test";
@@ -18,16 +19,18 @@ import { createAuthManager } from "../server/auth.mjs";
 import { createControlPlaneHandler } from "../server/control-routes.mjs";
 import { createControlSocket } from "../server/control-socket.mjs";
 import { createAllowedRoots, createFleetStore } from "../server/fleet-store.mjs";
-import { createGitService } from "../server/git/service.mjs";
+import { createGitService, parseSafeHttpUrl } from "../server/git/service.mjs";
 import { createPaneDetector, stripAnsiForTail } from "../server/pty/detector.mjs";
 import { createHerdrBridge } from "../server/pty/herdr-bridge.mjs";
 import { createPtyManager } from "../server/pty/manager.mjs";
 import {
+  applyDocumentLanguage,
   captureFocusReturn,
   clearFocusRegistryForTests,
   createFocusReturnController,
   createOverlayController,
   createOverlayId,
+  focusLandmarkTarget,
   getTopOverlayId,
   hasOpenOverlay,
   isImeComposingEvent,
@@ -42,6 +45,13 @@ import {
   restoreScopedFocus,
   scheduleFocus,
 } from "../src/ui/focus.ts";
+import {
+  buildHistoryMetadataIndex,
+  findTranscriptMatches,
+  groupTranscriptEntries,
+  mergeGroupedTranscriptTail,
+  stepSearchIndex,
+} from "../src/transcript-actions.ts";
 import { createControlClient } from "./ctl.mjs";
 
 async function tempDirectory(t, label) {
@@ -809,6 +819,65 @@ describe("Local orchestration via control.sock, ctl and MCP", () => {
     assert.equal(listeners.size, 0);
   });
 
+  it("tightens a pre-existing 0755 runDir to 0700 and binds control.sock as 0600 without a group/world window", { timeout: 5000 }, async (t) => {
+    const parent = await tempDirectory(t, "control-perms");
+    const originalUmask = process.umask();
+    t.after(() => process.umask(originalUmask));
+
+    for (const mask of [0o022, 0o002]) {
+      const runDir = join(parent, `run-${mask.toString(8)}`);
+      await mkdir(runDir, { recursive: true });
+      await chmod(runDir, 0o755);
+      assert.equal((await stat(runDir)).mode & 0o777, 0o755);
+
+      process.umask(mask);
+      const control = createControlSocket({ runDir, ptyManager: {} });
+      t.after(() => control.close());
+
+      const observed = [];
+      let polling = true;
+      const poll = () => {
+        if (!polling) return;
+        try {
+          const sockMode = lstatSync(control.socketPath).mode & 0o777;
+          const dirMode = statSync(runDir).mode & 0o777;
+          observed.push({ sockMode, dirMode });
+        } catch {
+          // Socket not yet created.
+        }
+        setImmediate(poll);
+      };
+      setImmediate(poll);
+
+      try {
+        await control.start();
+      } finally {
+        polling = false;
+      }
+
+      assert.equal(process.umask(), mask, "start() must restore the caller umask");
+      assert.equal((await stat(runDir)).mode & 0o777, 0o700);
+      assert.equal((await lstat(control.socketPath)).mode & 0o777, 0o600);
+      for (const sample of observed) {
+        assert.equal(sample.dirMode, 0o700, `runDir mode during start() under umask ${mask.toString(8)}`);
+        assert.equal(sample.sockMode & 0o077, 0, `control.sock exposed group/world bits (${sample.sockMode.toString(8)}) under umask ${mask.toString(8)}`);
+        assert.equal(sample.sockMode, 0o600, `control.sock mode during start() under umask ${mask.toString(8)}`);
+      }
+
+      const client = await controlConnection(t, control.socketPath);
+      assert.equal((await client.call("ping")).ok, true);
+      await control.close();
+    }
+
+    process.umask(0o022);
+    const nestedRunDir = join(parent, "missing", "run");
+    const nestedControl = createControlSocket({ runDir: nestedRunDir, ptyManager: {} });
+    t.after(() => nestedControl.close());
+    await nestedControl.start();
+    assert.equal((await stat(nestedRunDir)).mode & 0o777, 0o700);
+    assert.equal((await lstat(nestedControl.socketPath)).mode & 0o777, 0o600);
+  });
+
   it("enforces the request byte cap and preserves UTF-8 when a character spans socket chunks", { timeout: 5000 }, async (t) => {
     const runDir = await tempDirectory(t, "control-bytes");
     const controls = [];
@@ -1176,7 +1245,61 @@ describe("Git/file and PTY workspace boundary", () => {
     await assert.rejects(pty.restartPane(pane.id), { statusCode: 403 });
     await assert.rejects(gitService.createScratch(), { statusCode: 403 });
     await assert.rejects(gitService.removeWorktree({ worktreePath: join(runDir, "worktrees") }), { statusCode: 403 });
+    await assert.rejects(gitService.removeWorktree({ worktreePath: join(runDir, "worktrees", "bucket", "leaf") }), { statusCode: 403 });
     assert.deepEqual(await readdir(outside), []);
+  });
+
+  it("enforces depth-2 leaf worktree paths and rejects bucket, nested, and symlinked targets in removeWorktree", async (t) => {
+    const { runDir, launchWorkspace, gitService, outside } = await workspaceFixture(t, { repo: true });
+    const handler = createControlPlaneHandler({ gitService, securityHeaders: () => ({}) });
+
+    const wtA = await callControl(handler, "/api/git/worktrees/create", { repoPath: launchWorkspace, slug: "canary-a" });
+    const wtB = await callControl(handler, "/api/git/worktrees/create", { repoPath: launchWorkspace, slug: "canary-b" });
+    assert.equal(wtA.status, 200);
+    assert.equal(wtB.status, 200);
+
+    const repoBucket = dirname(wtA.body.worktreePath);
+    const subdir = join(wtA.body.worktreePath, "subdir");
+    await mkdir(subdir);
+    await writeFile(join(subdir, "keep.txt"), "safe");
+
+    // Depth-1 repository bucket (with and without trailing slash) must be rejected with HTTP 403.
+    const bucketRes = await callControl(handler, "/api/git/worktrees/remove", { worktreePath: repoBucket });
+    assert.equal(bucketRes.status, 403);
+    await assert.rejects(gitService.removeWorktree({ worktreePath: `${repoBucket}/` }), { statusCode: 403 });
+
+    // Depth-3 nested subdirectory must be rejected with HTTP 403.
+    await assert.rejects(gitService.removeWorktree({ worktreePath: subdir }), { statusCode: 403 });
+
+    // Both sibling worktrees and nested subdirectory remain intact.
+    assert.equal((await stat(wtA.body.worktreePath)).isDirectory(), true);
+    assert.equal((await stat(wtB.body.worktreePath)).isDirectory(), true);
+    assert.equal(await readFile(join(subdir, "keep.txt"), "utf8"), "safe");
+
+    // Symlinked <repoHash> bucket and symlinked leaf must be rejected without touching outside targets.
+    const externalLeaf = join(outside, "external-leaf");
+    await mkdir(externalLeaf);
+    await writeFile(join(externalLeaf, "protected.txt"), "keep");
+    await symlink(outside, join(runDir, "worktrees", "symlink-bucket"));
+    await assert.rejects(
+      gitService.removeWorktree({ worktreePath: join(runDir, "worktrees", "symlink-bucket", "external-leaf") }),
+      { statusCode: 403 },
+    );
+    await symlink(externalLeaf, join(repoBucket, "symlink-leaf"));
+    await assert.rejects(
+      gitService.removeWorktree({ worktreePath: join(repoBucket, "symlink-leaf") }),
+      { statusCode: 403 },
+    );
+    assert.equal(await readFile(join(externalLeaf, "protected.txt"), "utf8"), "keep");
+
+    // Valid depth-2 leaf worktrees (including trailing slash) can still be removed, and removal is idempotent on ENOENT.
+    const removedA = await gitService.removeWorktree({ worktreePath: `${wtA.body.worktreePath}/`, repoRoot: launchWorkspace });
+    assert.deepEqual(removedA, { removed: true, path: wtA.body.worktreePath });
+    await assert.rejects(lstat(wtA.body.worktreePath), { code: "ENOENT" });
+    assert.equal((await stat(wtB.body.worktreePath)).isDirectory(), true);
+
+    const missingLeaf = join(repoBucket, "already-deleted-worktree");
+    assert.deepEqual(await gitService.removeWorktree({ worktreePath: missingLeaf }), { removed: true, path: missingLeaf });
   });
 
   it("keeps absolute and relative reads/writes inside the selected root and rejects symlink escapes", async (t) => {
@@ -1261,6 +1384,31 @@ describe("Git and PTY argument handling", () => {
     }
     await assert.rejects(service.push({ path, remote: "https://example.test/repo" }), /Invalid Git remote/);
     await assert.rejects(service.pull({ path, remote: "not-configured" }), /not configured/);
+  });
+
+  it("validates PR URLs with a strict http/https allowlist", () => {
+    assert.equal(
+      parseSafeHttpUrl("  https://github.com/org/repo/pull/42  "),
+      "https://github.com/org/repo/pull/42",
+    );
+    assert.equal(
+      parseSafeHttpUrl("http://localhost:8080/org/repo/pull/7"),
+      "http://localhost:8080/org/repo/pull/7",
+    );
+    for (const bad of [
+      undefined,
+      null,
+      "",
+      "   ",
+      "not-a-url",
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "vbscript:msgbox(1)",
+      "file:///etc/passwd",
+      "custom://repo/pull/1",
+    ]) {
+      assert.equal(parseSafeHttpUrl(bad), undefined, `Expected ${JSON.stringify(bad)} to be rejected`);
+    }
   });
 
   it("preserves valid branch, worktree, diff, and configured push/pull behavior", async (t) => {
@@ -1509,6 +1657,97 @@ describe("Git large output and literal paths", () => {
     assert.equal(unbornDiff.totalRemoved, 0);
     assert.equal(unbornBatch.summaries[unbornPath].added, unbornDiff.totalAdded);
     assert.equal(unbornBatch.summaries[unbornPath].removed, unbornDiff.totalRemoved);
+  });
+
+  it("supports includePatch: false with exact metadata equivalence, isolated cache keys, and >95% smaller JSON on large diffs", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 75000 });
+    const { launchWorkspace: path, gitService: service } = await workspaceFixture(t, { repo: true });
+
+    // Prepare diverse tracked and untracked changes: modified, deleted, renamed, staged new, unicode/tab, binary, oversized, empty, CRLF.
+    const toDelete = "delete-me.txt";
+    const toRename = "rename-src.txt";
+    const renamedDest = "重命名\t文件.txt";
+    await writeFile(join(path, toDelete), "gone1\ngone2\n");
+    await writeFile(join(path, toRename), "stay\n");
+    git(path, "add", "--", toDelete, toRename);
+    git(path, "commit", "-q", "-m", "add fixture files");
+    const baseCommit = git(path, "rev-parse", "HEAD");
+
+    await writeFile(join(path, "tracked.txt"), "line1\nline2\nline3\n");
+    await rm(join(path, toDelete));
+    git(path, "mv", "--", toRename, renamedDest);
+    await writeFile(join(path, "staged-new.txt"), "s1\ns2\n");
+    git(path, "add", "--", "staged-new.txt");
+
+    const untrackedDir = join(path, "untracked");
+    await mkdir(untrackedDir, { recursive: true });
+    await writeFile(join(untrackedDir, "normal.ts"), "export const a = 1;\nexport const b = 2;\n");
+    await writeFile(join(untrackedDir, "crlf.txt"), "x\r\ny");
+    await writeFile(join(untrackedDir, "empty.txt"), "");
+    await writeFile(join(untrackedDir, "bin.dat"), Buffer.from([0x89, 0x50, 0x00, 0x47]));
+    await writeFile(join(untrackedDir, "huge.txt"), "a\n".repeat(40_000));
+
+    // Metadata-only call first within the cache TTL, then default (includePatch: true) call must NOT be served from the metadata-only cache entry.
+    const metaDiff = await service.diff({ path, includePatch: false });
+    const fullDiff = await service.diff({ path });
+
+    assert.equal(metaDiff.includePatch, false);
+    assert.equal(fullDiff.includePatch, true);
+    assert.equal(metaDiff.totalAdded, fullDiff.totalAdded);
+    assert.equal(metaDiff.totalRemoved, fullDiff.totalRemoved);
+    assert.ok(metaDiff.files.every((f) => f.patch === undefined), "metadata-only files must omit patch");
+    assert.ok(fullDiff.files.every((f) => typeof f.patch === "string" && f.patch.length > 0), "full diff must include non-empty patches");
+
+    const stripPatch = (files) =>
+      files
+        .map(({ path: p, kind, added, removed, staged, unstaged, untracked }) => ({
+          path: p, kind, added, removed, staged, unstaged, untracked,
+        }))
+        .sort((a, b) => a.path.localeCompare(b.path));
+    assert.deepEqual(stripPatch(metaDiff.files), stripPatch(fullDiff.files));
+
+    // Staged and branch modes also preserve exact metadata equivalence.
+    const [stagedMeta, stagedFull, branchMeta, branchFull] = await Promise.all([
+      service.diff({ path, mode: "staged", includePatch: false }),
+      service.diff({ path, mode: "staged" }),
+      service.diff({ path, mode: "branch", baseRef: baseCommit, includePatch: false }),
+      service.diff({ path, mode: "branch", baseRef: baseCommit }),
+    ]);
+    assert.deepEqual(stripPatch(stagedMeta.files), stripPatch(stagedFull.files));
+    assert.equal(stagedMeta.totalAdded, stagedFull.totalAdded);
+    assert.equal(stagedMeta.totalRemoved, stagedFull.totalRemoved);
+    assert.deepEqual(stripPatch(branchMeta.files), stripPatch(branchFull.files));
+    assert.equal(branchMeta.totalAdded, branchFull.totalAdded);
+    assert.equal(branchMeta.totalRemoved, branchFull.totalRemoved);
+
+    // /api/git/diff forwards includePatch: false and defaults to includePatch: true.
+    const handler = createControlPlaneHandler({ gitService: service, securityHeaders: () => ({}) });
+    const httpMeta = await callControl(handler, "/api/git/diff", { path, includePatch: false });
+    assert.equal(httpMeta.status, 200);
+    assert.equal(httpMeta.body.includePatch, false);
+    assert.ok(httpMeta.body.files.every((f) => f.patch === undefined));
+    const httpFull = await callControl(handler, "/api/git/diff", { path });
+    assert.equal(httpFull.status, 200);
+    assert.equal(httpFull.body.includePatch, true);
+    assert.ok(httpFull.body.files.every((f) => typeof f.patch === "string" && f.patch.length > 0));
+
+    // Large fixture benchmark: 1+ MiB tracked diff + 20 untracked files -> >95% smaller serialized JSON.
+    const { launchWorkspace: benchPath, gitService: benchService } = await workspaceFixture(t, { repo: true });
+    await writeFile(join(benchPath, "tracked.txt"), `${"a".repeat(120)}\n`.repeat(9000));
+    const benchUntracked = join(benchPath, "gen");
+    await mkdir(benchUntracked, { recursive: true });
+    for (let i = 0; i < 20; i += 1) {
+      await writeFile(join(benchUntracked, `file-${i}.ts`), `export const v${i} = "${"x".repeat(80)}";\n`.repeat(200));
+    }
+    const benchMeta = await benchService.diff({ path: benchPath, includePatch: false });
+    const benchFull = await benchService.diff({ path: benchPath, includePatch: true });
+    assert.deepEqual(stripPatch(benchMeta.files), stripPatch(benchFull.files));
+    assert.equal(benchMeta.totalAdded, benchFull.totalAdded);
+    assert.equal(benchMeta.totalRemoved, benchFull.totalRemoved);
+    const metaBytes = Buffer.byteLength(JSON.stringify(benchMeta));
+    const fullBytes = Buffer.byteLength(JSON.stringify(benchFull));
+    assert.ok(fullBytes > 1024 * 1024, `expected full diff > 1 MiB, got ${fullBytes}`);
+    assert.ok(metaBytes < fullBytes * 0.05, `expected >95% JSON size reduction (${metaBytes} vs ${fullBytes})`);
   });
 
   it("gzips large control-plane JSON responses >= 4 KiB only when Accept-Encoding includes gzip", async (t) => {
@@ -2285,6 +2524,139 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
       assert.match(content, /<InlineConfirm\b/, `${file} must use InlineConfirm`);
     }
   });
+
+  it("applies zh-CN document language across reachable documents and safely no-ops without DOM", () => {
+    const childDoc = { documentElement: { lang: "" } };
+    const parentDoc = { documentElement: { lang: "" } };
+    assert.equal(
+      applyDocumentLanguage("zh-CN", {
+        window: { document: childDoc, parent: { document: parentDoc } },
+        document: childDoc,
+      }),
+      true,
+    );
+    assert.equal(childDoc.documentElement.lang, "zh-CN");
+    assert.equal(parentDoc.documentElement.lang, "zh-CN");
+
+    // Gracefully ignores cross-origin parent access errors and still updates own document.
+    const directDoc = { documentElement: { lang: "" } };
+    const restrictedParent = {
+      get document() {
+        throw new Error("SecurityError");
+      },
+    };
+    assert.equal(
+      applyDocumentLanguage("zh-CN", {
+        window: { document: directDoc, parent: restrictedParent },
+      }),
+      true,
+    );
+    assert.equal(directDoc.documentElement.lang, "zh-CN");
+
+    // Non-DOM/native runtime safely returns false.
+    assert.equal(applyDocumentLanguage("zh-CN", {}), false);
+    assert.equal(applyDocumentLanguage("zh-CN", undefined), false);
+  });
+
+  it("focuses main landmark with tabindex=-1 on web DOM and falls back to ViewRef", () => {
+    const attrs = new Map();
+    let domFocused = 0;
+    const mainEl = {
+      getAttribute(name) {
+        return attrs.has(name) ? attrs.get(name) : null;
+      },
+      setAttribute(name, value) {
+        attrs.set(name, value);
+      },
+      focus() {
+        domFocused += 1;
+      },
+    };
+    const mockDoc = {
+      querySelector(selector) {
+        return selector === '[data-testid="workbench-main"]' ? mainEl : null;
+      },
+    };
+    const fallbackRef = createFocusSpy("main-ref");
+
+    assert.equal(focusLandmarkTarget(fallbackRef, "workbench-main", { document: mockDoc }), true);
+    assert.equal(attrs.get("tabindex"), "-1");
+    assert.equal(domFocused, 1);
+    assert.equal(fallbackRef.count, 0);
+
+    // Falls back to ViewRef when DOM element is unavailable.
+    assert.equal(focusLandmarkTarget(fallbackRef, "workbench-main", {}), true);
+    assert.equal(fallbackRef.count, 1);
+  });
+
+  it("enforces page language, non-nested landmarks, skip link, and Heading primitive adoption (WCAG 3.1.1 / 1.3.1 / 2.4.1)", async () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const readSrc = (rel) => readFile(join(repoRoot, rel), "utf8");
+
+    // 1. Heading primitive wraps NSH Text with role="header" and accessibilityLevel, exported from src/ui/index.ts.
+    const headingSrc = await readSrc("src/ui/heading.tsx");
+    assert.match(headingSrc, /role="header"/);
+    assert.match(headingSrc, /accessibilityLevel=\{level\(\)\}/);
+    assert.match(headingSrc, /textClasses\.heading/);
+    assert.match(headingSrc, /textClasses\.subheading/);
+    assert.match(headingSrc, /textClasses\.title/);
+
+    const uiIndexSrc = await readSrc("src/ui/index.ts");
+    assert.match(uiIndexSrc, /export\s*\{[\s\S]*\bHeading\b[\s\S]*\}\s*from\s*"\.\/heading"/);
+
+    // 2. App.tsx initializes zh-CN document language, renders skip-to-main control, and keeps CenterHeader outside role="main".
+    const appSrc = await readSrc("App.tsx");
+    assert.match(appSrc, /applyDocumentLanguage\("zh-CN"\)/);
+    assert.match(appSrc, /跳转到主内容/);
+    assert.match(appSrc, /sr-only\s+focus:not-sr-only/);
+    assert.match(appSrc, /focusLandmarkTarget\(/);
+    assert.match(appSrc, /<CenterHeader\s*\/>\s*<View[\s\S]*?role="main"/);
+
+    // 3. Top-level views expose main, banner, and navigation landmarks.
+    const centerHeaderSrc = await readSrc("src/components/CenterHeader.tsx");
+    assert.match(centerHeaderSrc, /role="banner"/);
+
+    const pairingSrc = await readSrc("src/components/PairingScreen.tsx");
+    assert.match(pairingSrc, /role="main"/);
+
+    const settingsSrc = await readSrc("src/components/Settings.tsx");
+    assert.match(settingsSrc, /role="navigation"/);
+    assert.match(settingsSrc, /role="banner"/);
+    assert.match(settingsSrc, /role="main"/);
+
+    const sidebarSrc = await readSrc("src/components/Sidebar.tsx");
+    assert.match(sidebarSrc, /role="navigation"/);
+
+    // 4. Shared primitives, screens, settings panels, and modal dialogs adopt Heading and omit plain heading Text.
+    const headingAdopters = [
+      "src/ui/card.tsx",
+      "src/ui/empty-state.tsx",
+      "src/components/settings/SettingsControls.tsx",
+      "src/components/PairingScreen.tsx",
+      "src/components/Settings.tsx",
+      "src/components/CenterHeader.tsx",
+      "src/components/Inspector.tsx",
+      "src/components/Transcript.tsx",
+      "src/components/settings/SecuritySettings.tsx",
+      "src/components/settings/SuperAgentSettings.tsx",
+      "src/components/settings/ProviderSettings.tsx",
+      "src/components/settings/IntegrationsSettings.tsx",
+      "src/components/Dialogs.tsx",
+      "src/components/NewThreadDialog.tsx",
+      "src/components/ProjectDialog.tsx",
+      "src/components/PendingBoardDialog.tsx",
+      "src/components/ShortcutsDialog.tsx",
+    ];
+    for (const file of headingAdopters) {
+      const content = await readSrc(file);
+      assert.match(content, /<Heading\b/, `${file} must adopt shared Heading primitive`);
+      assert.doesNotMatch(
+        content,
+        /<Text[^>]*textClasses\.(heading|subheading|title)\b/,
+        `${file} must not render visual headings as plain Text`,
+      );
+    }
+  });
 });
 
 async function allocateFreePort() {
@@ -2860,9 +3232,402 @@ describe("Theme token WCAG 2.2 AA contrast", () => {
 
     assert.ok(switchSrc.includes("bg-primary-foreground"), "Switch thumb should use bg-primary-foreground");
     assert.ok(!otpSrc.includes("outline-ring/40"), "OtpCodeInput must not use translucent focus:outline-ring/40");
-    assert.ok(otpSrc.includes("focus:outline-ring"), "OtpCodeInput must use opaque focus:outline-ring");
+    assert.ok(otpSrc.includes("focusRingClass"), "OtpCodeInput must use shared opaque focusRingClass");
     assert.ok(!segmentedSrc.includes("border-border-subtle"), "SegmentedControl must not use border-border-subtle on track/active pill");
     assert.ok(!progressSrc.includes("border-border-subtle"), "ProgressBar track must not use border-border-subtle");
     assert.ok(buttonSrc.includes("enabled:active:text-foreground"), "Ghost Button pressed state should enforce foreground text");
+  });
+});
+
+describe("Transcript grouping, history metadata index, search memoization, and benchmark", () => {
+  function createReactiveRuntime() {
+    let activeComputed = null;
+    function signal(initial) {
+      let value = initial;
+      const subs = new Set();
+      function read() {
+        if (activeComputed) {
+          subs.add(activeComputed);
+          activeComputed.deps.add(subs);
+        }
+        return value;
+      }
+      read.set = (next) => {
+        if (Object.is(value, next)) return;
+        value = next;
+        for (const sub of Array.from(subs)) sub.markDirty();
+      };
+      return read;
+    }
+    function computed(fn) {
+      let value;
+      let dirty = true;
+      const subs = new Set();
+      const node = {
+        deps: new Set(),
+        markDirty() {
+          if (dirty) return;
+          dirty = true;
+          for (const sub of Array.from(subs)) sub.markDirty();
+        },
+      };
+      return function read() {
+        if (activeComputed) {
+          subs.add(activeComputed);
+          activeComputed.deps.add(subs);
+        }
+        if (dirty) {
+          for (const depSet of node.deps) depSet.delete(node);
+          node.deps.clear();
+          const prev = activeComputed;
+          activeComputed = node;
+          try {
+            value = fn();
+            dirty = false;
+          } finally {
+            activeComputed = prev;
+          }
+        }
+        return value;
+      };
+    }
+    return { signal, computed };
+  }
+
+  function makeSyntheticTranscript(count) {
+    const items = [];
+    for (let i = 0; i < count; i += 1) {
+      const mod = i % 4;
+      if (mod === 0) {
+        items.push({
+          id: `s1:user-${i}`,
+          kind: "user",
+          text: `Turn ${i}: investigate RetryPolicy latency spike in src/store.ts`,
+        });
+      } else if (mod === 1) {
+        items.push({
+          id: `s1:reasoning-${i}`,
+          kind: "reasoning",
+          text: `Analyzing trace step ${i} for RetryPolicy and grouping cache behavior`,
+          charCount: 70,
+        });
+      } else if (mod === 2) {
+        items.push({
+          id: `s1:tool-${i}`,
+          kind: "tool_group",
+          calls: [
+            {
+              id: `call-${i}-a`,
+              name: "read_file",
+              label: "读取文件",
+              icon: "file",
+              category: "read",
+              summary: `src/module-${i % 17}.ts`,
+              output: `export function handler${i}() { return "RetryPolicy-${i}"; }`,
+              status: "done",
+              changes: [{ path: `src/module-${i % 17}.ts`, kind: "modified", added: 4, removed: 1 }],
+            },
+            {
+              id: `call-${i}-b`,
+              name: "run_command",
+              label: "执行命令",
+              icon: "terminal",
+              category: "command",
+              summary: "npm test",
+              command: "npm test",
+              commandResult: { stdout: `pass ${i} RetryPolicy ok`, stderr: "", exitCode: 0, signal: null },
+              status: "done",
+            },
+          ],
+        });
+      } else {
+        items.push({
+          id: `s1:assistant-${i}`,
+          kind: "assistant",
+          text: `Completed turn ${i}: updated RetryPolicy memoization and verified output.`,
+        });
+      }
+    }
+    return items;
+  }
+
+  it("matches groupTranscriptEntries identically across empty, history-only, trailing-trace, and live-streaming transcripts", () => {
+    const u0 = { id: "s1:user-0", kind: "user", text: "Hello" };
+    const r1 = { id: "s1:reasoning-1", kind: "reasoning", text: "Thinking 1", charCount: 10 };
+    const t1 = {
+      id: "s1:tool-1",
+      kind: "tool_group",
+      calls: [{ id: "c1", name: "read_file", label: "读取", icon: "file", category: "read", summary: "a.ts", status: "done" }],
+    };
+    const a1 = { id: "s1:assistant-1", kind: "assistant", text: "Done 1" };
+    const optUser = { id: "s1:user-2", kind: "user", text: "Follow up", optimistic: true };
+    const liveReasoning = { id: "s1:reasoning-gen:g2", kind: "reasoning", text: "Live thinking", charCount: 13, live: true };
+    const liveAssistant = { id: "s1:assistant-gen:g2", kind: "assistant", text: "Live reply", live: true };
+
+    const cases = [
+      { name: "empty", history: [], liveTail: [] },
+      { name: "empty + live reasoning & assistant", history: [], liveTail: [liveReasoning, liveAssistant] },
+      { name: "history-only", history: [u0, r1, t1, a1], liveTail: [] },
+      { name: "trailing-trace + live reasoning", history: [u0, r1, t1], liveTail: [liveReasoning] },
+      { name: "trailing-trace + live reasoning + live assistant", history: [u0, r1, t1], liveTail: [liveReasoning, liveAssistant] },
+      { name: "trailing-trace + optimistic user + live reasoning + live assistant", history: [u0, r1, t1], liveTail: [optUser, liveReasoning, liveAssistant] },
+      { name: "trailing-single + live reasoning + live assistant", history: [u0, a1], liveTail: [liveReasoning, liveAssistant] },
+    ];
+
+    for (const tc of cases) {
+      const groupedHistory = groupTranscriptEntries(tc.history);
+      const merged = mergeGroupedTranscriptTail(groupedHistory, tc.liveTail);
+      const expected = groupTranscriptEntries([...tc.history, ...tc.liveTail]);
+      assert.deepEqual(merged, expected, `Mismatch for case: ${tc.name}`);
+      if (tc.liveTail.length === 0) {
+        assert.equal(merged, groupedHistory, `Expected zero-copy identity for ${tc.name}`);
+      }
+    }
+
+    // Verify trace:<firstId> stability and object identity preservation for earlier entries.
+    const trailingTraceHistory = groupTranscriptEntries([u0, r1, t1]);
+    const withLiveReasoning = mergeGroupedTranscriptTail(trailingTraceHistory, [liveReasoning]);
+    assert.equal(withLiveReasoning.length, 2);
+    assert.equal(withLiveReasoning[0], trailingTraceHistory[0], "Preceding history entry reference must be preserved");
+    assert.equal(withLiveReasoning[1].id, `trace:${r1.id}`, "Trailing trace must preserve exact trace:<firstId> key");
+    assert.equal(withLiveReasoning[1].steps.length, 3);
+  });
+
+  it("builds O(1) history metadata index and caches extracted searchable text in WeakMap", () => {
+    const history = makeSyntheticTranscript(20);
+    const index = buildHistoryMetadataIndex(history);
+    assert.equal(index.itemIds.size, 20);
+    assert.equal(index.itemIds.has("s1:assistant-19"), true);
+    assert.equal(index.itemIds.has("s1:missing"), false);
+    assert.equal(index.lastUserText, history[16].text);
+    assert.equal(index.lastReasoning, history[17]);
+    assert.equal(index.lastAssistant, history[19]);
+
+    const emptyIndex = buildHistoryMetadataIndex([]);
+    assert.equal(emptyIndex.itemIds.size, 0);
+    assert.equal(emptyIndex.lastAssistant, undefined);
+    assert.equal(emptyIndex.lastReasoning, undefined);
+    assert.equal(emptyIndex.lastUserText, undefined);
+
+    // Verify WeakMap avoids re-reading entry text across repeated search keystrokes.
+    let textReads = 0;
+    const trackedEntry = {
+      id: "tracked:0",
+      kind: "single",
+      item: {
+        id: "tracked:0",
+        kind: "assistant",
+        get text() {
+          textReads += 1;
+          return "Memoized RetryPolicy Search Target";
+        },
+      },
+    };
+    const m1 = findTranscriptMatches([trackedEntry], "retry");
+    const m2 = findTranscriptMatches([trackedEntry], "retrypolicy");
+    const m3 = findTranscriptMatches([trackedEntry], "target");
+    assert.equal(m1.length, 1);
+    assert.equal(m2.length, 1);
+    assert.equal(m3.length, 1);
+    assert.equal(textReads, 1, "WeakMap cache should extract searchable text only once per entry reference");
+  });
+
+  it("memoizes groupedEntries, searchMatches, and activeSearchEntryId on a 500-entry transcript", async () => {
+    const { signal, computed } = createReactiveRuntime();
+    const history = makeSyntheticTranscript(500);
+    const historySig = signal(history);
+    const liveAssistantSig = signal(undefined);
+    const searchOpenSig = signal(true);
+    const searchQuerySig = signal("");
+    const searchMatchIndexSig = signal(0);
+
+    let groupHistoryCalls = 0;
+    let mergeTailCalls = 0;
+    let findMatchesCalls = 0;
+    let activeIdCalls = 0;
+
+    const groupedHistoryEntries = computed(() => {
+      groupHistoryCalls += 1;
+      return groupTranscriptEntries(historySig());
+    });
+    const groupedEntries = computed(() => {
+      const assistant = liveAssistantSig();
+      if (!assistant) return groupedHistoryEntries();
+      mergeTailCalls += 1;
+      return mergeGroupedTranscriptTail(groupedHistoryEntries(), [assistant]);
+    });
+    const searchMatches = computed(() => {
+      if (!searchOpenSig()) return [];
+      findMatchesCalls += 1;
+      return findTranscriptMatches(groupedEntries(), searchQuerySig());
+    });
+    const activeSearchEntryId = computed(() => {
+      activeIdCalls += 1;
+      const matches = searchMatches();
+      if (matches.length === 0) return undefined;
+      const idx = Math.max(0, Math.min(searchMatchIndexSig(), matches.length - 1));
+      return matches[idx]?.entryId;
+    });
+
+    // Simulate typing a query with 5 search bar bindings + N row closures reading activeSearchEntryId().
+    searchQuerySig.set("retrypolicy");
+    const entries = groupedEntries();
+    for (let i = 0; i < 5; i += 1) searchMatches();
+    for (let i = 0; i < entries.length; i += 1) activeSearchEntryId();
+
+    assert.equal(groupHistoryCalls, 1, "History should be grouped once");
+    assert.equal(findMatchesCalls, 1, "findTranscriptMatches must run once per keystroke, not N + 5 times");
+    assert.equal(activeIdCalls, 1, "activeSearchEntryId must run once per keystroke, not once per row");
+
+    // Stepping searchMatchIndex recomputes only activeSearchEntryId, not grouping or matching.
+    const matches = searchMatches();
+    assert.ok(matches.length > 100);
+    const nextIdx = stepSearchIndex(searchMatchIndexSig(), matches.length, 1);
+    searchMatchIndexSig.set(nextIdx);
+    for (let i = 0; i < 5; i += 1) searchMatches();
+    for (let i = 0; i < entries.length; i += 1) activeSearchEntryId();
+
+    assert.equal(groupHistoryCalls, 1, "Stepping search index must not re-group history");
+    assert.equal(findMatchesCalls, 1, "Stepping search index must not re-run findTranscriptMatches");
+    assert.equal(activeIdCalls, 2, "Stepping search index must recompute only activeSearchEntryId once");
+    assert.equal(activeSearchEntryId(), matches[nextIdx].entryId);
+
+    // Streaming updates merge only the live tail without re-grouping committed history.
+    liveAssistantSig.set({ id: "s1:assistant-gen:live", kind: "assistant", text: "chunk 1", live: true });
+    groupedEntries();
+    liveAssistantSig.set({ id: "s1:assistant-gen:live", kind: "assistant", text: "chunk 1 chunk 2", live: true });
+    groupedEntries();
+    assert.equal(groupHistoryCalls, 1, "Live streaming chunks must not re-group committed history");
+    assert.equal(mergeTailCalls, 2, "Live streaming chunks should only merge the trailing live item");
+
+    // Source-level regression guards: fail if memoization in Transcript.tsx or store.ts is reverted.
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const [transcriptSrc, storeSrc] = await Promise.all([
+      readFile(join(repoRoot, "src/components/Transcript.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/store.ts"), "utf8"),
+    ]);
+    assert.match(transcriptSrc, /const\s+groupedHistoryEntries\s*=\s*computed\(/);
+    assert.match(transcriptSrc, /const\s+groupedEntries\s*=\s*computed\(/);
+    assert.match(transcriptSrc, /const\s+searchMatches\s*=\s*computed\(/);
+    assert.match(transcriptSrc, /const\s+activeSearchEntryId\s*=\s*computed\(/);
+    assert.doesNotMatch(transcriptSrc, /const\s+groupedEntries\s*=\s*\(\)\s*=>/);
+    assert.doesNotMatch(transcriptSrc, /const\s+searchMatches\s*=\s*\(\)\s*=>/);
+    assert.doesNotMatch(transcriptSrc, /const\s+activeSearchEntryId\s*=\s*\(\)\s*=>/);
+    assert.match(storeSrc, /export\s+const\s+historyMetadataIndex\s*=\s*computed</);
+    assert.match(storeSrc, /export\s+const\s+optimisticUserItem\s*=\s*computed</);
+    assert.match(storeSrc, /const\s*\{\s*itemIds,\s*lastReasoning\s*\}\s*=\s*historyMetadataIndex\(\)/);
+    assert.match(storeSrc, /const\s*\{\s*itemIds,\s*lastAssistant\s*\}\s*=\s*historyMetadataIndex\(\)/);
+  });
+
+  it("benchmark: 100 streaming flushes and 20 search keystrokes on a 500-item transcript", (t) => {
+    const { signal, computed } = createReactiveRuntime();
+    const history = makeSyntheticTranscript(500);
+    const liveId = "s1:assistant-gen:bench";
+    const queries = [
+      "r", "re", "ret", "retr", "retry", "retryp", "retrypo", "retrypol", "retrypoli", "retrypolic",
+      "retrypolicy", "src", "src/", "src/m", "src/mo", "src/mod", "npm", "npm ", "npm t", "npm test",
+    ];
+
+    // --- 1. Streaming flush benchmark (100 flushes on 500-item history) ---
+    let baselineScanOps = 0;
+    const t0StreamBase = performance.now();
+    for (let f = 0; f < 100; f += 1) {
+      let found = false;
+      for (let i = history.length - 1; i >= 0; i -= 1) {
+        baselineScanOps += 1;
+        if (history[i].id === liveId) {
+          found = true;
+          break;
+        }
+      }
+      const liveItem = found ? undefined : { id: liveId, kind: "assistant", text: `Streaming token ${f}`, live: true };
+      const all = liveItem ? [...history, liveItem] : history;
+      groupTranscriptEntries(all);
+    }
+    const streamBaselineMs = performance.now() - t0StreamBase;
+
+    const historySig = signal(history);
+    const historyIndex = computed(() => buildHistoryMetadataIndex(historySig()));
+    const groupedHistory = computed(() => groupTranscriptEntries(historySig()));
+    // Prime committed history caches once (prior to streaming).
+    historyIndex();
+    groupedHistory();
+
+    let optimizedScanOps = 0;
+    const t0StreamOpt = performance.now();
+    for (let f = 0; f < 100; f += 1) {
+      optimizedScanOps += 1;
+      const found = historyIndex().itemIds.has(liveId);
+      const liveItem = found ? undefined : { id: liveId, kind: "assistant", text: `Streaming token ${f}`, live: true };
+      mergeGroupedTranscriptTail(groupedHistory(), liveItem ? [liveItem] : []);
+    }
+    const streamOptimizedMs = performance.now() - t0StreamOpt;
+
+    // --- 2. Search keystroke benchmark (20 keystrokes on 500-item transcript) ---
+    // Baseline: unmemoized groupedEntries/searchMatches/activeSearchEntryId evaluated across 5 search bar bindings + N rows.
+    const rawGroupedCount = groupTranscriptEntries(history).length;
+    let baselineSearchCalls = 0;
+    const t0SearchBase = performance.now();
+    for (const q of queries) {
+      const unmemoGrouped = () => groupTranscriptEntries(history);
+      const unmemoMatches = () => {
+        baselineSearchCalls += 1;
+        return findTranscriptMatches(unmemoGrouped(), q);
+      };
+      const unmemoActiveId = () => {
+        const m = unmemoMatches();
+        return m.length > 0 ? m[0].entryId : undefined;
+      };
+      for (let b = 0; b < 5; b += 1) unmemoMatches();
+      for (let r = 0; r < rawGroupedCount; r += 1) unmemoActiveId();
+    }
+    const searchBaselineMs = performance.now() - t0SearchBase;
+
+    const searchQuerySig = signal("");
+    const searchMatchIndexSig = signal(0);
+    let optimizedSearchCalls = 0;
+    const memoMatches = computed(() => {
+      optimizedSearchCalls += 1;
+      return findTranscriptMatches(groupedHistory(), searchQuerySig());
+    });
+    const memoActiveId = computed(() => {
+      const m = memoMatches();
+      if (m.length === 0) return undefined;
+      const idx = Math.max(0, Math.min(searchMatchIndexSig(), m.length - 1));
+      return m[idx]?.entryId;
+    });
+
+    const t0SearchOpt = performance.now();
+    for (const q of queries) {
+      searchMatchIndexSig.set(0);
+      searchQuerySig.set(q);
+      for (let b = 0; b < 5; b += 1) memoMatches();
+      for (let r = 0; r < rawGroupedCount; r += 1) memoActiveId();
+    }
+    const searchOptimizedMs = performance.now() - t0SearchOpt;
+
+    t.diagnostic(
+      `[benchmark 500 items] streaming(100 flushes): baseline=${streamBaselineMs.toFixed(2)}ms (${baselineScanOps} history scans) vs optimized=${streamOptimizedMs.toFixed(2)}ms (${optimizedScanOps} O(1) lookups)`,
+    );
+    t.diagnostic(
+      `[benchmark 500 items] search(20 keystrokes, ${rawGroupedCount} rows): baseline=${searchBaselineMs.toFixed(2)}ms (${baselineSearchCalls} findTranscriptMatches calls) vs optimized=${searchOptimizedMs.toFixed(2)}ms (${optimizedSearchCalls} findTranscriptMatches calls)`,
+    );
+
+    assert.equal(baselineScanOps, 500 * 100);
+    assert.equal(optimizedScanOps, 100);
+    assert.equal(baselineSearchCalls, 20 * (rawGroupedCount + 5));
+    assert.equal(optimizedSearchCalls, 20);
+    assert.ok(
+      baselineSearchCalls / optimizedSearchCalls >= 100,
+      `Expected >=100x reduction in search calls, got ${baselineSearchCalls} vs ${optimizedSearchCalls}`,
+    );
+    assert.ok(
+      searchOptimizedMs < searchBaselineMs / 10,
+      `Expected >=10x faster search keystrokes: baseline=${searchBaselineMs.toFixed(2)}ms, optimized=${searchOptimizedMs.toFixed(2)}ms`,
+    );
+    assert.ok(
+      streamOptimizedMs < streamBaselineMs,
+      `Expected faster streaming flushes: baseline=${streamBaselineMs.toFixed(2)}ms, optimized=${streamOptimizedMs.toFixed(2)}ms`,
+    );
   });
 });

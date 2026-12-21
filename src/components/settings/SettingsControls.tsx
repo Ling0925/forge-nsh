@@ -2,7 +2,8 @@ import { horizontalSizeClass, split, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Input, type InputProps } from "nsh/base";
 import type { SaveStatus } from "../../settings/common";
-import { focusRingClass, textClasses } from "../../theme";
+import { focusRingClass } from "../../theme";
+import { Heading, type HeadingLevel } from "../../ui/heading";
 import { Icon } from "../../ui/icon";
 import { StatusMessage } from "../../ui/live-region";
 import { Surface } from "../../ui/surface";
@@ -43,13 +44,14 @@ export function Field(props: {
 /** Borderless single-layer settings section separated by clean spacing. */
 export function SettingsGroup(props: {
   title: string;
+  level?: HeadingLevel;
   actions?: JSX.Element;
   children?: JSX.Element;
 }) {
   return (
     <View class="gap-4">
       <View class="flex-row flex-wrap items-center justify-between gap-3">
-        <Text class={textClasses.subheading}>{props.title}</Text>
+        <Heading level={props.level ?? 2} variant="subheading">{props.title}</Heading>
         {props.actions}
       </View>
       <View class="gap-4">{props.children}</View>

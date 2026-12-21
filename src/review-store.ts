@@ -11,7 +11,13 @@ import {
   setCachedFileIndex,
 } from "./file-search";
 import { errorText } from "./format";
-import { isGitRefreshFresh, resolveGitCommitScope, resolveGitRefreshSettlement } from "./header-model";
+import {
+  canCoalesceGitRefresh,
+  isGitRefreshFresh,
+  resolveGitCommitScope,
+  resolveGitRefreshSettlement,
+  shouldRequestDiffPatch,
+} from "./header-model";
 import { HttpStatusError, isAbortError } from "./http-client";
 import {
   gatewayListFiles,
@@ -69,6 +75,7 @@ import {
   lastError,
   openReview,
   refreshSession,
+  reviewTab,
   selectSession,
   workspace,
 } from "./store";
@@ -84,6 +91,7 @@ export const selectedStagePaths = signal<readonly string[]>([]);
 export const gitStatusData = signal<GitStatusInfo | undefined>();
 export const gitRepoData = signal<GitRepoInfo | undefined>();
 export const gitDiffData = signal<GitDiffResult | undefined>();
+export const gitDiffPatchesLoaded = signal<boolean>(false);
 export const gitDiffError = signal<string | undefined>();
 export const gitCommitsData = signal<readonly GitCommitEntry[]>([]);
 export const selectedCommitHash = signal<string | undefined>();
@@ -143,6 +151,7 @@ interface WorkspaceGitCacheEntry {
   gitRepo?: GitRepoInfo;
   gitDiff?: GitDiffResult;
   gitDiffMode?: "working" | "branch";
+  gitDiffPatchesLoaded?: boolean;
   gitDiffError?: string;
   gitCommits: readonly GitCommitEntry[];
   prStatus?: PullRequestStatus;
@@ -181,6 +190,7 @@ export function invalidateWorkspaceFileIndex(rootPath?: string): void {
 
 interface InFlightGitRefresh {
   readonly key: string;
+  readonly includePatch: boolean;
   wantHeavy: boolean;
   promise: Promise<void>;
 }
@@ -265,17 +275,26 @@ export async function refreshGitForActive(options?: {
   forceNetwork?: boolean;
   includeDeferred?: boolean;
   fresh?: boolean;
+  includePatch?: boolean;
 }): Promise<void> {
   const ctx = untracked(() => {
     const path = activeCheckoutPath();
     const sessionId = activeSessionId() ?? "";
     const online = connectionState() === "online";
     const pty = Boolean(sessionId && isPtyThread(sessionId));
-    const mode: "working" | "branch" = changesSourceMode() === "branch" ? "branch" : "working";
+    const sourceMode = changesSourceMode();
+    const mode: "working" | "branch" = sourceMode === "branch" ? "branch" : "working";
     const baseRef = activeThreadMeta()?.baseRevision || activeSnapshot()?.agentWorktree?.baseRevision;
-    const wantHeavy = Boolean(inspectorOpen() || options?.includeDeferred || options?.forceNetwork);
+    const open = inspectorOpen();
+    const wantHeavy = Boolean(open || options?.includeDeferred || options?.forceNetwork);
+    const includePatch = shouldRequestDiffPatch({
+      inspectorOpen: open,
+      reviewTab: reviewTab(),
+      changesSourceMode: sourceMode,
+      includePatch: options?.includePatch,
+    });
     const hasStatus = Boolean(gitStatusData());
-    return { path, sessionId, online, pty, mode, baseRef, wantHeavy, hasStatus };
+    return { path, sessionId, online, pty, mode, baseRef, wantHeavy, includePatch, hasStatus };
   });
 
   const { path, sessionId, online, pty, mode, baseRef } = ctx;
@@ -293,6 +312,7 @@ export async function refreshGitForActive(options?: {
         gitStatusData.set(undefined);
         gitRepoData.set(undefined);
         gitDiffData.set(undefined);
+        gitDiffPatchesLoaded.set(false);
         gitDiffError.set(undefined);
         gitLoading.set(false);
       });
@@ -301,7 +321,16 @@ export async function refreshGitForActive(options?: {
   }
 
   const reqKey = `${sessionId}\0${path}\0${mode}\0${baseRef ?? ""}`;
-  if (!bypassCoalesce && inFlightGitRefresh && inFlightGitRefresh.key === reqKey) {
+  if (
+    canCoalesceGitRefresh({
+      bypassCoalesce,
+      inFlightKey: inFlightGitRefresh?.key,
+      reqKey,
+      wantPatch: ctx.includePatch,
+      inFlightIncludePatch: Boolean(inFlightGitRefresh?.includePatch),
+    }) &&
+    inFlightGitRefresh
+  ) {
     if (ctx.wantHeavy) inFlightGitRefresh.wantHeavy = true;
     return inFlightGitRefresh.promise;
   }
@@ -335,7 +364,10 @@ export async function refreshGitForActive(options?: {
       batch(() => {
         if (cached.gitStatus) gitStatusData.set(cached.gitStatus);
         if (cached.gitRepo) gitRepoData.set(cached.gitRepo);
-        if (cached.gitDiffMode === mode && cached.gitDiff) gitDiffData.set(cached.gitDiff);
+        if (cached.gitDiffMode === mode && cached.gitDiff) {
+          gitDiffData.set(cached.gitDiff);
+          gitDiffPatchesLoaded.set(Boolean(cached.gitDiffPatchesLoaded));
+        }
         if (cached.gitCommits.length > 0) gitCommitsData.set(cached.gitCommits);
         if (cached.prStatus) prStatusData.set(cached.prStatus);
         if (cached.stashEntries.length > 0) stashEntries.set(cached.stashEntries);
@@ -348,6 +380,7 @@ export async function refreshGitForActive(options?: {
 
   const inFlightEntry: InFlightGitRefresh = {
     key: reqKey,
+    includePatch: ctx.includePatch,
     wantHeavy: ctx.wantHeavy,
     promise: undefined as unknown as Promise<void>,
   };
@@ -357,7 +390,15 @@ export async function refreshGitForActive(options?: {
     try {
       const [statusRes, diffRes] = await Promise.allSettled([
         gitStatus(path, reqOpts),
-        gitDiff({ path, mode, ...(mode === "branch" && baseRef ? { baseRef } : {}) }, reqOpts),
+        gitDiff(
+          {
+            path,
+            mode,
+            ...(mode === "branch" && baseRef ? { baseRef } : {}),
+            includePatch: ctx.includePatch,
+          },
+          reqOpts,
+        ),
       ]);
       if (!isFresh()) return;
 
@@ -375,16 +416,21 @@ export async function refreshGitForActive(options?: {
           mode,
         }),
       );
+      const patchesLoaded = Boolean(
+        fastResolved.gitDiff && ctx.includePatch && fastResolved.gitDiff.includePatch !== false,
+      );
       writeGitSwr(path, {
         ...(fastResolved.gitStatus !== undefined ? { gitStatus: fastResolved.gitStatus } : {}),
         gitDiff: fastResolved.gitDiff,
         gitDiffMode: mode,
+        gitDiffPatchesLoaded: patchesLoaded,
         gitDiffError: fastResolved.gitDiffError,
       });
       untracked(() => {
         batch(() => {
           if (fastResolved.gitStatus !== undefined) gitStatusData.set(fastResolved.gitStatus);
           gitDiffData.set(fastResolved.gitDiff);
+          gitDiffPatchesLoaded.set(patchesLoaded);
           gitDiffError.set(fastResolved.gitDiffError);
           selectedStagePaths.set(fastResolved.selectedStagePaths);
         });
@@ -1130,8 +1176,10 @@ export function resetFilesForSession(): void {
         gitStatusData.set(cachedGit.gitStatus);
         gitRepoData.set(cachedGit.gitRepo);
         const mode = changesSourceMode() === "branch" ? "branch" : "working";
-        gitDiffData.set(cachedGit.gitDiffMode === mode ? cachedGit.gitDiff : undefined);
-        gitDiffError.set(cachedGit.gitDiffMode === mode ? cachedGit.gitDiffError : undefined);
+        const diffMatches = cachedGit.gitDiffMode === mode;
+        gitDiffData.set(diffMatches ? cachedGit.gitDiff : undefined);
+        gitDiffPatchesLoaded.set(diffMatches ? Boolean(cachedGit.gitDiff && cachedGit.gitDiffPatchesLoaded) : false);
+        gitDiffError.set(diffMatches ? cachedGit.gitDiffError : undefined);
         gitCommitsData.set(cachedGit.gitCommits);
         prStatusData.set(cachedGit.prStatus);
         stashEntries.set(cachedGit.stashEntries);
@@ -1140,6 +1188,7 @@ export function resetFilesForSession(): void {
         gitStatusData.set(undefined);
         gitRepoData.set(undefined);
         gitDiffData.set(undefined);
+        gitDiffPatchesLoaded.set(false);
         gitDiffError.set(undefined);
         gitCommitsData.set([]);
         prStatusData.set(undefined);

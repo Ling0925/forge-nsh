@@ -1,6 +1,7 @@
 import { split, Text, View } from "nsh";
 import type { JSX, ViewProps } from "nsh";
 import { cardShadow, textClasses } from "../theme";
+import { Heading, type HeadingLevel, type HeadingVariant } from "./heading";
 
 export interface CardProps extends ViewProps {
   elevated?: boolean;
@@ -36,8 +37,17 @@ export function CardHeader(props: ViewProps) {
   );
 }
 
-export function CardTitle(props: { children?: JSX.Element | string; class?: string }) {
-  return <Text class={`${textClasses.title} ${props.class ?? ""}`}>{props.children}</Text>;
+export function CardTitle(props: {
+  children?: JSX.Element | string;
+  class?: string;
+  level?: HeadingLevel;
+  variant?: HeadingVariant;
+}) {
+  return (
+    <Heading level={props.level ?? 3} variant={props.variant ?? "title"} class={props.class}>
+      {props.children}
+    </Heading>
+  );
 }
 
 export function CardDescription(props: { children?: JSX.Element | string; class?: string }) {

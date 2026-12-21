@@ -433,3 +433,63 @@ describe("Phase 2B Track D: component wiring & design guardrails", () => {
     assert.equal(/\btext-primary(?!-foreground)\b/.test(settingsSrc), false);
   });
 });
+
+describe("Modal error propagation & busy states", () => {
+  it("rethrows offline and RPC errors in decideSuggestion, decideOutbox, createThread, createSession, and renameSession while preserving lastError", async () => {
+    const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+    const extractFn = (name) => {
+      const start = storeSrc.indexOf(`export async function ${name}(`);
+      assert.ok(start >= 0, `expected export async function ${name} in src/store.ts`);
+      const nextExport = storeSrc.indexOf("\nexport ", start + 1);
+      return storeSrc.slice(start, nextExport > start ? nextExport : undefined);
+    };
+
+    for (const fnName of ["decideSuggestion", "decideOutbox", "createThread", "createSession", "renameSession"]) {
+      const body = extractFn(fnName);
+      assert.match(body, /connectionState\(\) !== "online"\) throw new Error\("Forge Core 当前离线。"\)/, `${fnName} must throw when offline`);
+      assert.match(body, /catch \(error\) \{\s*lastError\.set\(errorText\(error\)\);\s*throw error;/, `${fnName} must set lastError and rethrow`);
+    }
+
+    assert.match(storeSrc, /try \{\s*created = await createSession\(targetWorkspace, targetProjectId\);\s*\} catch \(error\) \{\s*showToast\(errorText\(error\), \{ tone: "danger" \}\);\s*return false;\s*\}/);
+    assert.match(storeSrc, /try \{\s*await createSession\(targetWorkspace, targetProjectId\);\s*\} catch \(error\) \{\s*showToast\(errorText\(error\), \{ tone: "danger" \}\);\s*\}/);
+  });
+
+  it("wires inline role=alert errors and busy states in NewThreadDialog, PendingBoardDialog, WorkspaceBrowserDialog, and RenameThreadDialog", async () => {
+    const newThreadSrc = await readFile(join(REPO_ROOT, "src/components/NewThreadDialog.tsx"), "utf8");
+    assert.doesNotMatch(newThreadSrc, /if \(engine\(\) === "forge" && connectionState\(\) !== "online"\) return;/);
+    assert.match(newThreadSrc, /role="alert"/);
+    assert.match(newThreadSrc, /busy=\{isBusy\("create"\)\}/);
+
+    const pendingSrc = await readFile(join(REPO_ROOT, "src/components/PendingBoardDialog.tsx"), "utf8");
+    assert.match(pendingSrc, /const activeAction = signal/);
+    assert.match(pendingSrc, /const actionError = signal<string \| undefined>/);
+    assert.match(pendingSrc, /role="alert"/);
+    assert.match(pendingSrc, /busy=\{isActionBusy\("suggestion", item\(\)\.id, false\)\}/);
+    assert.match(pendingSrc, /busy=\{isActionBusy\("suggestion", item\(\)\.id, true\)\}/);
+    assert.match(pendingSrc, /busy=\{isActionBusy\("outbox", item\(\)\.id, false\)\}/);
+    assert.match(pendingSrc, /busy=\{isActionBusy\("outbox", item\(\)\.id, true\)\}/);
+    assert.doesNotMatch(pendingSrc, /onPress=\{\(\) => void decide(?:Suggestion|Outbox)\(/);
+
+    const dialogsSrc = await readFile(join(REPO_ROOT, "src/components/Dialogs.tsx"), "utf8");
+    assert.match(dialogsSrc, /await createSession\(currentPath\);\s*registerWorkspace\(currentPath\);\s*close\(\);/);
+    assert.match(dialogsSrc, /busy=\{submitting\(\) \|\| isBusy\("create"\)\}/);
+    assert.match(dialogsSrc, /await renameSession\(id, title\);\s*close\(\);/);
+    assert.match(dialogsSrc, /busy=\{submitting\(\) \|\| isBusy\("sessionOp"\)\}/);
+    assert.equal((dialogsSrc.match(/role="alert"/g) ?? []).length >= 2, true, "Both WorkspaceBrowserDialog and RenameThreadDialog must render role=alert");
+    assert.equal(/\btext-primary(?!-foreground)\b/.test(dialogsSrc), false);
+  });
+
+  it("catches rejections in non-modal callers (CommandPalette, Transcript, ChangesTab) and shows danger toasts", async () => {
+    const paletteSrc = await readFile(join(REPO_ROOT, "src/components/CommandPalette.tsx"), "utf8");
+    assert.match(paletteSrc, /createSession\(\)\.catch\(\(error\) => \{\s*showToast\(errorText\(error\), \{ tone: "danger" \}\);/);
+    assert.match(paletteSrc, /createThread\(\{ isolation: "scratch" \}\)\.catch\(\(error\) => \{\s*showToast\(errorText\(error\), \{ tone: "danger" \}\);/);
+
+    const transcriptSrc = await readFile(join(REPO_ROOT, "src/components/Transcript.tsx"), "utf8");
+    assert.match(transcriptSrc, /createThread\(\{ engine: "pty", ptyPreset: preset\(\)\.id, isolation: "shared" \}\)\.catch\(\(error\) => \{\s*showToast\(errorText\(error\), \{ tone: "danger" \}\);/);
+
+    const changesSrc = await readFile(join(REPO_ROOT, "src/components/review/ChangesTab.tsx"), "utf8");
+    assert.match(changesSrc, /decideOutbox\(item\(\)\.id, false\)\.catch\(\(error\) => \{\s*showToast\(errorText\(error\), \{ tone: "danger" \}\);/);
+    assert.match(changesSrc, /decideOutbox\(item\(\)\.id, true\)\.catch\(\(error\) => \{\s*showToast\(errorText\(error\), \{ tone: "danger" \}\);/);
+  });
+});
+
