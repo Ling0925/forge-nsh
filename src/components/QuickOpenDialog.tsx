@@ -22,6 +22,7 @@ import {
 import {
   activeSnapshot,
   activeThreadMeta,
+  canHover,
   connectInfo,
   focusComposer,
   openReview,
@@ -29,7 +30,7 @@ import {
   viewportHeight,
   workspace,
 } from "../store";
-import { elevatedShadow, focusRingClass, intentRevealClass, motionClasses, textClasses } from "../theme";
+import { elevatedShadow, focusRingClass, intentRevealClassFor, motionClasses, textClasses } from "../theme";
 import { showToast } from "../toast";
 import { Button, Icon, isImeComposingEvent, ModalDialog } from "../ui";
 
@@ -313,7 +314,7 @@ export function QuickOpenDialog() {
                           </View>
                         </If>
                       </BaseButton>
-                      <View class={isRegular() && !active() ? intentRevealClass : ""}>
+                      <View class={intentRevealClassFor(canHover() && !active())}>
                         <Button
                           variant="ghost"
                           size="xs"

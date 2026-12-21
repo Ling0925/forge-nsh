@@ -83,6 +83,11 @@ import {
   type WorkspaceDirectoryPage,
 } from "./protocol";
 import {
+  bindHoverCapability,
+  type HoverWindowLike,
+  readInitialHoverCapability,
+} from "./hover-capability";
+import {
   createFleetHelloFallback,
   createWorkspaceAllowDeduper,
 } from "./refresh-coordinator";
@@ -295,6 +300,11 @@ function readInitialViewportHeight(): number {
 
 export const viewportWidth = signal<number>(readInitialViewportWidth());
 export const viewportHeight = signal<number>(readInitialViewportHeight());
+export const canHover = signal<boolean>(readInitialHoverCapability(readViewportWin() as HoverWindowLike | undefined));
+
+export function setCanHover(next: boolean): void {
+  if (canHover() !== next) canHover.set(next);
+}
 
 export function setViewportWidth(width: number): void {
   if (Number.isFinite(width) && width > 0) {
@@ -4449,6 +4459,7 @@ function bindNetworkLifecycle(): void {
   });
   win?.window?.addEventListener?.("resize", syncViewportFromWindow);
   win?.window?.visualViewport?.addEventListener?.("resize", syncViewportFromWindow);
+  bindHoverCapability(win?.window as HoverWindowLike | undefined, setCanHover);
   win?.document?.addEventListener?.("visibilitychange", () => {
     if (win.document?.visibilityState !== "visible") return;
     if (connectionState() !== "online" || socketState() !== "live") {

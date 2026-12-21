@@ -11,8 +11,8 @@ import {
 import { compactPath } from "../../format";
 import type { DiffHunk } from "../../protocol";
 import { openWorkspaceFileAtLine, selectedDiffPath } from "../../review-store";
-import { activeRun, openReview } from "../../store";
-import { focusRingClass, intentRevealClass, motionClasses, textClasses } from "../../theme";
+import { activeRun, canHover, openReview } from "../../store";
+import { focusRingClass, intentRevealClassFor, motionClasses, textClasses } from "../../theme";
 import {
   describeTool,
   formatDuration,
@@ -183,7 +183,7 @@ function FileChangeEvidence(props: { change: ToolChangeItem }) {
   );
 }
 
-function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean }) {
+function CommandEvidence(props: { call: ToolExecutionItem }) {
   const result = () => props.call.commandResult;
   const statusLine = () => {
     const res = result();
@@ -206,7 +206,7 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
                 $ {props.call.command}
               </Text>
             </View>
-            <View class={`min-h-6 ${props.isRegular ? intentRevealClass : ""}`}>
+            <View class={`min-h-6 ${intentRevealClassFor(canHover())}`}>
               <CopyButton text={props.call.command ?? ""} accessibilityLabel={ARIA_LABELS.copyCommand} />
             </View>
           </View>
@@ -222,7 +222,7 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
         <View class="group gap-1">
           <View class="flex-row items-center justify-between gap-2">
             <Text class={textClasses.label}>标准输出</Text>
-            <View class={`min-h-6 ${props.isRegular ? intentRevealClass : ""}`}>
+            <View class={`min-h-6 ${intentRevealClassFor(canHover())}`}>
               <CopyButton text={result()!.stdout} accessibilityLabel={ARIA_LABELS.copyStdout} />
             </View>
           </View>
@@ -242,7 +242,7 @@ function CommandEvidence(props: { call: ToolExecutionItem; isRegular: boolean })
         <View class="group gap-1">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-[12px] font-medium leading-4 text-danger-foreground">标准错误</Text>
-            <View class={`min-h-6 ${props.isRegular ? intentRevealClass : ""}`}>
+            <View class={`min-h-6 ${intentRevealClassFor(canHover())}`}>
               <CopyButton text={result()!.stderr} accessibilityLabel={ARIA_LABELS.copyStderr} />
             </View>
           </View>
@@ -327,7 +327,7 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean; forceOpen
           <If when={hasDetails()}>
             <View class="mb-2 ml-4 mr-2.5 gap-2 border-l-2 border-border-subtle pl-3 pt-1">
               <If when={hasCommandEvidence()}>
-                <CommandEvidence call={props.call} isRegular={isRegular()} />
+                <CommandEvidence call={props.call} />
               </If>
 
               <If when={hasChanges()}>
@@ -342,7 +342,7 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean; forceOpen
                 <View class="group gap-1">
                   <View class="flex-row items-center justify-between gap-2">
                     <Text class={textClasses.label}>输入参数</Text>
-                    <View class={`min-h-6 ${isRegular() ? intentRevealClass : ""}`}>
+                    <View class={`min-h-6 ${intentRevealClassFor(canHover())}`}>
                       <CopyButton text={formattedArguments() ?? ""} accessibilityLabel={ariaCopyToolInput(props.call.label)} />
                     </View>
                   </View>
@@ -364,7 +364,7 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean; forceOpen
                     <Text class={`text-[12px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-muted-foreground"}`}>
                       {isError() ? "错误信息" : "输出结果"}
                     </Text>
-                    <View class={`min-h-6 ${isRegular() ? intentRevealClass : ""}`}>
+                    <View class={`min-h-6 ${intentRevealClassFor(canHover())}`}>
                       <CopyButton text={props.call.output ?? ""} accessibilityLabel={ariaCopyToolOutput(props.call.label)} />
                     </View>
                   </View>
