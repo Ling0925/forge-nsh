@@ -5544,5 +5544,224 @@ describe("Compact terminal input, stage mode, and dialog scroll", () => {
   });
 });
 
+describe("Composer slash command statuses and queue busy locks", () => {
+  it("returns offline, busy, error, and ok statuses from forkSession and compactSession and clears sessionOp busy", async () => {
+    const store = await import("../src/store.ts");
+    const prevRpc = store.client.rpc;
+    const prevConn = store.connectionState();
+    const prevSessions = store.sessions();
+    const prevSnapshots = store.snapshots();
+    const prevActive = store.activeSessionId();
+    const prevLastError = store.lastError();
+
+    const makeSnapshot = (id, title = "Session") => ({
+      id,
+      title,
+      status: "idle",
+      createdAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+      workspace: "/tmp/ws",
+      messages: [],
+      events: [],
+      transcript: {
+        totalMessages: 0,
+        loadedMessages: 0,
+        hasMoreMessages: false,
+        totalEvents: 0,
+        loadedEvents: 0,
+        hasMoreEvents: false,
+      },
+    });
+
+    try {
+      // 1. Offline returns "offline" without issuing any RPC.
+      let rpcCalls = 0;
+      store.client.rpc = async () => {
+        rpcCalls += 1;
+        return null;
+      };
+      store.connectionState.set("offline");
+      assert.equal(await store.forkSession("s-1"), "offline");
+      assert.equal(await store.compactSession("s-1"), "offline");
+      assert.equal(rpcCalls, 0);
+      assert.equal(store.isBusy("sessionOp"), false);
+
+      // 2. Online concurrent calls return "busy" while in flight and resolve to "ok".
+      store.connectionState.set("online");
+      let resolveCompact;
+      let compactCalls = 0;
+      store.client.rpc = async (method, params) => {
+        if (method === "compactSession") {
+          compactCalls += 1;
+          return await new Promise((resolve) => {
+            resolveCompact = () => resolve(makeSnapshot(params.sessionId));
+          });
+        }
+        if (method === "getSessionPage") {
+          return makeSnapshot(params.sessionId, "Compacted");
+        }
+        return null;
+      };
+
+      const firstCompact = store.compactSession("s-1");
+      assert.equal(store.isBusy("sessionOp"), true);
+      assert.equal(await store.compactSession("s-1"), "busy");
+      assert.equal(await store.forkSession("s-1"), "busy");
+      assert.equal(compactCalls, 1);
+
+      resolveCompact();
+      assert.equal(await firstCompact, "ok");
+      assert.equal(store.isBusy("sessionOp"), false);
+
+      // 3. forkSession success and busy deduplication.
+      let resolveFork;
+      let forkCalls = 0;
+      store.client.rpc = async (method, params) => {
+        if (method === "forkSession") {
+          forkCalls += 1;
+          return await new Promise((resolve) => {
+            resolveFork = () => resolve(makeSnapshot("s-forked", "Forked"));
+          });
+        }
+        if (method === "getSessionPage") {
+          return makeSnapshot(params.sessionId, "Forked");
+        }
+        if (method === "listInputs") {
+          return { sessionId: params.sessionId, paused: false, items: [] };
+        }
+        return null;
+      };
+
+      const firstFork = store.forkSession("s-1");
+      assert.equal(store.isBusy("sessionOp"), true);
+      assert.equal(await store.forkSession("s-1"), "busy");
+      assert.equal(forkCalls, 1);
+
+      resolveFork();
+      assert.equal(await firstFork, "ok");
+      assert.equal(store.isBusy("sessionOp"), false);
+
+      // 4. RPC rejection returns "error", populates lastError, and releases busy lock.
+      store.client.rpc = async () => {
+        throw new Error("rpc boom");
+      };
+      assert.equal(await store.compactSession("s-1"), "error");
+      assert.match(store.lastError() ?? "", /rpc boom/);
+      assert.equal(store.isBusy("sessionOp"), false);
+
+      assert.equal(await store.forkSession("s-1"), "error");
+      assert.match(store.lastError() ?? "", /rpc boom/);
+      assert.equal(store.isBusy("sessionOp"), false);
+    } finally {
+      store.client.rpc = prevRpc;
+      store.connectionState.set(prevConn);
+      store.sessions.set(prevSessions);
+      store.snapshots.set(prevSnapshots);
+      store.activeSessionId.set(prevActive);
+      store.lastError.set(prevLastError);
+    }
+  });
+
+  it("guards cancelQueuedInput and toggleInputQueuePause against offline calls, duplicate clicks, and stuck busy state on RPC rejection", async () => {
+    const store = await import("../src/store.ts");
+    const toast = await import("../src/toast.ts");
+    const prevRpc = store.client.rpc;
+    const prevConn = store.connectionState();
+    const prevQueues = store.inputQueues();
+    const prevLastError = store.lastError();
+
+    try {
+      toast.clearAllToasts();
+      store.inputQueues.set({
+        "s-q": {
+          sessionId: "s-q",
+          paused: false,
+          items: [{ inputId: "in-1", input: { prompt: "queued prompt" } }],
+        },
+      });
+
+      // 1. Offline drops calls silently without RPC or busy flags.
+      let rpcCalls = 0;
+      store.client.rpc = async () => {
+        rpcCalls += 1;
+        return null;
+      };
+      store.connectionState.set("offline");
+      await store.toggleInputQueuePause("s-q");
+      await store.cancelQueuedInput("s-q", "in-1");
+      assert.equal(rpcCalls, 0);
+      assert.equal(store.isBusy("queue_pause"), false);
+      assert.equal(store.isBusy("queue_cancel"), false);
+
+      // 2. Online toggleInputQueuePause deduplicates concurrent calls while in flight.
+      store.connectionState.set("online");
+      let pauseCalls = 0;
+      let resolvePause;
+      store.client.rpc = async (method, params) => {
+        if (method === "pauseInputs") {
+          pauseCalls += 1;
+          return await new Promise((resolve) => {
+            resolvePause = () => resolve({ sessionId: params.sessionId, paused: true, items: [] });
+          });
+        }
+        return null;
+      };
+
+      const p1 = store.toggleInputQueuePause("s-q");
+      assert.equal(store.isBusy("queue_pause"), true);
+      const p2 = store.toggleInputQueuePause("s-q");
+      await p2;
+      assert.equal(pauseCalls, 1, "duplicate toggleInputQueuePause while in flight must be ignored");
+      resolvePause();
+      await p1;
+      assert.equal(store.isBusy("queue_pause"), false);
+      assert.equal(store.inputQueues()["s-q"]?.paused, true);
+
+      // 3. Online cancelQueuedInput deduplicates concurrent calls while in flight.
+      let cancelCalls = 0;
+      let resolveCancel;
+      store.client.rpc = async (method, params) => {
+        if (method === "cancelInput") {
+          cancelCalls += 1;
+          return await new Promise((resolve) => {
+            resolveCancel = () => resolve(true);
+          });
+        }
+        if (method === "listInputs") {
+          return { sessionId: params.sessionId, paused: true, items: [] };
+        }
+        return null;
+      };
+
+      const c1 = store.cancelQueuedInput("s-q", "in-1");
+      assert.equal(store.isBusy("queue_cancel"), true);
+      const c2 = store.cancelQueuedInput("s-q", "in-1");
+      await c2;
+      assert.equal(cancelCalls, 1, "duplicate cancelQueuedInput while in flight must be ignored");
+      resolveCancel();
+      await c1;
+      assert.equal(store.isBusy("queue_cancel"), false);
+
+      // 4. Rejecting RPC clears busy flags in finally so controls recover immediately.
+      store.client.rpc = async () => {
+        throw new Error("queue rpc failed");
+      };
+      await store.toggleInputQueuePause("s-q");
+      assert.equal(store.isBusy("queue_pause"), false);
+      assert.match(store.lastError() ?? "", /queue rpc failed/);
+
+      await store.cancelQueuedInput("s-q", "in-1");
+      assert.equal(store.isBusy("queue_cancel"), false);
+      assert.match(store.lastError() ?? "", /queue rpc failed/);
+    } finally {
+      toast.clearAllToasts();
+      store.client.rpc = prevRpc;
+      store.connectionState.set(prevConn);
+      store.inputQueues.set(prevQueues);
+      store.lastError.set(prevLastError);
+    }
+  });
+});
+
 
 
