@@ -431,12 +431,13 @@ describe("Composer & ShortcutsDialog Phase 2B wiring & design compliance", () =>
     const composerSrc = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
 
     assert.match(storeSrc, /export const transcriptSearchQuery = signal\(""\)/);
-    assert.match(storeSrc, /Promise<"updated" \| "busy" \| "error">/);
+    assert.match(storeSrc, /Promise<"updated" \| "busy" \| "offline" \| "error">/);
     assert.match(transcriptSrc, /transcriptSearchQuery\(\)/);
     assert.doesNotMatch(transcriptSrc, /const searchQuery = signal\(/);
     assert.match(composerSrc, /const status = await setPermissionMode\(mode\)/);
     assert.match(composerSrc, /status === "updated"/);
     assert.match(composerSrc, /status === "busy"/);
+    assert.match(composerSrc, /status === "offline"/);
   });
 
   it("documents all Phase 2A/2B shortcuts in ShortcutsDialog.tsx in Chinese", async () => {

@@ -68,7 +68,7 @@ import {
   resolveWorkspaceCardDiffStat,
   type SidebarQuickFilterMode,
 } from "../triage-model";
-import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Icon, registerFocusTarget, RowContextMenu, SegmentedControl, StatusMessage } from "../ui";
+import { Button, captureFocusReturn, CascadeMenu, type CascadeMenuItem, Disclosure, Icon, registerFocusTarget, RowContextMenu, SegmentedControl, StatusMessage } from "../ui";
 
 function sessionMenuItems(session: SessionSummary): readonly CascadeMenuItem[] {
   const att = attentionFor(session);
@@ -869,12 +869,26 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
 
         <If when={filteredGroups().older.length > 0}>
           <View class="gap-0.5">
-            <BaseButton
-              onPress={() => olderExpanded.update((v) => !v)}
+            <Disclosure
+              open={olderExpanded() || filteredGroups().isFiltered}
+              onToggle={() => olderExpanded.update((v) => !v)}
               accessibilityLabel={`切换以往的对话 (${filteredGroups().older.length})`}
-              class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
+              triggerClass={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2 py-1 ${
                 isRegular() ? "min-h-8" : "min-h-9"
               } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+              content={(
+                <View class="gap-0.5">
+                  <Each of={filteredGroups().older} key={(session) => session.id}>
+                    {(session) => (
+                      <ThreadRow
+                        session={session()}
+                        compact={props.compact}
+                        cardWorkspacePath={currentCard()?.workspacePath}
+                      />
+                    )}
+                  </Each>
+                </View>
+              )}
             >
               <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
                 <Icon
@@ -887,20 +901,7 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
               <Text class={`shrink-0 ${textClasses.stat} text-dim-foreground`}>
                 {filteredGroups().older.length}
               </Text>
-            </BaseButton>
-            <If when={olderExpanded() || filteredGroups().isFiltered}>
-              <View class="gap-0.5">
-                <Each of={filteredGroups().older} key={(session) => session.id}>
-                  {(session) => (
-                    <ThreadRow
-                      session={session()}
-                      compact={props.compact}
-                      cardWorkspacePath={currentCard()?.workspacePath}
-                    />
-                  )}
-                </Each>
-              </View>
-            </If>
+            </Disclosure>
           </View>
         </If>
 
