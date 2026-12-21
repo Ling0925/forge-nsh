@@ -284,4 +284,71 @@ describe("Inline confirmation & expandable command preview UI contracts", () => 
     assert.match(src, /<Scroll style=\{\{ maxHeight: 240 \}\} contentClass="px-3 py-2">/);
     assert.match(src, /label=\{commandExpanded\(\) \? "收起命令" : "展开完整命令"\}/);
   });
+
+  it("supports expandable selectable command preview, offline guards, and per-action busy state in ApprovalCard", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+    assert.match(src, /import \{ isExpandableApprovalCommand \} from "\.\.\/transcript-actions";/);
+
+    const cardStart = src.indexOf("function ApprovalCard()");
+    const cardEnd = src.indexOf("function AdvisorAlertBar()");
+    assert.ok(cardStart >= 0 && cardEnd > cardStart, "ApprovalCard definition must exist in Composer.tsx");
+    const cardSrc = src.slice(cardStart, cardEnd);
+
+    assert.ok(!cardSrc.includes("oneLine("), "ApprovalCard must not flatten/truncate commands with oneLine");
+    assert.match(cardSrc, /const fullCommand = \(\) => approval\(\)\?\.command\?\.join\(" "\) \?\? "";/);
+    assert.match(cardSrc, /const expandableCommand = \(\) => isExpandableApprovalCommand\(fullCommand\(\)\);/);
+    assert.match(cardSrc, /effect\(\(\) => \{\s*approvalId\(\);\s*commandExpanded\.set\(false\);\s*\}\);/);
+    assert.match(cardSrc, /style=\{\{ numberOfLines: 2, textOverflow: "ellipsis" \}\}/);
+    assert.match(cardSrc, /<Scroll style=\{\{ maxHeight: 240 \}\} contentClass="px-3 py-2">/);
+    assert.match(cardSrc, /<View selectable>/);
+    assert.match(cardSrc, /selection:bg-selection/);
+    assert.match(cardSrc, /label=\{commandExpanded\(\) \? "收起命令" : "展开完整命令"\}/);
+
+    assert.match(
+      cardSrc,
+      /const busy = \(\) => isBusy\("approval_approve"\) \|\| isBusy\("approval_reject"\) \|\| isBusy\("permission"\);/,
+    );
+    assert.match(cardSrc, /busy=\{isBusy\("approval_reject"\)\}/);
+    assert.match(cardSrc, /busy=\{isBusy\("approval_approve"\)\}/);
+    assert.match(cardSrc, /busy=\{isBusy\("permission"\)\}/);
+
+    const offlineDisabledMatches = cardSrc.match(/disabled=\{busy\(\) \|\| connectionState\(\) !== "online"\}/g) ?? [];
+    assert.equal(offlineDisabledMatches.length, 3, "all three ApprovalCard action buttons must be disabled when offline");
+  });
+
+  it("splits approval busy keys and guards answerApproval, setPermissionMode, and enableAutoAndApprove offline in store.ts", async () => {
+    const storeSrc = await readFile(join(REPO_ROOT, "src/store.ts"), "utf8");
+
+    const busyTypeStart = storeSrc.indexOf("export type BusyAction =");
+    const busyTypeEnd = storeSrc.indexOf(";", busyTypeStart);
+    assert.ok(busyTypeStart >= 0 && busyTypeEnd > busyTypeStart, "BusyAction type must exist");
+    const busyTypeSrc = storeSrc.slice(busyTypeStart, busyTypeEnd);
+    assert.match(busyTypeSrc, /"approval_approve"/);
+    assert.match(busyTypeSrc, /"approval_reject"/);
+    assert.doesNotMatch(busyTypeSrc, /"approval"(?!_)/);
+
+    const permStart = storeSrc.indexOf("export async function setPermissionMode(");
+    const permEnd = storeSrc.indexOf("export async function enableAutoAndApprove(", permStart);
+    assert.ok(permStart >= 0 && permEnd > permStart, "setPermissionMode must exist");
+    const permSrc = storeSrc.slice(permStart, permEnd);
+    assert.match(permSrc, /if \(connectionState\(\) !== "online" \|\| isBusy\("permission"\)\) return;/);
+
+    const autoEnd = storeSrc.indexOf("export function closeSettings(", permEnd);
+    assert.ok(autoEnd > permEnd, "enableAutoAndApprove must exist");
+    const autoSrc = storeSrc.slice(permEnd, autoEnd);
+    assert.match(autoSrc, /if \(connectionState\(\) !== "online"\) return;/);
+
+    const approvalStart = storeSrc.indexOf("export async function answerApproval(");
+    const approvalEnd = storeSrc.indexOf("function appendLimited(", approvalStart);
+    assert.ok(approvalStart >= 0 && approvalEnd > approvalStart, "answerApproval must exist");
+    const approvalSrc = storeSrc.slice(approvalStart, approvalEnd);
+    assert.match(approvalSrc, /if \(connectionState\(\) !== "online"\) return;/);
+    assert.match(
+      approvalSrc,
+      /if \(!run\.runId \|\| !approval \|\| isBusy\("approval_approve"\) \|\| isBusy\("approval_reject"\)\) return;/,
+    );
+    assert.match(approvalSrc, /const busyKey: BusyAction = approved \? "approval_approve" : "approval_reject";/);
+    assert.match(approvalSrc, /setBusy\(busyKey, true\);/);
+    assert.match(approvalSrc, /setBusy\(busyKey, false\);/);
+  });
 });

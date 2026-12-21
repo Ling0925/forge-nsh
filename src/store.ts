@@ -176,7 +176,8 @@ export type BusyAction =
   | "steer"
   | "queue"
   | "cancel"
-  | "approval"
+  | "approval_approve"
+  | "approval_reject"
   | "refresh"
   | "permission"
   | "sessionOp";
@@ -2852,7 +2853,7 @@ export function applyThemePreset(preset: ThemePreset): void {
 }
 
 export async function setPermissionMode(mode: PermissionPreference): Promise<void> {
-  if (isBusy("permission")) return;
+  if (connectionState() !== "online" || isBusy("permission")) return;
   permissionMode.set(mode);
   setBusy("permission", true);
   lastError.set(undefined);
@@ -2877,6 +2878,7 @@ export async function setPermissionMode(mode: PermissionPreference): Promise<voi
 }
 
 export async function enableAutoAndApprove(): Promise<void> {
+  if (connectionState() !== "online") return;
   await setPermissionMode("unrestricted");
   if (activeRun().pendingApproval) {
     await answerApproval(true);
@@ -3675,12 +3677,14 @@ export async function answerChildApproval(
 }
 
 export async function answerApproval(approved: boolean): Promise<void> {
+  if (connectionState() !== "online") return;
   const sessionId = activeSessionId();
   if (!sessionId) return;
   const run = runFor(sessionId);
   const approval = run.pendingApproval;
-  if (!run.runId || !approval || isBusy("approval")) return;
-  setBusy("approval", true);
+  if (!run.runId || !approval || isBusy("approval_approve") || isBusy("approval_reject")) return;
+  const busyKey: BusyAction = approved ? "approval_approve" : "approval_reject";
+  setBusy(busyKey, true);
   try {
     await client.rpc<null>("answerApproval", {
       runId: run.runId,
@@ -3695,7 +3699,7 @@ export async function answerApproval(approved: boolean): Promise<void> {
   } catch (error) {
     lastError.set(errorText(error));
   } finally {
-    setBusy("approval", false);
+    setBusy(busyKey, false);
   }
 }
 

@@ -90,6 +90,7 @@ import {
 } from "../store";
 import { cardShadow, composerShadow, elevatedShadow, focusRingClass, motionClasses, subtleShadow } from "../theme";
 import { showToast } from "../toast";
+import { isExpandableApprovalCommand } from "../transcript-actions";
 import { Button, createStatusAnnouncer, Icon, type IconName, Kbd, ProgressBar, SegmentedControl, StatusMessage, Surface } from "../ui";
 
 const PERMISSION_MODES: readonly {
@@ -486,8 +487,18 @@ function ComposerConfigTrigger(props: {
 
 function ApprovalCard() {
   const isRegular = () => horizontalSizeClass() === "regular";
+  const commandExpanded = signal(false);
   const approval = () => activeRun().pendingApproval;
-  const busy = () => isBusy("approval") || isBusy("permission");
+  const approvalId = () => approval()?.id;
+  const fullCommand = () => approval()?.command?.join(" ") ?? "";
+  const expandableCommand = () => isExpandableApprovalCommand(fullCommand());
+  const busy = () => isBusy("approval_approve") || isBusy("approval_reject") || isBusy("permission");
+
+  effect(() => {
+    approvalId();
+    commandExpanded.set(false);
+  });
+
   return (
     <StatusMessage politeness="assertive" when={approval() !== undefined}>
       <View class="mx-auto mb-3 w-full max-w-[780px]">
@@ -501,11 +512,40 @@ function ApprovalCard() {
           <Text class="text-[13px] leading-5 text-muted-foreground">
             {clampText(approval()?.description ?? "", 500)}
           </Text>
-          <If when={(approval()?.command?.length ?? 0) > 0}>
-            <View class="rounded-(--radius-lg) border border-code-border bg-code px-3 py-2">
-              <Text class="font-mono text-[12px] leading-5 text-code-foreground">
-                {oneLine(approval()?.command?.join(" ") ?? "", 220)}
-              </Text>
+          <If when={fullCommand().length > 0}>
+            <View class="overflow-hidden rounded-(--radius-lg) border border-code-border bg-code">
+              <If
+                when={expandableCommand() && commandExpanded()}
+                else={(
+                  <View class="px-3 py-2">
+                    <Text
+                      class="font-mono text-[12px] leading-5 text-code-foreground"
+                      style={{ numberOfLines: 2, textOverflow: "ellipsis" }}
+                    >
+                      {fullCommand()}
+                    </Text>
+                  </View>
+                )}
+              >
+                <Scroll style={{ maxHeight: 240 }} contentClass="px-3 py-2">
+                  <View selectable>
+                    <Text class="font-mono text-[12px] leading-5 text-code-foreground selection:bg-selection">
+                      {fullCommand()}
+                    </Text>
+                  </View>
+                </Scroll>
+              </If>
+              <If when={expandableCommand()}>
+                <View class="flex-row items-center justify-end border-t border-code-border px-2 py-1">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    icon={commandExpanded() ? "chevron-down" : "chevron-right"}
+                    label={commandExpanded() ? "收起命令" : "展开完整命令"}
+                    onPress={() => commandExpanded.update((v) => !v)}
+                  />
+                </View>
+              </If>
             </View>
           </If>
           <View class="flex-row flex-wrap items-center justify-end gap-2">
@@ -513,8 +553,9 @@ function ApprovalCard() {
               variant="outline"
               size="sm"
               accessibilityLabel={ARIA_LABELS.rejectShortcut}
+              busy={isBusy("approval_reject")}
               onPress={() => void answerApproval(false)}
-              disabled={busy()}
+              disabled={busy() || connectionState() !== "online"}
             >
               <Text class="text-[13px] font-medium leading-4 text-foreground group-disabled:text-control-disabled-foreground">
                 拒绝
@@ -527,9 +568,9 @@ function ApprovalCard() {
               variant="secondary"
               size="sm"
               accessibilityLabel={ARIA_LABELS.approveOnceShortcut}
-              busy={isBusy("approval")}
+              busy={isBusy("approval_approve")}
               onPress={() => void answerApproval(true)}
-              disabled={busy()}
+              disabled={busy() || connectionState() !== "online"}
             >
               <Text class="text-[13px] font-medium leading-4 text-secondary-foreground group-disabled:text-control-disabled-foreground">
                 允许本次
@@ -545,7 +586,7 @@ function ApprovalCard() {
               label="切换自动模式"
               busy={isBusy("permission")}
               onPress={() => void enableAutoAndApprove()}
-              disabled={busy()}
+              disabled={busy() || connectionState() !== "online"}
             />
           </View>
         </Surface>
