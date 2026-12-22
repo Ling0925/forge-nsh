@@ -502,6 +502,7 @@ export function FilesTab() {
               variant={treeDrawerOpen() ? "secondary" : "ghost"}
               size="xs"
               icon="folder"
+              expanded={treeDrawerOpen()}
               label="目录树"
               onPress={() => treeDrawerOpen.update((v) => !v)}
               accessibilityLabel={treeDrawerOpen() ? "收起目录树" : "展开目录树"}
@@ -511,6 +512,7 @@ export function FilesTab() {
               <Button
                 variant={findOpen() ? "secondary" : "ghost"}
                 size="icon"
+                expanded={findOpen()}
                 onPress={() => {
                   const next = !findOpen();
                   findOpen.set(next);
@@ -527,6 +529,7 @@ export function FilesTab() {
               <Button
                 variant={editorSoftWrap() ? "secondary" : "ghost"}
                 size="xs"
+                pressed={editorSoftWrap()}
                 label={editorSoftWrap() ? "折行" : "滚动"}
                 onPress={() => editorSoftWrap.update((v) => !v)}
                 accessibilityLabel="切换代码预览自动换行"

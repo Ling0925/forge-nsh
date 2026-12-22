@@ -1,5 +1,5 @@
 import { horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton, Collapsible } from "nsh/base";
+import { Button as BaseButton } from "nsh/base";
 import {
   ARIA_LABELS,
   ariaCopyToolInput,
@@ -28,6 +28,7 @@ import {
 } from "../../transcript-actions";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { Disclosure } from "../../ui/disclosure";
 import { Icon } from "../../ui/icon";
 import { CopyButton, runCommandInSplitTerminal } from "./MessageRows";
 
@@ -318,137 +319,129 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean; forceOpen
     void openWorkspaceFileAtLine(target.path, target.line);
   };
 
+  const renderDetails = () => (
+    <If when={hasDetails()}>
+      <View class="mb-2 ml-4 mr-2.5 gap-2 border-l-2 border-border-subtle pl-3 pt-1">
+        <If when={hasCommandEvidence()}>
+          <CommandEvidence call={props.call} />
+        </If>
+
+        <If when={hasChanges()}>
+          <View class="gap-1.5">
+            <Each of={props.call.changes ?? []} key={(change) => change.path}>
+              {(change) => <FileChangeEvidence change={change()} />}
+            </Each>
+          </View>
+        </If>
+
+        <If when={expanded() && showGenericInput()}>
+          <View class="group gap-1">
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class={textClasses.label}>输入参数</Text>
+              <View class={`min-h-6 ${intentRevealClassFor(canHover())}`}>
+                <CopyButton text={formattedArguments() ?? ""} accessibilityLabel={ariaCopyToolInput(props.call.label)} />
+              </View>
+            </View>
+            <View class="overflow-hidden rounded-(--radius) border border-code-border bg-code">
+              <Scroll style={{ maxHeight: 240 }} contentClass="px-2.5 py-1.5">
+                <View selectable>
+                  <Text class="font-mono text-[12px] leading-5 text-muted-foreground selection:bg-selection">
+                    {formattedArguments()}
+                  </Text>
+                </View>
+              </Scroll>
+            </View>
+          </View>
+        </If>
+
+        <If when={showGenericOutput()}>
+          <View class="group gap-1">
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class={`text-[12px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-muted-foreground"}`}>
+                {isError() ? "错误信息" : "输出结果"}
+              </Text>
+              <View class={`min-h-6 ${intentRevealClassFor(canHover())}`}>
+                <CopyButton text={props.call.output ?? ""} accessibilityLabel={ariaCopyToolOutput(props.call.label)} />
+              </View>
+            </View>
+            <View
+              class={`overflow-hidden rounded-(--radius) border ${
+                isError() ? "border-danger-border bg-danger-soft" : "border-code-border bg-code"
+              }`}
+            >
+              <Scroll style={{ maxHeight: 240 }} contentClass="px-2.5 py-1.5">
+                <View selectable>
+                  <Text class={`font-mono text-[12px] leading-5 selection:bg-selection ${isError() ? "text-danger-foreground" : "text-code-foreground"}`}>
+                    {props.call.output}
+                  </Text>
+                </View>
+              </Scroll>
+            </View>
+          </View>
+        </If>
+      </View>
+    </If>
+  );
+
   return (
     <View>
-      <Collapsible
-        open={expanded()}
-        reveal
-        content={(
-          <If when={hasDetails()}>
-            <View class="mb-2 ml-4 mr-2.5 gap-2 border-l-2 border-border-subtle pl-3 pt-1">
-              <If when={hasCommandEvidence()}>
-                <CommandEvidence call={props.call} />
-              </If>
-
-              <If when={hasChanges()}>
-                <View class="gap-1.5">
-                  <Each of={props.call.changes ?? []} key={(change) => change.path}>
-                    {(change) => <FileChangeEvidence change={change()} />}
-                  </Each>
-                </View>
-              </If>
-
-              <If when={expanded() && showGenericInput()}>
-                <View class="group gap-1">
-                  <View class="flex-row items-center justify-between gap-2">
-                    <Text class={textClasses.label}>输入参数</Text>
-                    <View class={`min-h-6 ${intentRevealClassFor(canHover())}`}>
-                      <CopyButton text={formattedArguments() ?? ""} accessibilityLabel={ariaCopyToolInput(props.call.label)} />
-                    </View>
-                  </View>
-                  <View class="overflow-hidden rounded-(--radius) border border-code-border bg-code">
-                    <Scroll style={{ maxHeight: 240 }} contentClass="px-2.5 py-1.5">
-                      <View selectable>
-                        <Text class="font-mono text-[12px] leading-5 text-muted-foreground selection:bg-selection">
-                          {formattedArguments()}
-                        </Text>
-                      </View>
-                    </Scroll>
-                  </View>
-                </View>
-              </If>
-
-              <If when={showGenericOutput()}>
-                <View class="group gap-1">
-                  <View class="flex-row items-center justify-between gap-2">
-                    <Text class={`text-[12px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-muted-foreground"}`}>
-                      {isError() ? "错误信息" : "输出结果"}
-                    </Text>
-                    <View class={`min-h-6 ${intentRevealClassFor(canHover())}`}>
-                      <CopyButton text={props.call.output ?? ""} accessibilityLabel={ariaCopyToolOutput(props.call.label)} />
-                    </View>
-                  </View>
-                  <View
-                    class={`overflow-hidden rounded-(--radius) border ${
-                      isError() ? "border-danger-border bg-danger-soft" : "border-code-border bg-code"
-                    }`}
-                  >
-                    <Scroll style={{ maxHeight: 240 }} contentClass="px-2.5 py-1.5">
-                      <View selectable>
-                        <Text class={`font-mono text-[12px] leading-5 selection:bg-selection ${isError() ? "text-danger-foreground" : "text-code-foreground"}`}>
-                          {props.call.output}
-                        </Text>
-                      </View>
-                    </Scroll>
-                  </View>
-                </View>
-              </If>
-            </View>
-          </If>
+      <If
+        when={fileTarget() !== undefined}
+        else={(
+          <Disclosure
+            open={expanded()}
+            reveal
+            disabled={!hasDetails()}
+            onToggle={() => manualExpanded.update((value) => !value)}
+            accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
+            triggerClass={`w-full flex-row items-center gap-2 ${props.indented ? "rounded-(--radius) px-2.5" : "px-3"} py-1.5 ${motionClasses.color} ${focusRingClass} ${
+              isError() ? "enabled:hover:bg-danger-soft/60" : "enabled:hover:bg-surface-hover"
+            }`}
+            triggerStyle={{ minHeight: rowMinHeight() }}
+            content={renderDetails()}
+          >
+            <View class={`size-1.5 shrink-0 rounded-full ${statusDotClass(props.call.status)}`} />
+            <Icon name={props.call.icon} size="xs" tone={isError() ? "danger" : "muted"} />
+            <Text class={`text-[12px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-foreground"}`}>
+              {props.call.label}
+            </Text>
+            <Text
+              class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-muted-foreground"
+              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+            >
+              {props.call.summary}
+            </Text>
+            <If when={totals() !== undefined}>
+              <View class="flex-row items-center gap-1.5">
+                <Text class={`${textClasses.stat} text-foreground`}>+{totals()?.added ?? 0}</Text>
+                <Text class={`${textClasses.stat} text-danger-foreground`}>-{totals()?.removed ?? 0}</Text>
+              </View>
+            </If>
+            <If when={exitCode() !== undefined && exitCode() !== null && exitCode() !== 0}>
+              <Badge tone="danger" label={`退出 ${exitCode()}`} />
+            </If>
+            <If when={duration() !== undefined}>
+              <Text class={`${textClasses.stat} text-dim-foreground`}>{duration()}</Text>
+            </If>
+            <If when={hasDetails()}>
+              <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
+            </If>
+          </Disclosure>
         )}
       >
-        <If
-          when={fileTarget() !== undefined}
-          else={(
-            <BaseButton
-              selected={expanded()}
-              disabled={!hasDetails()}
-              onPress={() => manualExpanded.update((value) => !value)}
-              accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
-              class={`w-full flex-row items-center gap-2 ${props.indented ? "rounded-(--radius) px-2.5" : "px-3"} py-1.5 ${motionClasses.color} ${focusRingClass} ${
-                isError() ? "enabled:hover:bg-danger-soft/60" : "enabled:hover:bg-surface-hover"
-              }`}
-              style={{ minHeight: rowMinHeight() }}
-            >
-              <View class={`size-1.5 shrink-0 rounded-full ${statusDotClass(props.call.status)}`} />
-              <Icon name={props.call.icon} size="xs" tone={isError() ? "danger" : "muted"} />
-              <Text class={`text-[12px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-foreground"}`}>
-                {props.call.label}
-              </Text>
-              <Text
-                class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-muted-foreground"
-                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-              >
-                {props.call.summary}
-              </Text>
-              <If when={totals() !== undefined}>
-                <View class="flex-row items-center gap-1.5">
-                  <Text class={`${textClasses.stat} text-foreground`}>+{totals()?.added ?? 0}</Text>
-                  <Text class={`${textClasses.stat} text-danger-foreground`}>-{totals()?.removed ?? 0}</Text>
-                </View>
-              </If>
-              <If when={exitCode() !== undefined && exitCode() !== null && exitCode() !== 0}>
-                <Badge tone="danger" label={`退出 ${exitCode()}`} />
-              </If>
-              <If when={duration() !== undefined}>
-                <Text class={`${textClasses.stat} text-dim-foreground`}>{duration()}</Text>
-              </If>
-              <If when={hasDetails()}>
-                <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
-              </If>
-            </BaseButton>
-          )}
-        >
-          <View
-            class={`w-full flex-row items-center gap-1 ${props.indented ? "rounded-(--radius) px-1.5" : "px-2"} ${motionClasses.color} ${
-              isError() ? "hover:bg-danger-soft/60" : "hover:bg-surface-hover"
-            }`}
-            style={{ minHeight: rowMinHeight() }}
-          >
-            <BaseButton
-              selected={expanded()}
-              disabled={!hasDetails()}
-              onPress={() => manualExpanded.update((value) => !value)}
-              accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
-              class={`shrink-0 flex-row items-center gap-2 rounded-(--radius-sm) px-1 py-1 ${focusRingClass}`}
-              style={{ minHeight: rowMinHeight() }}
-            >
-              <View class={`size-1.5 shrink-0 rounded-full ${statusDotClass(props.call.status)}`} />
-              <Icon name={props.call.icon} size="xs" tone={isError() ? "danger" : "muted"} />
-              <Text class={`text-[12px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-foreground"}`}>
-                {props.call.label}
-              </Text>
-            </BaseButton>
+        <Disclosure
+          open={expanded()}
+          reveal
+          disabled={!hasDetails()}
+          onToggle={() => manualExpanded.update((value) => !value)}
+          accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
+          headerClass={`w-full flex-row items-center gap-1 ${props.indented ? "rounded-(--radius) px-1.5" : "px-2"} ${motionClasses.color} ${
+            isError() ? "hover:bg-danger-soft/60" : "hover:bg-surface-hover"
+          }`}
+          headerStyle={{ minHeight: rowMinHeight() }}
+          triggerClass={`shrink-0 flex-row items-center gap-2 rounded-(--radius-sm) px-1 py-1 ${focusRingClass}`}
+          triggerStyle={{ minHeight: rowMinHeight() }}
+          middleAction={(
             <BaseButton
               onPress={() => {
                 const target = fileTarget();
@@ -474,14 +467,9 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean; forceOpen
                 {props.call.summary || compactPath(fileTarget()?.path ?? "", 56)}
               </Text>
             </BaseButton>
-            <BaseButton
-              selected={expanded()}
-              disabled={!hasDetails()}
-              onPress={() => manualExpanded.update((value) => !value)}
-              accessibilityLabel={`展开或收起 ${props.call.label} 详情`}
-              class={`shrink-0 flex-row items-center gap-2 rounded-(--radius-sm) px-1 py-1 ${focusRingClass}`}
-              style={{ minHeight: rowMinHeight() }}
-            >
+          )}
+          trailingTrigger={(
+            <>
               <If when={totals() !== undefined}>
                 <View class="flex-row items-center gap-1.5">
                   <Text class={`${textClasses.stat} text-foreground`}>+{totals()?.added ?? 0}</Text>
@@ -497,10 +485,17 @@ function ToolRow(props: { call: ToolExecutionItem; indented?: boolean; forceOpen
               <If when={hasDetails()}>
                 <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
               </If>
-            </BaseButton>
-          </View>
-        </If>
-      </Collapsible>
+            </>
+          )}
+          content={renderDetails()}
+        >
+          <View class={`size-1.5 shrink-0 rounded-full ${statusDotClass(props.call.status)}`} />
+          <Icon name={props.call.icon} size="xs" tone={isError() ? "danger" : "muted"} />
+          <Text class={`text-[12px] font-medium leading-4 ${isError() ? "text-danger-foreground" : "text-foreground"}`}>
+            {props.call.label}
+          </Text>
+        </Disclosure>
+      </If>
     </View>
   );
 }
@@ -544,9 +539,13 @@ export function ToolGroupRow(props: {
           />
         )}
       >
-        <Collapsible
+        <Disclosure
           open={isGroupOpen()}
           reveal
+          onToggle={() => groupOpen.update((value) => !value)}
+          accessibilityLabel={`展开或收起 ${props.item.calls.length} 个工具步骤`}
+          triggerClass={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-hover/70 ${motionClasses.color} ${focusRingClass}`}
+          triggerStyle={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
           content={(
             <View class="mb-1.5 ml-4 mr-2 gap-0.5 border-l-2 border-border-subtle pl-2 pt-0.5">
               <Each of={props.item.calls} key={(call) => call.id}>
@@ -561,40 +560,32 @@ export function ToolGroupRow(props: {
             </View>
           )}
         >
-          <BaseButton
-            selected={isGroupOpen()}
-            onPress={() => groupOpen.update((value) => !value)}
-            accessibilityLabel={`展开或收起 ${props.item.calls.length} 个工具步骤`}
-            class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-hover/70 ${motionClasses.color} ${focusRingClass}`}
-            style={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
-          >
-            <View class="min-w-0 flex-1 flex-row items-center gap-2">
-              <View class={`size-1.5 shrink-0 rounded-full ${dotClass()}`} />
-              <Icon name="layers" size="xs" tone="muted" />
-              <Text class="text-[12px] font-medium leading-4 text-foreground tabular-nums">
-                {props.item.calls.length} 个步骤
-                {stats().errors > 0 ? ` · ${stats().errors} 项失败` : ""}
+          <View class="min-w-0 flex-1 flex-row items-center gap-2">
+            <View class={`size-1.5 shrink-0 rounded-full ${dotClass()}`} />
+            <Icon name="layers" size="xs" tone="muted" />
+            <Text class="text-[12px] font-medium leading-4 text-foreground tabular-nums">
+              {props.item.calls.length} 个步骤
+              {stats().errors > 0 ? ` · ${stats().errors} 项失败` : ""}
+            </Text>
+            <If when={stats().fileCount > 0}>
+              <Text class="text-[12px] leading-4 text-muted-foreground tabular-nums">
+                {stats().fileCount} 个文件
               </Text>
-              <If when={stats().fileCount > 0}>
-                <Text class="text-[12px] leading-4 text-muted-foreground tabular-nums">
-                  {stats().fileCount} 个文件
-                </Text>
-              </If>
-            </View>
-            <View class="flex-row items-center gap-2">
-              <If when={stats().hasDiff}>
-                <View class="flex-row items-center gap-1.5">
-                  <Text class={`${textClasses.stat} text-foreground`}>+{stats().added}</Text>
-                  <Text class={`${textClasses.stat} text-danger-foreground`}>-{stats().removed}</Text>
-                </View>
-              </If>
-              <If when={stats().duration !== undefined}>
-                <Text class={`${textClasses.stat} text-dim-foreground`}>{stats().duration}</Text>
-              </If>
-              <Icon name={isGroupOpen() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
-            </View>
-          </BaseButton>
-        </Collapsible>
+            </If>
+          </View>
+          <View class="flex-row items-center gap-2">
+            <If when={stats().hasDiff}>
+              <View class="flex-row items-center gap-1.5">
+                <Text class={`${textClasses.stat} text-foreground`}>+{stats().added}</Text>
+                <Text class={`${textClasses.stat} text-danger-foreground`}>-{stats().removed}</Text>
+              </View>
+            </If>
+            <If when={stats().duration !== undefined}>
+              <Text class={`${textClasses.stat} text-dim-foreground`}>{stats().duration}</Text>
+            </If>
+            <Icon name={isGroupOpen() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
+          </View>
+        </Disclosure>
       </If>
     </View>
   );

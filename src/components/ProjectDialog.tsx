@@ -1,5 +1,5 @@
 import { effect, horizontalSizeClass, type InputRef, Scroll, type ScrollRef, signal, Text, View, type ViewRef } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { Button as BaseButton, Toggle, ToggleGroup } from "nsh/base";
 import { ARIA_LABELS, ariaRemoveFolder } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { compactPath, errorText } from "../format";
@@ -524,30 +524,35 @@ export function ProjectDialog() {
             </FormField>
             <If when={allWorkspaces().length > 0 && canBrowse()}>
               <Scroll horizontal contentClass="flex-row gap-1.5">
-                <Each of={allWorkspaces()} key={(ws) => `prim:${ws}`}>
-                  {(ws) => {
-                    const active = () => primaryWorkspace().trim() === ws();
-                    return (
-                      <BaseButton
-                        selected={active()}
-                        onPress={() => {
-                          primaryWorkspace.set(ws());
-                          clearFieldError("primaryWorkspace");
-                          if (additionalFolders().includes(ws())) {
-                            additionalFolders.set(additionalFolders().filter((item) => item !== ws()));
-                          }
-                        }}
-                        class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${controlHeightClass()} ${motionClasses.color} ${focusRingClass} ${
-                          active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
-                        }`}
-                      >
-                        <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-muted-foreground"}`}>
-                          {workspaceDisplayName(ws())}
-                        </Text>
-                      </BaseButton>
-                    );
-                  }}
-                </Each>
+                <ToggleGroup accessibilityLabel="主工作区目录" class="flex-row gap-1.5">
+                  <Each of={allWorkspaces()} key={(ws) => `prim:${ws}`}>
+                    {(ws) => {
+                      const active = () => primaryWorkspace().trim() === ws();
+                      return (
+                        <Toggle
+                          pressed={active()}
+                          accessibilityLabel={`主工作区目录：${workspaceDisplayName(ws())}`}
+                          onChange={(event) => {
+                            if (event.pressed || !active()) {
+                              primaryWorkspace.set(ws());
+                              clearFieldError("primaryWorkspace");
+                              if (additionalFolders().includes(ws())) {
+                                additionalFolders.set(additionalFolders().filter((item) => item !== ws()));
+                              }
+                            }
+                          }}
+                          class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${controlHeightClass()} ${motionClasses.color} ${focusRingClass} ${
+                            active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
+                          }`}
+                        >
+                          <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-muted-foreground"}`}>
+                            {workspaceDisplayName(ws())}
+                          </Text>
+                        </Toggle>
+                      );
+                    }}
+                  </Each>
+                </ToggleGroup>
               </Scroll>
             </If>
           </View>
