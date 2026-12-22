@@ -77,6 +77,22 @@ export function createStatusAnnouncer(options?: {
   };
 }
 
+/**
+ * Resolves the outer live-region container class, adding `sr-only` when
+ * `visuallyHidden` is enabled so the persistent `role="status"` / `role="alert"`
+ * node remains mounted for assistive technologies while clipped visually.
+ */
+export function resolveStatusContainerClass(
+  visuallyHidden?: boolean,
+  extraClass?: string,
+): string | undefined {
+  const trimmed = extraClass?.trim() ?? "";
+  if (visuallyHidden) {
+    return trimmed.length > 0 ? `sr-only ${trimmed}` : "sr-only";
+  }
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 export interface StatusMessageProps extends Omit<ViewProps, "role" | "children"> {
   /** Live-region politeness: `"polite"` (`role="status"`) or `"assertive"` (`role="alert"`). */
   politeness?: StatusPoliteness;
@@ -90,6 +106,8 @@ export interface StatusMessageProps extends Omit<ViewProps, "role" | "children">
   message?: string;
   /** Optional debounce window (ms) for rapid `message` updates. */
   debounceMs?: number;
+  /** Visually clips the outer live-region container (`sr-only`) while keeping it mounted for screen readers. */
+  visuallyHidden?: boolean;
   /** Class applied to the `<Text>` element when rendering `message`. */
   textClass?: string;
   /** Style applied to the `<Text>` element when rendering `message`. */
@@ -110,6 +128,8 @@ export function StatusMessage(props: StatusMessageProps) {
     "when",
     "message",
     "debounceMs",
+    "visuallyHidden",
+    "class",
     "textClass",
     "textStyle",
     "children",
@@ -135,9 +155,10 @@ export function StatusMessage(props: StatusMessageProps) {
     if (hasCustomChildren()) return true;
     return announcer.value().length > 0;
   };
+  const containerClass = () => resolveStatusContainerClass(own.visuallyHidden, own.class);
 
   return (
-    <View {...rest} role={resolveStatusRole(own.politeness)}>
+    <View {...rest} class={containerClass()} role={resolveStatusRole(own.politeness)}>
       <If when={isVisible()}>
         {hasCustomChildren()
           ? own.children

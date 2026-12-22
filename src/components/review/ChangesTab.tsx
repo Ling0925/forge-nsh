@@ -83,7 +83,7 @@ import {
 } from "../../store";
 import { focusRingClass, motionClasses, reactiveToken, textClasses } from "../../theme";
 import { parseSafeHttpUrl } from "../../transcript-actions";
-import { Badge, Button, CascadeMenu, type CascadeMenuItem, Checkbox, EmptyState, FormField, FormInput, Icon, InlineConfirm, SegmentedControl, type SegmentedOption } from "../../ui";
+import { Badge, Button, CascadeMenu, type CascadeMenuItem, Checkbox, EmptyState, FormField, FormInput, Icon, InlineConfirm, SegmentedControl, type SegmentedOption, StatusMessage } from "../../ui";
 
 function outboxKindLabel(kind: string): string {
   switch (kind) {
@@ -961,7 +961,11 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
               {gitActionError()}
             </Text>
           </If>
-          <If when={gitActionMessage() !== undefined}>
+          <StatusMessage
+            politeness="polite"
+            when={gitActionMessage() !== undefined}
+            class={gitActionMessage() !== undefined ? undefined : "sr-only"}
+          >
             <View class="flex-row items-center justify-between gap-2">
               <Text class="min-w-0 flex-1 text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                 {gitActionMessage()}
@@ -979,7 +983,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
                 />
               </If>
             </View>
-          </If>
+          </StatusMessage>
 
           <If when={overflowBusyLabel() !== undefined}>
             <View role="status" class="flex-row items-center gap-2">

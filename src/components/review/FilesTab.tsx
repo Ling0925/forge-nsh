@@ -53,7 +53,7 @@ import {
 import { activeProject, activeSessionId, inspectorOpen, quickOpenDialogOpen, reviewTab, workspace } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
 import { showToast } from "../../toast";
-import { Button, EmptyState, Icon, SearchInput, SplitPanelGroup } from "../../ui";
+import { Button, EmptyState, Icon, SearchInput, SplitPanelGroup, StatusMessage } from "../../ui";
 
 function buildTreeItems(dirPath: string): TreeItem[] {
   const entries = fileEntriesByDir()[dirPath];
@@ -345,13 +345,19 @@ export function FilesTab() {
           inputClass="font-mono text-[12px] leading-4"
           style={{ minHeight: isRegular() ? 24 : 28 }}
         >
-          <If when={findQuery().length > 0}>
-            <Text class="shrink-0 font-mono text-[12px] leading-4 text-muted-foreground tabular-nums">
-              {findResult().count > 0
-                ? `${(findResult().current ?? 0) + 1}/${findResult().count}`
-                : "0/0"}
-            </Text>
-          </If>
+          <StatusMessage
+            politeness="polite"
+            debounceMs={250}
+            class="shrink-0"
+            textClass="font-mono text-[12px] leading-4 text-muted-foreground tabular-nums"
+            message={
+              findQuery().length > 0
+                ? (findResult().count > 0
+                  ? `${(findResult().current ?? 0) + 1}/${findResult().count}`
+                  : "0/0")
+                : ""
+            }
+          />
           <Button
             variant="ghost"
             size="icon"

@@ -2,7 +2,9 @@ import { createMotion, horizontalSizeClass, signal, Text, View } from "nsh";
 import { authBusy, authError, submitPairingCode } from "../pty-store";
 import { resumeAfterPairing } from "../store";
 import { elevatedShadow, textClasses } from "../theme";
-import { Button, Heading, Icon, OtpCodeInput } from "../ui";
+import { Button, Heading, Icon, OtpCodeInput, StatusMessage } from "../ui";
+
+const PAIRING_AUTH_ERROR_ID = "pairing-auth-error";
 
 export function PairingScreen() {
   const code = signal("");
@@ -39,11 +41,13 @@ export function PairingScreen() {
           </Text>
         </View>
 
-        <View class="gap-3">
+        <View>
           <OtpCodeInput
             value={code()}
             disabled={authBusy()}
             autoFocus
+            invalid={authError() !== undefined}
+            describedBy={authError() !== undefined ? PAIRING_AUTH_ERROR_ID : undefined}
             accessibilityLabel="6 位配对码"
             onChange={(value) => {
               code.set(value);
@@ -55,11 +59,15 @@ export function PairingScreen() {
             }}
           />
 
-          <If when={authError() !== undefined}>
-            <Text class="text-[13px] leading-5 text-danger-foreground" role="alert" style={{ textAlign: "center" }}>
+          <StatusMessage
+            testID={PAIRING_AUTH_ERROR_ID}
+            politeness="assertive"
+            when={authError() !== undefined}
+          >
+            <Text class="pt-3 text-[13px] leading-5 text-danger-foreground" style={{ textAlign: "center" }}>
               {authError()}
             </Text>
-          </If>
+          </StatusMessage>
         </View>
 
         <Button
