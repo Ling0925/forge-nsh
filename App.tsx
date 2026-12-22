@@ -19,6 +19,7 @@ import { Sidebar } from "./src/components/Sidebar";
 import { TerminalDock } from "./src/components/terminal/TerminalDock";
 import { ToastHost } from "./src/components/ToastHost";
 import { Transcript } from "./src/components/Transcript";
+import { buildAccessibleName } from "./src/copy";
 import { resolveEffectiveStageMode, resolveWorkbenchLayout } from "./src/header-model";
 import { shouldShowConnectionBanner } from "./src/shell-layout";
 import {
@@ -121,7 +122,7 @@ function CenterStage(props: { mainRef?: (ref: ViewRef) => void }) {
         <View class="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-surface-soft px-3 py-1">
           <BaseButton
             onPress={() => void jumpToNextBlocked()}
-            accessibilityLabel="跳转到下一个待处理事项"
+            accessibilityLabel={buildAccessibleName(`${fleetCounts().blocked} 项待处理`, "跳转到下一个待处理事项")}
             class={`min-h-9 min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) py-1 ${focusRingClass}`}
           >
             <View class="size-2 shrink-0 rounded-full bg-danger" />

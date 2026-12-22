@@ -36,7 +36,7 @@ import {
   type SlashCommandSpec,
   stepPromptHistory,
 } from "../composer-model";
-import { ARIA_LABELS, permissionLabelZh, REASONING_OPTIONS_ZH } from "../copy";
+import { ARIA_LABELS, buildAccessibleName, permissionLabelZh, REASONING_OPTIONS_ZH } from "../copy";
 import { clampText, errorText, oneLine } from "../format";
 import { isComposerModeToggleShortcut } from "../keyboard-exit";
 import type { ImageAttachment, PermissionPreference, ReasoningEffort } from "../protocol";
@@ -460,7 +460,7 @@ function ComposerConfigTrigger(props: {
                   value={runningSubmitMode()}
                   options={[
                     { value: "steer", label: "即时插话", icon: "bolt", accent: true, tooltip: "在当前工具间隙立即纠偏", accessibilityLabel: "即时插话纠偏" },
-                    { value: "queue", label: "排队发送", icon: "layers", tooltip: "等当前轮次结束后自动执行", accessibilityLabel: "加入队列等待执行" },
+                    { value: "queue", label: "排队发送", icon: "layers", tooltip: "等当前轮次结束后自动执行", accessibilityLabel: buildAccessibleName("排队发送", "加入队列等待执行") },
                   ]}
                   onChange={(next) => runningSubmitMode.set(next)}
                 />
@@ -500,7 +500,7 @@ function ComposerConfigTrigger(props: {
                   closeConfig();
                   void backgroundSubmitAndNew();
                 }}
-                accessibilityLabel="后台发送并新建线程 (⌘↵)"
+                accessibilityLabel={buildAccessibleName("后台发送并新建 (⌘↵)", "新建线程")}
               />
             </Scroll>
           </View>
@@ -1478,7 +1478,7 @@ export function Composer() {
         const id = activeSessionId();
         if (id) void compactSession(id);
       }}
-      accessibilityLabel={ARIA_LABELS.compactContextNow}
+      accessibilityLabel={buildAccessibleName(formatContextCompactPillLabel(ctxPercent() ?? 80), ARIA_LABELS.compactContextNow)}
       tooltip="上下文占用较高，点击压缩当前会话"
       class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center rounded-(--radius-lg) border border-border bg-surface-soft px-2.5 hover:bg-surface-hover active:bg-surface-pressed disabled:opacity-50 ${motionClasses.color} ${focusRingClass}`}
       style={{ boxShadow: subtleShadow() }}
@@ -1492,7 +1492,7 @@ export function Composer() {
   const renderUnconfiguredCta = () => (
     <BaseButton
       onPress={() => openSettings("provider")}
-      accessibilityLabel={ARIA_LABELS.configureProviderNow}
+      accessibilityLabel={buildAccessibleName("未配置模型 · 去设置", ARIA_LABELS.configureProviderNow)}
       tooltip="前往配置模型来源与密钥"
       class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center gap-1.5 rounded-(--radius-lg) border border-border bg-surface-soft px-2.5 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
     >

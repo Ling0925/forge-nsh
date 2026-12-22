@@ -187,6 +187,15 @@ export function describeToolTitleZh(name: string): string {
   return normalized || "工具";
 }
 
+export function buildAccessibleName(visibleLabel: string, detail?: string): string {
+  const cleanLabel = visibleLabel.trim();
+  const cleanDetail = detail?.trim() ?? "";
+  if (!cleanLabel) return cleanDetail;
+  if (!cleanDetail || cleanDetail === cleanLabel) return cleanLabel;
+  if (cleanDetail.startsWith(cleanLabel)) return cleanDetail;
+  return `${cleanLabel}，${cleanDetail}`;
+}
+
 export const ARIA_LABELS = {
   settingsNav: "设置导航",
   settingsSections: "设置分区",
@@ -217,10 +226,10 @@ export const ARIA_LABELS = {
   refreshHerdr: "刷新 Herdr 终端",
   prevHunk: "上一处差异块",
   nextHunk: "下一处差异块",
-  discardFileChanges: "丢弃所选文件的工作区变更",
+  discardFileChanges: buildAccessibleName("丢弃变更", "所选文件的工作区变更"),
   terminalInput: "终端命令输入",
   terminalSend: "发送到终端",
-  terminalTapToType: "点击以在终端中输入",
+  terminalTapToType: buildAccessibleName("聚焦输入", "在终端中输入"),
   terminalFit: "使终端宽度适配当前屏幕",
   terminalCopyTail: "复制最近终端输出",
   copyCommand: "复制命令",
@@ -252,18 +261,18 @@ export const ARIA_LABELS = {
   inFileSearch: "在当前文件中搜索",
   inFileSearchPrev: "上一个文件匹配项",
   inFileSearchNext: "下一个文件匹配项",
-  terminalSendToChat: "将终端最近输出发送到对话",
+  terminalSendToChat: buildAccessibleName("发到对话", "发送终端最近输出"),
   terminalAskFixError: "让代理排查终端错误",
   codeBlockQuote: "引用代码块到输入框",
   codeBlockRun: "在分屏终端中运行此命令",
   quoteSelection: "引用选中回复内容",
   editAndResend: "编辑并重新发送",
-  reproCommandInTerminal: "在终端中复现该命令",
-  approveOnceShortcut: "允许一次 (⌘⇧Y)",
+  reproCommandInTerminal: buildAccessibleName("在终端复现", "运行该命令"),
+  approveOnceShortcut: "允许本次 (⌘⇧Y)",
   rejectShortcut: "拒绝执行 (⌘⇧N)",
-  reconnectNow: "立即重新连接",
+  reconnectNow: "立即重连",
   compactContextNow: "立即压缩上下文",
-  configureProviderNow: "前往配置模型来源",
+  configureProviderNow: "先配置模型来源",
   renameActiveThread: "重命名当前线程",
 } as const;
 
@@ -312,8 +321,8 @@ export function ariaOpenParentThread(title: string): string {
   return `打开父线程 ${title}`;
 }
 
-export function ariaOpenSubAgent(title: string): string {
-  return `打开子代理 ${title}`;
+export function ariaOpenSubAgent(visibleLabel: string): string {
+  return buildAccessibleName(visibleLabel, "打开子代理");
 }
 
 export function ariaKillPane(title: string): string {
@@ -344,16 +353,21 @@ export function ariaOpenManagedTarget(title: string): string {
   return `打开 ${title}`;
 }
 
-export function ariaCiteLines(path: string, startLine?: number, endLine?: number): string {
-  if (typeof startLine === "number" && startLine > 0) {
-    const suffix = typeof endLine === "number" && endLine > startLine ? `L${startLine}-L${endLine}` : `L${startLine}`;
-    return `引用 ${path}:${suffix} 到输入框`;
-  }
-  return `引用 ${path} 到输入框`;
+export function ariaCiteLines(path: string, startLine?: number, endLine?: number, visibleLabel?: string): string {
+  const detail =
+    typeof startLine === "number" && startLine > 0
+      ? `引用 ${path}:${typeof endLine === "number" && endLine > startLine ? `L${startLine}-L${endLine}` : `L${startLine}`} 到输入框`
+      : `引用 ${path} 到输入框`;
+  return visibleLabel ? buildAccessibleName(visibleLabel, detail) : detail;
 }
 
-export function ariaOpenFileAtLine(path: string, line?: number): string {
-  return typeof line === "number" && line > 0 ? `在文件预览中打开 ${path} 第 ${line} 行` : `在文件预览中打开 ${path}`;
+export function ariaOpenFileAtLine(path: string, line?: number, visibleLabel?: string): string {
+  const defaultName =
+    typeof line === "number" && line > 0 ? `在文件预览中打开 ${path} 第 ${line} 行` : `在文件预览中打开 ${path}`;
+  if (!visibleLabel) return defaultName;
+  const target = typeof line === "number" && line > 0 ? `${path} 第 ${line} 行` : path;
+  const detail = visibleLabel.includes(path) ? "在文件预览中打开" : target;
+  return buildAccessibleName(visibleLabel, detail);
 }
 
 export function ariaQuickSettleThread(title: string): string {

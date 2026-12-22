@@ -11,6 +11,7 @@ import {
   View,
 } from "nsh";
 import { Button as BaseButton } from "nsh/base";
+import { buildAccessibleName } from "../copy";
 import { computeScrollIntoViewOffset } from "../header-model";
 import { isAbortError } from "../http-client";
 import {
@@ -344,7 +345,7 @@ export function QuickOpenDialog() {
                           size="xs"
                           label="@ 引用"
                           onPress={() => citeFile(relPath())}
-                          accessibilityLabel={`在输入框引用 ${relPath()}`}
+                          accessibilityLabel={buildAccessibleName("@ 引用", `在输入框引用 ${relPath()}`)}
                         />
                       </View>
                     </View>

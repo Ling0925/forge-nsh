@@ -1,6 +1,6 @@
 import { colorScheme, computed, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { ARIA_LABELS, ariaQuickSettleThread, attentionLabelZh } from "../copy";
+import { ARIA_LABELS, ariaQuickSettleThread, attentionLabelZh, buildAccessibleName } from "../copy";
 import { summarizeSessionDiffCounts, workspaceDisplayName } from "../fleet";
 import { resolveEffectiveStageMode } from "../header-model";
 import type { SessionSummary } from "../protocol";
@@ -1040,8 +1040,8 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           }}
           accessibilityLabel={
             connectionState() !== "online"
-              ? ARIA_LABELS.reconnectNow
-              : `连接状态：${connectionSummary()}`
+              ? (manualReconnecting() ? connectionSummary() : buildAccessibleName(connectionSummary(), ARIA_LABELS.reconnectNow))
+              : buildAccessibleName(connectionSummary(), "连接状态")
           }
           class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) px-2 py-1 ${
             props.compact ? "min-h-9" : "min-h-8"

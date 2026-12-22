@@ -8,7 +8,7 @@ import {
   Tree,
   type TreeItem,
 } from "nsh/base";
-import { ARIA_LABELS, ariaCiteLines } from "../../copy";
+import { ARIA_LABELS, ariaCiteLines, buildAccessibleName } from "../../copy";
 import { workspaceDisplayName } from "../../fleet";
 import { compactPath } from "../../format";
 import {
@@ -529,7 +529,7 @@ export function FilesTab() {
                 size="xs"
                 label={editorSoftWrap() ? "折行" : "滚动"}
                 onPress={() => editorSoftWrap.update((v) => !v)}
-                accessibilityLabel="切换代码预览自动换行"
+                accessibilityLabel={buildAccessibleName(editorSoftWrap() ? "折行" : "滚动", "切换代码预览自动换行")}
                 tooltip={editorSoftWrap() ? "已开启折行，点击切换为横向滚动" : "横向滚动，点击开启自动折行"}
               />
             </If>
@@ -574,6 +574,7 @@ export function FilesTab() {
                 filePreview()!.path,
                 editorSelectionRange()?.startLine,
                 editorSelectionRange()?.endLine,
+                formatCompactCiteButtonLabel(editorSelectionRange()),
               )}
             />
           </View>

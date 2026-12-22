@@ -50,7 +50,7 @@ export function ConnectionBanner(props: { needsPairing?: boolean }) {
             label={model().actionLabel}
             busy={manualReconnecting()}
             disabled={model().actionDisabled}
-            accessibilityLabel={ARIA_LABELS.reconnectNow}
+            accessibilityLabel={manualReconnecting() ? model().actionLabel : ARIA_LABELS.reconnectNow}
             onPress={() => void triggerManualReconnect()}
           />
         </View>
