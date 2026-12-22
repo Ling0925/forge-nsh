@@ -43,6 +43,7 @@ import {
   buildSearchInputFieldClass,
   buildSelectSearchClass,
   captureFocusReturn,
+  claimFocusGeneration,
   clearFocusRegistryForTests,
   createFocusReturnController,
   createOverlayController,
@@ -52,6 +53,7 @@ import {
   FOCUS_WITHIN_INSET_RING_CLASS,
   FOCUS_WITHIN_RING_CLASS,
   focusLandmarkTarget,
+  getFocusGeneration,
   getTopOverlayId,
   hasOpenOverlay,
   isImeComposingEvent,
@@ -60,6 +62,7 @@ import {
   registerFocusTarget,
   removeOverlay,
   requestPendingFocusReturn,
+  resetFocusGenerationForTests,
   resetOverlayStackForTests,
   resolveFocusReturnTarget,
   restoreFocus,
@@ -3370,6 +3373,271 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
       const content = await readSrc(file);
       assert.match(content, /<InlineConfirm\b/, `${file} must use InlineConfirm`);
     }
+
+    // 5. Shared PopoverSurface primitive is exported and adopted by ComposerConfigTrigger,
+    //    and CascadeMenu uses createOverlayController + focus-generation guard.
+    const [uiIndexSrc, popoverSrc, composerSrc, menuSrc] = await Promise.all([
+      readSrc("src/ui/index.ts"),
+      readSrc("src/ui/popover.tsx"),
+      readSrc("src/components/Composer.tsx"),
+      readSrc("src/ui/menu.tsx"),
+    ]);
+    assert.match(uiIndexSrc, /export\s*\{[\s\S]*\bPopoverSurface\b[\s\S]*\}\s*from\s*"\.\/popover"/);
+    assert.match(popoverSrc, /createOverlayController\(/);
+    assert.match(popoverSrc, /keymap\.bind\("escape",\s*handler,\s*\{\s*when:\s*"always",\s*overFocused:\s*true\s*\}\)/);
+    assert.match(popoverSrc, /role="dialog"/);
+    assert.match(composerSrc, /<PopoverSurface\b/);
+    assert.doesNotMatch(composerSrc, /<Overlay\b/, "Composer.tsx must use PopoverSurface instead of raw Overlay");
+    assert.doesNotMatch(composerSrc, /queueMicrotask\(\(\)\s*=>\s*triggerRef\?\.focus\(\)\)/, "Composer.tsx must not unconditionally restore triggerRef focus");
+    assert.match(composerSrc, /initialFocusRef=\{\(\)\s*=>\s*primaryModelActionRef\}/);
+    assert.match(composerSrc, /close\(\{\s*skipFocusReturn:\s*true\s*\}\);\s*openSettings\("provider"\)/);
+    assert.match(composerSrc, /close\(\{\s*skipFocusReturn:\s*true\s*\}\);\s*openReview\("info"\)/);
+    assert.match(composerSrc, /close\(\{\s*skipFocusReturn:\s*true\s*\}\);\s*void backgroundSubmitAndNew\(\)/);
+    assert.match(menuSrc, /createOverlayController\(/);
+    assert.match(menuSrc, /getFocusGeneration\(\)/);
+    assert.doesNotMatch(menuSrc, /queueMicrotask\(\(\)\s*=>\s*triggerRef\?\.focus\(\)\)/, "CascadeMenu must not unconditionally restore triggerRef focus");
+  });
+
+  it("suppresses stale restoreFocus when focus generation advances via scheduleFocus or claimFocusGeneration", async (t) => {
+    t.after(() => {
+      resetOverlayStackForTests();
+      clearFocusRegistryForTests();
+      resetFocusGenerationForTests();
+    });
+    resetOverlayStackForTests();
+    clearFocusRegistryForTests();
+    resetFocusGenerationForTests();
+
+    assert.equal(getFocusGeneration(), 0);
+    const trigger = createFocusSpy("trigger");
+    const destination = createFocusSpy("destination");
+    const fallback = createFocusSpy("fallback");
+
+    // Unchanged generation allows restoreFocus to run.
+    restoreFocus(trigger, fallback);
+    await flushMicrotasks();
+    assert.equal(trigger.count, 1);
+    assert.equal(fallback.count, 0);
+
+    // Calling scheduleFocus before microtask flushes increments generation and cancels restoreFocus.
+    const genBefore = getFocusGeneration();
+    restoreFocus(trigger, fallback, { expectedGeneration: genBefore });
+    scheduleFocus(() => destination);
+    assert.equal(getFocusGeneration(), genBefore + 1);
+    await flushMicrotasks();
+    assert.equal(trigger.count, 1);
+    assert.equal(fallback.count, 0);
+    assert.equal(destination.count, 1);
+
+    // Explicit claimFocusGeneration also cancels a pending restoreFocus.
+    const genBeforeClaim = getFocusGeneration();
+    restoreFocus(trigger, fallback, { expectedGeneration: genBeforeClaim });
+    assert.equal(claimFocusGeneration(), genBeforeClaim + 1);
+    await flushMicrotasks();
+    assert.equal(trigger.count, 1);
+    assert.equal(fallback.count, 0);
+  });
+
+  it("handles CascadeMenu close-vs-handoff for Escape, in-place toggles, dialogs, and Settings", async (t) => {
+    t.after(() => {
+      resetOverlayStackForTests();
+      clearFocusRegistryForTests();
+      resetFocusGenerationForTests();
+    });
+    resetOverlayStackForTests();
+    clearFocusRegistryForTests();
+    resetFocusGenerationForTests();
+
+    const escapeHandlers = [];
+    const bindEscape = (handler) => {
+      escapeHandlers.push(handler);
+      return () => {
+        const idx = escapeHandlers.indexOf(handler);
+        if (idx !== -1) escapeHandlers.splice(idx, 1);
+      };
+    };
+    const pressEscape = () => {
+      for (const handler of [...escapeHandlers]) handler();
+    };
+
+    const menuTrigger = createFocusSpy("menu-trigger");
+    const dialogInput = createFocusSpy("dialog-input");
+    const settingsBackBtn = createFocusSpy("settings-back-btn");
+
+    let menuOpen = false;
+    let menuCleanup;
+    const menu = createOverlayController({
+      prefix: "cascade-menu",
+      isOpen: () => menuOpen,
+      onClose: () => {
+        menuOpen = false;
+        menuCleanup?.();
+        menuCleanup = menu.sync(false);
+      },
+      getReturnFocus: () => menuTrigger,
+      bindEscape,
+    });
+
+    const openMenu = () => {
+      menuOpen = true;
+      menuCleanup = menu.sync(true);
+    };
+
+    const selectMenuItem = (onSelect) => {
+      const expectedGeneration = getFocusGeneration();
+      menu.close({ expectedGeneration });
+      onSelect?.();
+    };
+
+    // 1. Pressing Escape dismisses menu and restores focus to trigger.
+    openMenu();
+    assert.equal(isTopOverlay(menu.overlayId), true);
+    pressEscape();
+    assert.equal(menuOpen, false);
+    await flushMicrotasks();
+    assert.equal(menuTrigger.count, 1);
+
+    // 2. Selecting an in-place toggle (e.g. theme or permission mode) restores focus to trigger.
+    let theme = "light";
+    openMenu();
+    selectMenuItem(() => {
+      theme = "dark";
+    });
+    assert.equal(theme, "dark");
+    assert.equal(menuOpen, false);
+    await flushMicrotasks();
+    assert.equal(menuTrigger.count, 2);
+
+    // 3. Selecting a dialog-opening item hands off focus to the dialog without returning to trigger.
+    let dialogOpen = false;
+    let dialogCleanup;
+    const dialog = createOverlayController({
+      prefix: "modal-dialog",
+      isOpen: () => dialogOpen,
+      onClose: () => {
+        dialogOpen = false;
+        dialogCleanup?.();
+        dialogCleanup = dialog.sync(false);
+      },
+      getInitialFocus: () => dialogInput,
+      getReturnFocus: () => menuTrigger,
+      bindEscape,
+    });
+
+    openMenu();
+    selectMenuItem(() => {
+      dialogOpen = true;
+      dialogCleanup = dialog.sync(true);
+    });
+    assert.equal(menuOpen, false);
+    assert.equal(isTopOverlay(dialog.overlayId), true);
+    await flushMicrotasks();
+    assert.equal(dialogInput.count, 1);
+    assert.equal(menuTrigger.count, 2);
+    dialogCleanup?.();
+    dialogOpen = false;
+    dialog.sync(false);
+    await flushMicrotasks();
+    assert.equal(menuTrigger.count, 3);
+
+    // 4. Selecting a Settings item (scheduleFocus on mount without overlayStack) keeps focus on Settings back button.
+    openMenu();
+    selectMenuItem(() => {
+      scheduleFocus(() => settingsBackBtn);
+    });
+    assert.equal(menuOpen, false);
+    assert.equal(hasOpenOverlay(), false);
+    await flushMicrotasks();
+    assert.equal(settingsBackBtn.count, 1);
+    assert.equal(menuTrigger.count, 3);
+  });
+
+  it("enforces PopoverSurface initial focus, fallback container focus, Escape precedence, and skipFocusReturn", async (t) => {
+    t.after(() => {
+      resetOverlayStackForTests();
+      clearFocusRegistryForTests();
+      resetFocusGenerationForTests();
+    });
+    resetOverlayStackForTests();
+    clearFocusRegistryForTests();
+    resetFocusGenerationForTests();
+
+    const escapeHandlers = [];
+    const bindEscape = (handler) => {
+      escapeHandlers.push(handler);
+      return () => {
+        const idx = escapeHandlers.indexOf(handler);
+        if (idx !== -1) escapeHandlers.splice(idx, 1);
+      };
+    };
+    const pressEscape = () => {
+      for (const handler of [...escapeHandlers]) handler();
+    };
+
+    const configTrigger = createFocusSpy("config-trigger");
+    const primaryModelBtn = createFocusSpy("primary-model-btn");
+    const dialogContainer = createFocusSpy("popover-dialog-container");
+
+    let primaryRef = primaryModelBtn;
+    let popoverOpen = false;
+    let popoverCleanup;
+    const popover = createOverlayController({
+      prefix: "popover-surface",
+      isOpen: () => popoverOpen,
+      onClose: () => {
+        popoverOpen = false;
+        popoverCleanup?.();
+        popoverCleanup = popover.sync(false);
+      },
+      getInitialFocus: () => primaryRef ?? dialogContainer,
+      getReturnFocus: () => configTrigger,
+      bindEscape,
+    });
+
+    // 1. Opening moves initial focus to primaryModelBtn and registers on overlayStack.
+    popoverOpen = true;
+    popoverCleanup = popover.sync(true);
+    assert.equal(hasOpenOverlay(), true);
+    assert.equal(isTopOverlay(popover.overlayId), true);
+    await flushMicrotasks();
+    assert.equal(primaryModelBtn.count, 1);
+    assert.equal(dialogContainer.count, 0);
+
+    // 2. When a child overlay is stacked above PopoverSurface, Escape closes only the topmost overlay first.
+    const nestedMenuId = createOverlayId("cascade-menu");
+    let nestedClosed = false;
+    pushOverlay(nestedMenuId);
+    const unbindNested = bindEscape(() => {
+      if (!isTopOverlay(nestedMenuId)) return;
+      nestedClosed = true;
+      unbindNested();
+      removeOverlay(nestedMenuId);
+    });
+
+    pressEscape();
+    assert.equal(nestedClosed, true);
+    assert.equal(popoverOpen, true);
+    assert.equal(isTopOverlay(popover.overlayId), true);
+
+    // Next Escape closes PopoverSurface and returns focus to configTrigger.
+    pressEscape();
+    assert.equal(popoverOpen, false);
+    assert.equal(hasOpenOverlay(), false);
+    await flushMicrotasks();
+    assert.equal(configTrigger.count, 1);
+
+    // 3. When primaryModelBtn is absent, initial focus falls back to the role="dialog" container.
+    primaryRef = undefined;
+    popoverOpen = true;
+    popoverCleanup = popover.sync(true);
+    await flushMicrotasks();
+    assert.equal(dialogContainer.count, 1);
+
+    // 4. Closing with skipFocusReturn suppresses trigger focus restoration (e.g. openReview / backgroundSubmitAndNew).
+    popover.close({ skipFocusReturn: true });
+    assert.equal(popoverOpen, false);
+    await flushMicrotasks();
+    assert.equal(configTrigger.count, 1);
   });
 
   it("applies zh-CN document language across reachable documents and safely no-ops without DOM", () => {

@@ -48,9 +48,45 @@ function invokeFallback(fallback: FocusFallback): boolean {
   return invokeFocus(fallback);
 }
 
+let focusGeneration = 0;
+
+/** Returns the current monotonic focus-generation counter. */
+export function getFocusGeneration(): number {
+  return focusGeneration;
+}
+
+/**
+ * Claims focus ownership for a newly opened view, panel, or async transition by
+ * incrementing the monotonic focus-generation counter. Any previously scheduled
+ * guarded `restoreFocus` call observes the generation mismatch and aborts.
+ */
+export function claimFocusGeneration(): number {
+  focusGeneration += 1;
+  return focusGeneration;
+}
+
+/** Resets the focus-generation counter (intended for unit tests). */
+export function resetFocusGenerationForTests(): void {
+  focusGeneration = 0;
+}
+
+export interface RestoreFocusOptions {
+  readonly shouldRestore?: () => boolean;
+  /**
+   * Focus generation snapshot captured prior to a transition. Defaults to the
+   * current focus generation when `restoreFocus` is invoked. If `scheduleFocus`
+   * or `claimFocusGeneration` increments the counter before the microtask runs,
+   * focus restoration is skipped.
+   */
+  readonly expectedGeneration?: number;
+  /** When true, bypasses the focus-generation guard. */
+  readonly ignoreGeneration?: boolean;
+}
+
 /**
  * Schedules focus placement in a microtask so newly mounted NSH views/inputs
- * receive focus after layout/mount completes.
+ * receive focus after layout/mount completes. Increments the focus generation
+ * so pending trigger focus restorations from closing overlays are cancelled.
  */
 export function scheduleFocus(
   getTarget: () => FocusableRef | null | undefined,
@@ -59,6 +95,7 @@ export function scheduleFocus(
     readonly shouldFocus?: () => boolean;
   },
 ): void {
+  claimFocusGeneration();
   queueMicrotask(() => {
     if (options?.shouldFocus && !options.shouldFocus()) return;
     if (invokeFocus(getTarget())) return;
@@ -68,16 +105,17 @@ export function scheduleFocus(
 
 /**
  * Restores focus to a captured trigger ref (or fallback landmark) in a microtask,
- * following the Forge NSH focus restoration pattern.
+ * following the Forge NSH focus restoration pattern. Skips restoration if a
+ * newer focus claim or `scheduleFocus` incremented the focus generation.
  */
 export function restoreFocus(
   target?: FocusableRef | null,
   fallback?: FocusFallback,
-  options?: {
-    readonly shouldRestore?: () => boolean;
-  },
+  options?: RestoreFocusOptions,
 ): void {
+  const expectedGeneration = options?.expectedGeneration ?? focusGeneration;
   queueMicrotask(() => {
+    if (!options?.ignoreGeneration && focusGeneration !== expectedGeneration) return;
     if (options?.shouldRestore && !options.shouldRestore()) return;
     if (invokeFocus(target)) return;
     invokeFallback(fallback);
@@ -86,7 +124,7 @@ export function restoreFocus(
 
 export interface FocusReturnController {
   capture(ref?: FocusableRef | null): void;
-  restore(overrideFallback?: FocusFallback, options?: { readonly shouldRestore?: () => boolean }): void;
+  restore(overrideFallback?: FocusFallback, options?: RestoreFocusOptions): void;
   peek(): FocusableRef | undefined;
   clear(): void;
 }
@@ -211,7 +249,7 @@ export function resolveFocusReturnTarget(scope: FocusScope): FocusableRef | unde
 export function restoreScopedFocus(
   scope: FocusScope,
   fallback?: FocusFallback,
-  options?: { readonly shouldRestore?: () => boolean },
+  options?: RestoreFocusOptions,
 ): void {
   const target = capturedReturns.get(scope) ?? registeredTargets.get(scope) ?? registeredFallbacks.get(scope);
   capturedReturns.delete(scope);
@@ -247,6 +285,14 @@ export function clearFocusRegistryForTests(): void {
   registeredFallbacks.clear();
   capturedReturns.clear();
   pendingReturns.clear();
+  resetFocusGenerationForTests();
+}
+
+export interface OverlayCloseOptions {
+  /** When true, closes the overlay without restoring focus to its invoking trigger. */
+  readonly skipFocusReturn?: boolean;
+  /** Optional focus generation snapshot captured prior to a transition callback. */
+  readonly expectedGeneration?: number;
 }
 
 export interface OverlayControllerOptions {
@@ -264,49 +310,82 @@ export interface OverlayControllerOptions {
 export interface OverlayController {
   readonly overlayId: string;
   handleEscape(): void;
+  /**
+   * Requests closing the overlay via `onClose`, optionally suppressing trigger
+   * focus restoration or pinning a pre-transition focus generation.
+   */
+  close(options?: OverlayCloseOptions): void;
   /** Synchronizes overlay stack, Escape binding, initial focus, and trigger focus return. */
   sync(isOpen: boolean): (() => void) | void;
 }
 
 /**
- * Shared overlay lifecycle controller used by `ModalDialog` and `ModalDrawer`.
+ * Shared overlay lifecycle controller used by `ModalDialog`, `ModalDrawer`,
+ * `PopoverSurface`, and `CascadeMenu`.
  * Manages overlay stack membership, topmost Escape precedence, initial focus
- * placement on open, and trigger/scope/fallback focus restoration on close.
+ * placement on open, and guarded trigger/scope/fallback focus restoration on close.
  */
 export function createOverlayController(options: OverlayControllerOptions): OverlayController {
   const overlayId = createOverlayId(options.prefix);
   let wasOpen = false;
+  let pendingSkipFocusReturn = false;
+  let pendingExpectedGeneration: number | undefined;
+
+  const close = (closeOptions?: OverlayCloseOptions) => {
+    if (!options.isOpen()) return;
+    if (closeOptions?.skipFocusReturn) {
+      pendingSkipFocusReturn = true;
+    }
+    if (closeOptions?.expectedGeneration !== undefined) {
+      pendingExpectedGeneration = closeOptions.expectedGeneration;
+    }
+    options.onClose();
+  };
 
   const handleEscape = () => {
     if (!options.isOpen() || !isTopOverlay(overlayId)) return;
     if (options.onEscape?.() === true) return;
-    options.onClose();
+    close();
   };
 
-  const restoreTriggerFocus = () => {
-    const shouldRestore = () => !hasOpenOverlay();
+  const restoreTriggerFocus = (expectedGeneration?: number) => {
+    const restoreOptions: RestoreFocusOptions = {
+      shouldRestore: () => !hasOpenOverlay(),
+      expectedGeneration: expectedGeneration ?? getFocusGeneration(),
+    };
     const fallback = options.getFallbackFocus?.();
     const explicit = options.getReturnFocus?.();
     if (explicit) {
-      restoreFocus(explicit, fallback, { shouldRestore });
+      restoreFocus(explicit, fallback, restoreOptions);
       return;
     }
     const scope = options.getFocusScope?.();
     if (scope) {
-      restoreScopedFocus(scope, fallback, { shouldRestore });
+      restoreScopedFocus(scope, fallback, restoreOptions);
       return;
     }
-    restoreFocus(undefined, fallback, { shouldRestore });
+    restoreFocus(undefined, fallback, restoreOptions);
   };
 
   const sync = (isOpen: boolean): (() => void) | void => {
     if (!isOpen) {
       if (wasOpen) {
         wasOpen = false;
-        restoreTriggerFocus();
+        const skipReturn = pendingSkipFocusReturn;
+        const expectedGeneration = pendingExpectedGeneration;
+        pendingSkipFocusReturn = false;
+        pendingExpectedGeneration = undefined;
+        if (!skipReturn) {
+          restoreTriggerFocus(expectedGeneration);
+        }
+      } else {
+        pendingSkipFocusReturn = false;
+        pendingExpectedGeneration = undefined;
       }
       return;
     }
+    pendingSkipFocusReturn = false;
+    pendingExpectedGeneration = undefined;
     wasOpen = true;
     pushOverlay(overlayId);
     const unbindEscape = options.bindEscape(handleEscape);
@@ -321,7 +400,7 @@ export function createOverlayController(options: OverlayControllerOptions): Over
     };
   };
 
-  return { overlayId, handleEscape, sync };
+  return { overlayId, handleEscape, close, sync };
 }
 
 // ---------------------------------------------------------------------------
