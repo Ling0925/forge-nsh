@@ -275,8 +275,27 @@ describe("WCAG 2.2 primitive & view integration contracts", () => {
     assert.doesNotMatch(transcriptSrc, /mt-1\.5 size-1\.5 shrink-0 rounded-full/);
 
     const terminalDockSrc = await readFile(join(REPO_ROOT, "src/components/terminal/TerminalDock.tsx"), "utf8");
-    assert.match(terminalDockSrc, /<StatusIndicator\s+state=\{pane\(\)\.state\}\s+size="sm"\s*\/>/);
+    assert.match(terminalDockSrc, /<StatusIndicator\s+state=\{pane\(\)\.state\}\s+size="sm"\s+surface="terminal"\s*\/>/);
     assert.doesNotMatch(terminalDockSrc, /attentionDotClass/);
+
+    const terminalPaneSrc = await readFile(join(REPO_ROOT, "src/components/terminal/TerminalPane.tsx"), "utf8");
+    assert.equal((terminalPaneSrc.match(/<StatusIndicator[\s\S]*?surface="terminal"/g) ?? []).length, 2);
+    assert.doesNotMatch(terminalPaneSrc, /attentionDotClass/);
+
+    const agentsTabSrc = await readFile(join(REPO_ROOT, "src/components/review/AgentsTab.tsx"), "utf8");
+    assert.equal((agentsTabSrc.match(/<StatusIndicator\b/g) ?? []).length, 2);
+    assert.doesNotMatch(agentsTabSrc, /attentionDotClass/);
+
+    const botCardsSrc = await readFile(join(REPO_ROOT, "src/components/transcript/BotCards.tsx"), "utf8");
+    assert.equal((botCardsSrc.match(/<StatusIndicator\b/g) ?? []).length, 2);
+    assert.doesNotMatch(botCardsSrc, /attentionDotClass/);
+
+    const pendingBoardSrc = await readFile(join(REPO_ROOT, "src/components/PendingBoardDialog.tsx"), "utf8");
+    assert.equal((pendingBoardSrc.match(/<StatusIndicator\b/g) ?? []).length, 3);
+    assert.doesNotMatch(pendingBoardSrc, /attentionDotClass/);
+
+    const fleetSrc = await readFile(join(REPO_ROOT, "src/fleet.ts"), "utf8");
+    assert.doesNotMatch(fleetSrc, /attentionDotClass/);
 
     const sidebarSrc = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
     assert.match(sidebarSrc, /iconStatus:\s*botCounts\(\)\.blocked > 0 \? "blocked" : botCounts\(\)\.working > 0 \? "working" : undefined/);

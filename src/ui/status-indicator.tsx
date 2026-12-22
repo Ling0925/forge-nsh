@@ -10,10 +10,13 @@ export type { StatusIndicatorShape, StatusIndicatorState };
 export { resolveStatusIndicatorLabel, STATUS_INDICATOR_SPECS };
 
 export type StatusIndicatorSize = "badge" | "sm" | "md";
+export type StatusIndicatorSurface = "default" | "terminal";
 
 export interface StatusIndicatorProps {
   state: StatusIndicatorState;
   size?: StatusIndicatorSize;
+  /** Adjacent surface tone so shapes maintain >= 3.0:1 contrast on dark terminal headers in all themes. */
+  surface?: StatusIndicatorSurface;
   /** Optional localized accessible label override; defaults to `attentionLabelZh` / status copy. */
   label?: string;
   /** When true, renders the localized label text visibly beside the shape. */
@@ -37,9 +40,24 @@ const LABEL_TONE_CLASSES: Record<StatusIndicatorState, string> = {
   dirty: "text-accent-text",
 };
 
-function renderShape(state: StatusIndicatorState, size: StatusIndicatorSize) {
+const TERMINAL_LABEL_TONE_CLASSES: Record<StatusIndicatorState, string> = {
+  blocked: "text-terminal-fg",
+  working: "text-terminal-fg",
+  done: "text-terminal-fg",
+  completed: "text-terminal-muted",
+  pending: "text-terminal-muted",
+  idle: "text-terminal-muted",
+  dirty: "text-terminal-fg",
+};
+
+function renderShape(
+  state: StatusIndicatorState,
+  size: StatusIndicatorSize,
+  surface: StatusIndicatorSurface,
+) {
   const isBadge = size === "badge";
   const isMd = size === "md";
+  const isTerminal = surface === "terminal";
 
   switch (state) {
     case "blocked":
@@ -74,7 +92,7 @@ function renderShape(state: StatusIndicatorState, size: StatusIndicatorSize) {
     case "done":
       return (
         <View
-          class={`rounded-full bg-foreground ${
+          class={`rounded-full ${isTerminal ? "bg-terminal-fg" : "bg-foreground"} ${
             isBadge ? "size-2" : isMd ? "size-2.5" : "size-2"
           }`}
         />
@@ -83,13 +101,19 @@ function renderShape(state: StatusIndicatorState, size: StatusIndicatorSize) {
     case "completed":
       return (
         <View
-          class={`items-center justify-center rounded-full border border-foreground/70 bg-surface-soft ${
+          class={`items-center justify-center rounded-full border ${
+            isTerminal
+              ? "border-terminal-fg bg-terminal-bg"
+              : "border-foreground/70 bg-surface-soft"
+          } ${
             isBadge ? "size-2.5" : isMd ? "size-3.5" : "size-3"
           }`}
         >
           <Text
             accessibilityLabel=""
-            class="font-mono text-[9px] font-bold leading-none text-foreground"
+            class={`font-mono text-[9px] font-bold leading-none ${
+              isTerminal ? "text-terminal-fg" : "text-foreground"
+            }`}
           >
             ✓
           </Text>
@@ -99,7 +123,9 @@ function renderShape(state: StatusIndicatorState, size: StatusIndicatorSize) {
     case "pending":
       return (
         <View
-          class={`rounded-full border-[1.5px] border-muted-foreground/65 bg-transparent ${
+          class={`rounded-full border-[1.5px] ${
+            isTerminal ? "border-terminal-muted" : "border-muted-foreground"
+          } bg-transparent ${
             isBadge ? "size-2" : isMd ? "size-2.5" : "size-2.5"
           }`}
         />
@@ -108,7 +134,9 @@ function renderShape(state: StatusIndicatorState, size: StatusIndicatorSize) {
     case "idle":
       return (
         <View
-          class={`rounded-full bg-muted-foreground/50 ${
+          class={`rounded-full ${
+            isTerminal ? "bg-terminal-muted" : "bg-muted-foreground"
+          } ${
             isBadge ? "h-[2px] w-2" : isMd ? "h-[2px] w-2.5" : "h-[2px] w-2"
           }`}
         />
@@ -131,9 +159,14 @@ function renderShape(state: StatusIndicatorState, size: StatusIndicatorSize) {
  * and exposes localized status text to assistive technology.
  */
 export function StatusIndicator(props: StatusIndicatorProps) {
-  const [own] = split(props, ["state", "size", "label", "showLabel", "class"]);
+  const [own] = split(props, ["state", "size", "surface", "label", "showLabel", "class"]);
   const size = (): StatusIndicatorSize => own.size ?? "sm";
+  const surface = (): StatusIndicatorSurface => own.surface ?? "default";
   const resolvedLabel = () => resolveStatusIndicatorLabel(own.state, own.label);
+  const labelToneClass = () =>
+    surface() === "terminal"
+      ? TERMINAL_LABEL_TONE_CLASSES[own.state]
+      : LABEL_TONE_CLASSES[own.state];
 
   return (
     <View
@@ -141,10 +174,10 @@ export function StatusIndicator(props: StatusIndicatorProps) {
       class={`shrink-0 flex-row items-center gap-1 ${own.class ?? ""}`}
     >
       <View class={`shrink-0 items-center justify-center ${FRAME_CLASSES[size()]}`}>
-        {renderShape(own.state, size())}
+        {renderShape(own.state, size(), surface())}
       </View>
       <If when={own.showLabel === true}>
-        <Text class={`text-[12px] font-medium leading-4 ${LABEL_TONE_CLASSES[own.state]}`}>
+        <Text class={`text-[12px] font-medium leading-4 ${labelToneClass()}`}>
           {resolvedLabel()}
         </Text>
       </If>

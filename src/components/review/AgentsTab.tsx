@@ -8,7 +8,6 @@ import {
   ptyReasonLabelZh,
   workItemStatusLabelZh,
 } from "../../copy";
-import { attentionDotClass } from "../../fleet";
 import { clampText, compactPath, formatTime, shortId, statusLabel } from "../../format";
 import { attachHerdrTerminal, herdrAvailable, herdrTerminals, integrationsBusy, refreshHerdr } from "../../integrations";
 import { closePane, focusPane, isPaneBusy, panesForThread, ptyBusy, restartPaneById, settlePaneById, spawnThreadPane } from "../../pty-store";
@@ -30,7 +29,7 @@ import {
   workspace,
 } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
-import { Badge, Button, Icon, Input } from "../../ui";
+import { Badge, Button, Icon, Input, StatusIndicator } from "../../ui";
 import { InlineConfirm } from "../../ui/inline-confirm";
 
 export function AgentsTab() {
@@ -202,7 +201,7 @@ export function AgentsTab() {
                         horizontalSizeClass() === "regular" ? "min-h-8" : "min-h-9"
                       } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
-                      <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane().state)}`} />
+                      <StatusIndicator state={pane().state} size="sm" />
                       <Text class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                         {pane().title}
                       </Text>
@@ -275,7 +274,7 @@ export function AgentsTab() {
                   >
                     <View class="flex-row items-center justify-between gap-2">
                       <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                        <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(att().state)}`} />
+                        <StatusIndicator state={att().state} size="sm" />
                         <Text class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
                           {child().agentProfileName || child().title}
                         </Text>

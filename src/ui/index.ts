@@ -149,6 +149,7 @@ export {
   type StatusIndicatorShape,
   type StatusIndicatorSize,
   type StatusIndicatorState,
+  type StatusIndicatorSurface,
 } from "./status-indicator";
 export { Surface, type SurfaceProps, type SurfaceVariant } from "./surface";
 export { Switch, type UiSwitchProps } from "./switch";

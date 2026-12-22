@@ -258,7 +258,7 @@ export function TerminalDock(props: { full?: boolean }) {
                           selected() ? "bg-terminal-border text-terminal-fg" : "bg-transparent text-terminal-muted hover:bg-terminal-border/60 hover:text-terminal-fg"
                         }`}
                       >
-                        <StatusIndicator state={pane().state} size="sm" />
+                        <StatusIndicator state={pane().state} size="sm" surface="terminal" />
                         <Text class={`text-[12px] leading-4 ${selected() ? "font-semibold text-terminal-fg" : "text-terminal-muted group-hover:text-terminal-fg"}`}>
                           {pane().title}
                         </Text>
