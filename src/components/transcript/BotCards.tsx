@@ -8,7 +8,7 @@ import {
   noticeKindLabelZh,
   ptyReasonLabelZh,
 } from "../../copy";
-import { attentionDotClass, workspaceDisplayName } from "../../fleet";
+import { workspaceDisplayName } from "../../fleet";
 import { compactPath, formatTime, oneLine, statusLabel } from "../../format";
 import { focusPane, ptyPanes } from "../../pty-store";
 import {
@@ -32,6 +32,7 @@ import { Badge, type BadgeTone } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Disclosure } from "../../ui/disclosure";
 import { Icon } from "../../ui/icon";
+import { StatusIndicator } from "../../ui/status-indicator";
 
 function noticeStatusTone(kind: DispatcherNoticeTranscriptItem["notice"]["kind"]): BadgeTone {
   if (kind === "approval_requested") return "warning";
@@ -68,7 +69,7 @@ export function BotManagedStrip() {
                         class={`w-full flex-row items-center justify-between gap-2 rounded-(--radius) px-2.5 py-1.5 hover:bg-surface-hover ${isRegular() ? "min-h-8" : "min-h-9"} ${motionClasses.color} ${focusRingClass}`}
                       >
                         <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                          <View class={`size-2 shrink-0 rounded-full ${attentionDotClass(att().state)}`} />
+                          <StatusIndicator state={att().state} size="sm" />
                           <Text
                             class="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground"
                             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
@@ -153,7 +154,7 @@ export function BotDispatchCard(props: { item: BotDispatchTranscriptItem }) {
               tone="default"
             />
           </View>
-          <View class={`size-2 shrink-0 rounded-full ${attentionDotClass(liveAttention().state)}`} />
+          <StatusIndicator state={liveAttention().state} size="sm" />
           <Text
             class="text-[13px] font-semibold leading-5 text-foreground"
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}

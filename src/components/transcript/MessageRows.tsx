@@ -54,6 +54,7 @@ import {
   normalizeRunnableCommand,
   parseSafeHttpUrl,
 } from "../../transcript-actions";
+import { EMBLEM_MOTION_LIMIT_MS, observeReducedMotion, prefersReducedMotion } from "../../ui/a11y-primitives";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Disclosure } from "../../ui/disclosure";
@@ -148,7 +149,7 @@ function renderCustomMarkdownNode(node: TextViewCustomNode) {
       return (
         <BaseButton
           onPress={() => void openWorkspaceFileAtLine(target.path, target.line)}
-          accessibilityLabel={ariaOpenFileAtLine(target.path, target.line)}
+          accessibilityLabel={ariaOpenFileAtLine(target.path, target.line, node.text)}
           tooltip={target.line ? `打开 ${target.path}:${target.line}` : `打开 ${target.path}`}
           class={`inline-flex rounded-[6px] border border-border bg-surface-raised px-1.5 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
@@ -259,6 +260,27 @@ function StreamingCaret() {
 }
 
 function ThinkingDots(props: { tone?: "primary" | "warning" }) {
+  const initialReduced = prefersReducedMotion();
+  const animate = signal(!initialReduced);
+
+  effect(() => {
+    const stopObserve = observeReducedMotion((reduced) => {
+      if (reduced) {
+        animate.set(false);
+      }
+    });
+    let limitTimer: ReturnType<typeof setTimeout> | undefined;
+    if (!initialReduced) {
+      limitTimer = setTimeout(() => {
+        animate.set(false);
+      }, EMBLEM_MOTION_LIMIT_MS);
+    }
+    return () => {
+      stopObserve();
+      if (limitTimer !== undefined) clearTimeout(limitTimer);
+    };
+  });
+
   const pulseSpec = (delay: number) => ({
     enter: {
       keyframes: [
@@ -271,15 +293,15 @@ function ThinkingDots(props: { tone?: "primary" | "warning" }) {
       iterations: Infinity,
     },
   });
-  const dot1 = createMotion(pulseSpec(0));
-  const dot2 = createMotion(pulseSpec(180));
-  const dot3 = createMotion(pulseSpec(360));
+  const dot1 = initialReduced ? undefined : createMotion(pulseSpec(0));
+  const dot2 = initialReduced ? undefined : createMotion(pulseSpec(180));
+  const dot3 = initialReduced ? undefined : createMotion(pulseSpec(360));
   const color = () => (props.tone === "warning" ? "bg-warning" : "bg-primary");
   return (
     <View class="flex-row items-center gap-1 px-0.5">
-      <View class={`size-1.5 rounded-full ${color()}`} style={dot1.style} />
-      <View class={`size-1.5 rounded-full ${color()}`} style={dot2.style} />
-      <View class={`size-1.5 rounded-full ${color()}`} style={dot3.style} />
+      <View class={`size-1.5 rounded-full ${color()}`} style={animate() ? dot1?.style : undefined} />
+      <View class={`size-1.5 rounded-full ${color()}`} style={animate() ? dot2?.style : undefined} />
+      <View class={`size-1.5 rounded-full ${color()}`} style={animate() ? dot3?.style : undefined} />
     </View>
   );
 }
@@ -424,7 +446,7 @@ function CodeBlockCard(props: { block: TextViewCodeBlock }) {
         <View class="shrink-0 flex-row items-center gap-1.5">
           <BaseButton
             onPress={copyCode}
-            accessibilityLabel="复制代码"
+            accessibilityLabel={copied() ? "已复制" : "复制代码"}
             tooltip={copied() ? "已复制" : "复制代码"}
             class={pillClass()}
           >

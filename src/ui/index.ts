@@ -55,7 +55,11 @@ export {
   buildSearchInputContainerClass,
   buildSearchInputFieldClass,
   buildSelectSearchClass,
+  buildSplitResizeActionButtonClass,
+  buildSplitResizePopoverClass,
+  buildSplitResizeTriggerClass,
   captureFocusReturn,
+  claimFocusGeneration,
   clearFocusRegistryForTests,
   createFocusReturnController,
   createOverlayController,
@@ -69,6 +73,7 @@ export {
   focusLandmarkTarget,
   type FocusReturnController,
   type FocusScope,
+  getFocusGeneration,
   getTopOverlayId,
   hasOpenOverlay,
   type InputClassOptions,
@@ -77,22 +82,28 @@ export {
   MOTION_ALL_CLASS,
   MOTION_COLOR_CLASS,
   MOTION_OPACITY_CLASS,
+  type OverlayCloseOptions,
   type OverlayController,
   type OverlayControllerOptions,
   pushOverlay,
   registerFocusTarget,
   removeOverlay,
   requestPendingFocusReturn,
+  resetFocusGenerationForTests,
   resetOverlayStackForTests,
   type ResizeHandleClassOptions,
   type ResizeHandleThumbClassOptions,
   resolveFocusReturnTarget,
   restoreFocus,
+  type RestoreFocusOptions,
   restoreScopedFocus,
   scheduleFocus,
   type SearchInputContainerClassOptions,
   type SplitPanelAxis,
   type SplitPanelTone,
+  type SplitResizeActionButtonClassOptions,
+  type SplitResizePopoverClassOptions,
+  type SplitResizeTriggerClassOptions,
 } from "./focus";
 export {
   buildFormInputAriaProps,
@@ -130,6 +141,13 @@ export {
 } from "./live-region";
 export { CascadeMenu, type CascadeMenuItem } from "./menu";
 export { OtpCodeInput, type OtpCodeInputProps } from "./otp-input";
+export {
+  PopoverSurface,
+  type PopoverAlign,
+  type PopoverPlacement,
+  type PopoverSurfaceControls,
+  type PopoverSurfaceProps,
+} from "./popover";
 export { ProgressBar, type ProgressBarProps, type ProgressTone } from "./progress";
 export {
   resolveSegmentedControlLayout,
@@ -142,6 +160,34 @@ export { OptionSelect, type OptionSelectProps, type SelectOption } from "./selec
 export { Separator, type SeparatorProps } from "./separator";
 export { SplitPanelGroup, type SplitPanelGroupProps } from "./split-panel-group";
 export {
+  clampSplitSize,
+  computeSplitActionState,
+  computeSplitHandlePosition,
+  computeSplitPopoverPlacement,
+  DEFAULT_FLEX_INITIAL_PERCENT,
+  DEFAULT_FLEX_MAX_PERCENT,
+  DEFAULT_FLEX_MIN_PERCENT,
+  DEFAULT_SPLIT_STEP_PERCENT,
+  DEFAULT_SPLIT_STEP_PX,
+  formatSplitActionLabel,
+  formatSplitHandleLabel,
+  formatSplitResizeAnnouncement,
+  formatSplitSizeValue,
+  type ResolveActiveHandlesOptions,
+  resolveActiveHandles,
+  SPLIT_PANEL_COPY,
+  type SplitHandleDescriptor,
+  type SplitHandleEdge,
+  type SplitHandlePosition,
+  type SplitPanelDescriptor,
+  type SplitPopoverPlacement,
+  type SplitPresetKey,
+  type SplitPresetOption,
+  type SplitResizeActionState,
+  type SplitSizeUnit,
+  type SplitTargetSide,
+} from "./split-panel-model";
+export {
   resolveStatusIndicatorLabel,
   STATUS_INDICATOR_SPECS,
   StatusIndicator,
@@ -149,6 +195,7 @@ export {
   type StatusIndicatorShape,
   type StatusIndicatorSize,
   type StatusIndicatorState,
+  type StatusIndicatorSurface,
 } from "./status-indicator";
 export { Surface, type SurfaceProps, type SurfaceVariant } from "./surface";
 export { Switch, type UiSwitchProps } from "./switch";

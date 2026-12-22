@@ -123,15 +123,6 @@ export function attentionLabel(state: AttentionState): string {
   return attentionLabelZh(state);
 }
 
-export function attentionDotClass(state: AttentionState): string {
-  switch (state) {
-    case "blocked": return "bg-danger";
-    case "working": return "bg-primary animate-pulse motion-reduce:animate-none";
-    case "done": return "bg-foreground";
-    case "idle": return "bg-muted-foreground/45";
-  }
-}
-
 export interface AggregatedFileChange {
   path: string;
   kind: "created" | "modified" | "deleted";

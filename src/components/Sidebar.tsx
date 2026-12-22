@@ -1,6 +1,6 @@
 import { colorScheme, computed, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { ARIA_LABELS, ariaQuickSettleThread, attentionLabelZh } from "../copy";
+import { ARIA_LABELS, ariaQuickSettleThread, attentionLabelZh, buildAccessibleName } from "../copy";
 import { summarizeSessionDiffCounts, workspaceDisplayName } from "../fleet";
 import { resolveEffectiveStageMode } from "../header-model";
 import type { SessionSummary } from "../protocol";
@@ -824,11 +824,12 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
       <View class="shrink-0 gap-1.5 px-3 pb-2.5">
         <SearchInput
           iconSize="xs"
+          bordered
           value={filterQuery()}
           onChange={(event) => filterQuery.set(event.value)}
           placeholder="筛选线程…"
           accessibilityLabel={ARIA_LABELS.sidebarFilterInput}
-          containerClass={`gap-1.5 rounded-(--radius) border border-border-subtle ${
+          containerClass={`gap-1.5 rounded-(--radius) ${
             isDark() ? "bg-surface-inset" : "bg-background"
           } px-2.5 ${props.compact ? "min-h-9" : "min-h-8"}`}
           inputClass="text-[12px] leading-4"
@@ -1040,8 +1041,8 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
           }}
           accessibilityLabel={
             connectionState() !== "online"
-              ? ARIA_LABELS.reconnectNow
-              : `连接状态：${connectionSummary()}`
+              ? (manualReconnecting() ? connectionSummary() : buildAccessibleName(connectionSummary(), ARIA_LABELS.reconnectNow))
+              : buildAccessibleName(connectionSummary(), "连接状态")
           }
           class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) px-2 py-1 ${
             props.compact ? "min-h-9" : "min-h-8"

@@ -4,7 +4,6 @@ import {
   Image,
   type InputRef,
   type KeyEvent,
-  Overlay,
   type PasteEvent,
   Picker,
   Scroll,
@@ -36,7 +35,7 @@ import {
   type SlashCommandSpec,
   stepPromptHistory,
 } from "../composer-model";
-import { ARIA_LABELS, permissionLabelZh, REASONING_OPTIONS_ZH } from "../copy";
+import { ARIA_LABELS, ariaImageAttachmentPreview, buildAccessibleName, permissionLabelZh, REASONING_OPTIONS_ZH } from "../copy";
 import { clampText, errorText, oneLine } from "../format";
 import { isComposerModeToggleShortcut } from "../keyboard-exit";
 import type { ImageAttachment, PermissionPreference, ReasoningEffort } from "../protocol";
@@ -102,6 +101,7 @@ import {
   Icon,
   type IconName,
   Kbd,
+  PopoverSurface,
   ProgressBar,
   scheduleMultiTrayComboboxSync,
   SegmentedControl,
@@ -191,12 +191,12 @@ function ComposerConfigTrigger(props: {
   const configOpen = signal(false);
   const modelListOpen = signal(false);
   let triggerRef: ViewRef | undefined;
+  let primaryModelActionRef: ViewRef | undefined;
   let handledOpenTick = 0;
 
   const closeConfig = () => {
     configOpen.set(false);
     modelListOpen.set(false);
-    queueMicrotask(() => triggerRef?.focus());
   };
 
   const models = () => selectableModels();
@@ -334,70 +334,66 @@ function ComposerConfigTrigger(props: {
         <Icon name="chevron-down" size="xs" tone="muted" />
       </BaseButton>
 
-      <If when={configOpen() && triggerRef !== undefined}>
-        <Overlay
-          anchor={triggerRef}
-          placement="top"
-          align="start"
-          offset={8}
-          margin={12}
-          onPressOutside={closeConfig}
-          onCancel={closeConfig}
-        >
-          <View
-            testID={configPanelTestId}
-            role="dialog"
-            focusable
-            captureKeys={["escape"]}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") closeConfig();
-            }}
-            accessibilityLabel="运行配置面板"
-            class="rounded-(--radius-xl) border border-border bg-surface-overlay p-4"
-            style={{ width: popoverLayout().popoverWidth, boxShadow: elevatedShadow() }}
-          >
-            <Scroll style={{ maxHeight: 420 }} contentClass="gap-3.5">
-              <View class="gap-2">
-                <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[12px] font-medium leading-4 text-muted-foreground">模型</Text>
-                  <If
-                    when={models().length > 1}
-                    else={(
-                      <BaseButton
-                        onPress={() => {
-                          closeConfig();
-                          openSettings("provider");
-                        }}
-                        accessibilityLabel={`配置模型与来源（当前：${activeModel() ?? "未配置"}）`}
-                        class={`min-h-8 max-w-[220px] flex-row items-center gap-2 rounded-(--radius) px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-                      >
-                        <Text
-                          class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
-                          style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-                        >
-                          {activeModel() ?? "去配置模型"}
-                        </Text>
-                        <Icon name="settings" size="xs" tone="muted" />
-                      </BaseButton>
-                    )}
-                  >
+      <PopoverSurface
+        open={configOpen()}
+        anchor={triggerRef}
+        testID={configPanelTestId}
+        accessibilityLabel="运行配置面板"
+        placement="top"
+        align="start"
+        offset={8}
+        margin={12}
+        onClose={closeConfig}
+        initialFocusRef={() => primaryModelActionRef}
+        returnFocusTo={() => triggerRef}
+        class="rounded-(--radius-xl) border border-border bg-surface-overlay p-4"
+        style={{ width: popoverLayout().popoverWidth, boxShadow: elevatedShadow() }}
+      >
+        {({ close }) => (
+          <Scroll style={{ maxHeight: 420 }} contentClass="gap-3.5">
+            <View class="gap-2">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-[12px] font-medium leading-4 text-muted-foreground">模型</Text>
+                <If
+                  when={models().length > 1}
+                  else={(
                     <BaseButton
-                      testID={modelTriggerTestId}
-                      selected={modelListOpen()}
-                      onPress={() => modelListOpen.update((v) => !v)}
-                      accessibilityLabel={`选择模型（当前：${activeModel() ?? "未配置"}）`}
-                      class={`min-h-8 max-w-[232px] flex-row items-center gap-2 rounded-(--radius) bg-surface-soft px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                      ref={(el) => { primaryModelActionRef = el; }}
+                      onPress={() => {
+                        close({ skipFocusReturn: true });
+                        openSettings("provider");
+                      }}
+                      accessibilityLabel={`配置模型与来源（当前：${activeModel() ?? "未配置"}）`}
+                      class={`min-h-8 max-w-[220px] flex-row items-center gap-2 rounded-(--radius) px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
                     >
                       <Text
                         class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
                         style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                       >
-                        {activeModel() ?? "选择模型"}
+                        {activeModel() ?? "去配置模型"}
                       </Text>
-                      <Icon name="chevron-down" size="xs" tone="muted" />
+                      <Icon name="settings" size="xs" tone="muted" />
                     </BaseButton>
-                  </If>
-                </View>
+                  )}
+                >
+                  <BaseButton
+                    ref={(el) => { primaryModelActionRef = el; }}
+                    testID={modelTriggerTestId}
+                    selected={modelListOpen()}
+                    onPress={() => modelListOpen.update((v) => !v)}
+                    accessibilityLabel={`选择模型（当前：${activeModel() ?? "未配置"}）`}
+                    class={`min-h-8 max-w-[232px] flex-row items-center gap-2 rounded-(--radius) bg-surface-soft px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
+                  >
+                    <Text
+                      class="min-w-0 flex-1 font-mono text-[12px] leading-4 text-foreground"
+                      style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                    >
+                      {activeModel() ?? "选择模型"}
+                    </Text>
+                    <Icon name="chevron-down" size="xs" tone="muted" />
+                  </BaseButton>
+                </If>
+              </View>
 
                 <If when={modelListOpen() && models().length > 1}>
                   <View testID={modelPanelTestId} class="rounded-(--radius) border border-border-subtle bg-surface-soft p-1">
@@ -494,7 +490,7 @@ function ComposerConfigTrigger(props: {
                   value={runningSubmitMode()}
                   options={[
                     { value: "steer", label: "即时插话", icon: "bolt", accent: true, tooltip: "在当前工具间隙立即纠偏", accessibilityLabel: "即时插话纠偏" },
-                    { value: "queue", label: "排队发送", icon: "layers", tooltip: "等当前轮次结束后自动执行", accessibilityLabel: "加入队列等待执行" },
+                    { value: "queue", label: "排队发送", icon: "layers", tooltip: "等当前轮次结束后自动执行", accessibilityLabel: buildAccessibleName("排队发送", "加入队列等待执行") },
                   ]}
                   onChange={(next) => runningSubmitMode.set(next)}
                 />
@@ -502,7 +498,7 @@ function ComposerConfigTrigger(props: {
 
               <BaseButton
                 onPress={() => {
-                  closeConfig();
+                  close({ skipFocusReturn: true });
                   openReview("info");
                 }}
                 accessibilityLabel={`上下文用量：${ctxDisplayText()}，点击查看详情`}
@@ -531,15 +527,14 @@ function ComposerConfigTrigger(props: {
                 label="后台发送并新建 (⌘↵)"
                 disabled={!props.canSend() || activeSessionId() === undefined || isBusy("create")}
                 onPress={() => {
-                  closeConfig();
+                  close({ skipFocusReturn: true });
                   void backgroundSubmitAndNew();
                 }}
-                accessibilityLabel="后台发送并新建线程 (⌘↵)"
+                accessibilityLabel={buildAccessibleName("后台发送并新建 (⌘↵)", "新建线程")}
               />
             </Scroll>
-          </View>
-        </Overlay>
-      </If>
+          )}
+      </PopoverSurface>
     </View>
   );
 }
@@ -1513,7 +1508,7 @@ export function Composer() {
         const id = activeSessionId();
         if (id) void compactSession(id);
       }}
-      accessibilityLabel={ARIA_LABELS.compactContextNow}
+      accessibilityLabel={buildAccessibleName(formatContextCompactPillLabel(ctxPercent() ?? 80), ARIA_LABELS.compactContextNow)}
       tooltip="上下文占用较高，点击压缩当前会话"
       class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center rounded-(--radius-lg) border border-border bg-surface-soft px-2.5 hover:bg-surface-hover active:bg-surface-pressed disabled:opacity-50 ${motionClasses.color} ${focusRingClass}`}
       style={{ boxShadow: subtleShadow() }}
@@ -1527,7 +1522,7 @@ export function Composer() {
   const renderUnconfiguredCta = () => (
     <BaseButton
       onPress={() => openSettings("provider")}
-      accessibilityLabel={ARIA_LABELS.configureProviderNow}
+      accessibilityLabel={buildAccessibleName("未配置模型 · 去设置", ARIA_LABELS.configureProviderNow)}
       tooltip="前往配置模型来源与密钥"
       class={`shrink-0 ${isRegular() ? "h-8 min-h-8" : "h-9 min-h-9"} flex-row items-center gap-1.5 rounded-(--radius-lg) border border-border bg-surface-soft px-2.5 hover:bg-surface-hover active:bg-surface-pressed ${motionClasses.color} ${focusRingClass}`}
     >
@@ -1608,6 +1603,7 @@ export function Composer() {
                     <View class="group relative flex-row items-center gap-2 rounded-(--radius-lg) bg-surface-raised p-1 pr-2">
                       <Image
                         src={img().dataUrl}
+                        accessibilityLabel={ariaImageAttachmentPreview(img().name)}
                         style={{ width: 40, height: 40, borderRadius: 8 }}
                       />
                       <Text class="max-w-[120px] font-mono text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>

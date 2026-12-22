@@ -42,7 +42,11 @@ import {
   buildSearchInputContainerClass,
   buildSearchInputFieldClass,
   buildSelectSearchClass,
+  buildSplitResizeActionButtonClass,
+  buildSplitResizePopoverClass,
+  buildSplitResizeTriggerClass,
   captureFocusReturn,
+  claimFocusGeneration,
   clearFocusRegistryForTests,
   createFocusReturnController,
   createOverlayController,
@@ -52,6 +56,7 @@ import {
   FOCUS_WITHIN_INSET_RING_CLASS,
   FOCUS_WITHIN_RING_CLASS,
   focusLandmarkTarget,
+  getFocusGeneration,
   getTopOverlayId,
   hasOpenOverlay,
   isImeComposingEvent,
@@ -60,12 +65,25 @@ import {
   registerFocusTarget,
   removeOverlay,
   requestPendingFocusReturn,
+  resetFocusGenerationForTests,
   resetOverlayStackForTests,
   resolveFocusReturnTarget,
   restoreFocus,
   restoreScopedFocus,
   scheduleFocus,
 } from "../src/ui/focus.ts";
+import {
+  clampSplitSize,
+  computeSplitActionState,
+  computeSplitHandlePosition,
+  computeSplitPopoverPlacement,
+  formatSplitActionLabel,
+  formatSplitHandleLabel,
+  formatSplitResizeAnnouncement,
+  formatSplitSizeValue,
+  resolveActiveHandles,
+  SPLIT_PANEL_COPY,
+} from "../src/ui/split-panel-model.ts";
 import {
   buildHistoryMetadataIndex,
   findTranscriptMatches,
@@ -3370,6 +3388,271 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
       const content = await readSrc(file);
       assert.match(content, /<InlineConfirm\b/, `${file} must use InlineConfirm`);
     }
+
+    // 5. Shared PopoverSurface primitive is exported and adopted by ComposerConfigTrigger,
+    //    and CascadeMenu uses createOverlayController + focus-generation guard.
+    const [uiIndexSrc, popoverSrc, composerSrc, menuSrc] = await Promise.all([
+      readSrc("src/ui/index.ts"),
+      readSrc("src/ui/popover.tsx"),
+      readSrc("src/components/Composer.tsx"),
+      readSrc("src/ui/menu.tsx"),
+    ]);
+    assert.match(uiIndexSrc, /export\s*\{[\s\S]*\bPopoverSurface\b[\s\S]*\}\s*from\s*"\.\/popover"/);
+    assert.match(popoverSrc, /createOverlayController\(/);
+    assert.match(popoverSrc, /keymap\.bind\("escape",\s*handler,\s*\{\s*when:\s*"always",\s*overFocused:\s*true\s*\}\)/);
+    assert.match(popoverSrc, /role="dialog"/);
+    assert.match(composerSrc, /<PopoverSurface\b/);
+    assert.doesNotMatch(composerSrc, /<Overlay\b/, "Composer.tsx must use PopoverSurface instead of raw Overlay");
+    assert.doesNotMatch(composerSrc, /queueMicrotask\(\(\)\s*=>\s*triggerRef\?\.focus\(\)\)/, "Composer.tsx must not unconditionally restore triggerRef focus");
+    assert.match(composerSrc, /initialFocusRef=\{\(\)\s*=>\s*primaryModelActionRef\}/);
+    assert.match(composerSrc, /close\(\{\s*skipFocusReturn:\s*true\s*\}\);\s*openSettings\("provider"\)/);
+    assert.match(composerSrc, /close\(\{\s*skipFocusReturn:\s*true\s*\}\);\s*openReview\("info"\)/);
+    assert.match(composerSrc, /close\(\{\s*skipFocusReturn:\s*true\s*\}\);\s*void backgroundSubmitAndNew\(\)/);
+    assert.match(menuSrc, /createOverlayController\(/);
+    assert.match(menuSrc, /getFocusGeneration\(\)/);
+    assert.doesNotMatch(menuSrc, /queueMicrotask\(\(\)\s*=>\s*triggerRef\?\.focus\(\)\)/, "CascadeMenu must not unconditionally restore triggerRef focus");
+  });
+
+  it("suppresses stale restoreFocus when focus generation advances via scheduleFocus or claimFocusGeneration", async (t) => {
+    t.after(() => {
+      resetOverlayStackForTests();
+      clearFocusRegistryForTests();
+      resetFocusGenerationForTests();
+    });
+    resetOverlayStackForTests();
+    clearFocusRegistryForTests();
+    resetFocusGenerationForTests();
+
+    assert.equal(getFocusGeneration(), 0);
+    const trigger = createFocusSpy("trigger");
+    const destination = createFocusSpy("destination");
+    const fallback = createFocusSpy("fallback");
+
+    // Unchanged generation allows restoreFocus to run.
+    restoreFocus(trigger, fallback);
+    await flushMicrotasks();
+    assert.equal(trigger.count, 1);
+    assert.equal(fallback.count, 0);
+
+    // Calling scheduleFocus before microtask flushes increments generation and cancels restoreFocus.
+    const genBefore = getFocusGeneration();
+    restoreFocus(trigger, fallback, { expectedGeneration: genBefore });
+    scheduleFocus(() => destination);
+    assert.equal(getFocusGeneration(), genBefore + 1);
+    await flushMicrotasks();
+    assert.equal(trigger.count, 1);
+    assert.equal(fallback.count, 0);
+    assert.equal(destination.count, 1);
+
+    // Explicit claimFocusGeneration also cancels a pending restoreFocus.
+    const genBeforeClaim = getFocusGeneration();
+    restoreFocus(trigger, fallback, { expectedGeneration: genBeforeClaim });
+    assert.equal(claimFocusGeneration(), genBeforeClaim + 1);
+    await flushMicrotasks();
+    assert.equal(trigger.count, 1);
+    assert.equal(fallback.count, 0);
+  });
+
+  it("handles CascadeMenu close-vs-handoff for Escape, in-place toggles, dialogs, and Settings", async (t) => {
+    t.after(() => {
+      resetOverlayStackForTests();
+      clearFocusRegistryForTests();
+      resetFocusGenerationForTests();
+    });
+    resetOverlayStackForTests();
+    clearFocusRegistryForTests();
+    resetFocusGenerationForTests();
+
+    const escapeHandlers = [];
+    const bindEscape = (handler) => {
+      escapeHandlers.push(handler);
+      return () => {
+        const idx = escapeHandlers.indexOf(handler);
+        if (idx !== -1) escapeHandlers.splice(idx, 1);
+      };
+    };
+    const pressEscape = () => {
+      for (const handler of [...escapeHandlers]) handler();
+    };
+
+    const menuTrigger = createFocusSpy("menu-trigger");
+    const dialogInput = createFocusSpy("dialog-input");
+    const settingsBackBtn = createFocusSpy("settings-back-btn");
+
+    let menuOpen = false;
+    let menuCleanup;
+    const menu = createOverlayController({
+      prefix: "cascade-menu",
+      isOpen: () => menuOpen,
+      onClose: () => {
+        menuOpen = false;
+        menuCleanup?.();
+        menuCleanup = menu.sync(false);
+      },
+      getReturnFocus: () => menuTrigger,
+      bindEscape,
+    });
+
+    const openMenu = () => {
+      menuOpen = true;
+      menuCleanup = menu.sync(true);
+    };
+
+    const selectMenuItem = (onSelect) => {
+      const expectedGeneration = getFocusGeneration();
+      menu.close({ expectedGeneration });
+      onSelect?.();
+    };
+
+    // 1. Pressing Escape dismisses menu and restores focus to trigger.
+    openMenu();
+    assert.equal(isTopOverlay(menu.overlayId), true);
+    pressEscape();
+    assert.equal(menuOpen, false);
+    await flushMicrotasks();
+    assert.equal(menuTrigger.count, 1);
+
+    // 2. Selecting an in-place toggle (e.g. theme or permission mode) restores focus to trigger.
+    let theme = "light";
+    openMenu();
+    selectMenuItem(() => {
+      theme = "dark";
+    });
+    assert.equal(theme, "dark");
+    assert.equal(menuOpen, false);
+    await flushMicrotasks();
+    assert.equal(menuTrigger.count, 2);
+
+    // 3. Selecting a dialog-opening item hands off focus to the dialog without returning to trigger.
+    let dialogOpen = false;
+    let dialogCleanup;
+    const dialog = createOverlayController({
+      prefix: "modal-dialog",
+      isOpen: () => dialogOpen,
+      onClose: () => {
+        dialogOpen = false;
+        dialogCleanup?.();
+        dialogCleanup = dialog.sync(false);
+      },
+      getInitialFocus: () => dialogInput,
+      getReturnFocus: () => menuTrigger,
+      bindEscape,
+    });
+
+    openMenu();
+    selectMenuItem(() => {
+      dialogOpen = true;
+      dialogCleanup = dialog.sync(true);
+    });
+    assert.equal(menuOpen, false);
+    assert.equal(isTopOverlay(dialog.overlayId), true);
+    await flushMicrotasks();
+    assert.equal(dialogInput.count, 1);
+    assert.equal(menuTrigger.count, 2);
+    dialogCleanup?.();
+    dialogOpen = false;
+    dialog.sync(false);
+    await flushMicrotasks();
+    assert.equal(menuTrigger.count, 3);
+
+    // 4. Selecting a Settings item (scheduleFocus on mount without overlayStack) keeps focus on Settings back button.
+    openMenu();
+    selectMenuItem(() => {
+      scheduleFocus(() => settingsBackBtn);
+    });
+    assert.equal(menuOpen, false);
+    assert.equal(hasOpenOverlay(), false);
+    await flushMicrotasks();
+    assert.equal(settingsBackBtn.count, 1);
+    assert.equal(menuTrigger.count, 3);
+  });
+
+  it("enforces PopoverSurface initial focus, fallback container focus, Escape precedence, and skipFocusReturn", async (t) => {
+    t.after(() => {
+      resetOverlayStackForTests();
+      clearFocusRegistryForTests();
+      resetFocusGenerationForTests();
+    });
+    resetOverlayStackForTests();
+    clearFocusRegistryForTests();
+    resetFocusGenerationForTests();
+
+    const escapeHandlers = [];
+    const bindEscape = (handler) => {
+      escapeHandlers.push(handler);
+      return () => {
+        const idx = escapeHandlers.indexOf(handler);
+        if (idx !== -1) escapeHandlers.splice(idx, 1);
+      };
+    };
+    const pressEscape = () => {
+      for (const handler of [...escapeHandlers]) handler();
+    };
+
+    const configTrigger = createFocusSpy("config-trigger");
+    const primaryModelBtn = createFocusSpy("primary-model-btn");
+    const dialogContainer = createFocusSpy("popover-dialog-container");
+
+    let primaryRef = primaryModelBtn;
+    let popoverOpen = false;
+    let popoverCleanup;
+    const popover = createOverlayController({
+      prefix: "popover-surface",
+      isOpen: () => popoverOpen,
+      onClose: () => {
+        popoverOpen = false;
+        popoverCleanup?.();
+        popoverCleanup = popover.sync(false);
+      },
+      getInitialFocus: () => primaryRef ?? dialogContainer,
+      getReturnFocus: () => configTrigger,
+      bindEscape,
+    });
+
+    // 1. Opening moves initial focus to primaryModelBtn and registers on overlayStack.
+    popoverOpen = true;
+    popoverCleanup = popover.sync(true);
+    assert.equal(hasOpenOverlay(), true);
+    assert.equal(isTopOverlay(popover.overlayId), true);
+    await flushMicrotasks();
+    assert.equal(primaryModelBtn.count, 1);
+    assert.equal(dialogContainer.count, 0);
+
+    // 2. When a child overlay is stacked above PopoverSurface, Escape closes only the topmost overlay first.
+    const nestedMenuId = createOverlayId("cascade-menu");
+    let nestedClosed = false;
+    pushOverlay(nestedMenuId);
+    const unbindNested = bindEscape(() => {
+      if (!isTopOverlay(nestedMenuId)) return;
+      nestedClosed = true;
+      unbindNested();
+      removeOverlay(nestedMenuId);
+    });
+
+    pressEscape();
+    assert.equal(nestedClosed, true);
+    assert.equal(popoverOpen, true);
+    assert.equal(isTopOverlay(popover.overlayId), true);
+
+    // Next Escape closes PopoverSurface and returns focus to configTrigger.
+    pressEscape();
+    assert.equal(popoverOpen, false);
+    assert.equal(hasOpenOverlay(), false);
+    await flushMicrotasks();
+    assert.equal(configTrigger.count, 1);
+
+    // 3. When primaryModelBtn is absent, initial focus falls back to the role="dialog" container.
+    primaryRef = undefined;
+    popoverOpen = true;
+    popoverCleanup = popover.sync(true);
+    await flushMicrotasks();
+    assert.equal(dialogContainer.count, 1);
+
+    // 4. Closing with skipFocusReturn suppresses trigger focus restoration (e.g. openReview / backgroundSubmitAndNew).
+    popover.close({ skipFocusReturn: true });
+    assert.equal(popoverOpen, false);
+    await flushMicrotasks();
+    assert.equal(configTrigger.count, 1);
   });
 
   it("applies zh-CN document language across reachable documents and safely no-ops without DOM", () => {
@@ -3570,6 +3853,16 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
     ]);
     assert.ok(!insetSearchTokens.has("focus-within:outline-offset-2"), "inset search ring must not emit conflicting positive outline-offset-2");
     assert.ok(insetSearch.includes(FOCUS_WITHIN_INSET_RING_CLASS));
+
+    const borderedSearch = buildSearchInputContainerClass({ bordered: true, extraClass: "px-2.5" });
+    hasTokens(borderedSearch, ["flex-row", "items-center", "border", "border-input", "px-2.5"]);
+
+    const implicitBorderedSearch = buildSearchInputContainerClass({ extraClass: "border px-2.5" });
+    hasTokens(implicitBorderedSearch, ["border", "border-input", "px-2.5"]);
+
+    const dividerSearch = buildSearchInputContainerClass({ extraClass: "border-b border-border-subtle px-4" });
+    const dividerSearchTokens = hasTokens(dividerSearch, ["border-b", "border-border-subtle", "px-4"]);
+    assert.ok(!dividerSearchTokens.has("border-input"), "bottom-divider SearchInput must not add border-input");
 
     const searchField = buildSearchInputFieldClass("font-mono text-[12px]");
     hasTokens(searchField, ["min-w-0", "flex-1", "bg-transparent", "font-mono", "text-[12px]"]);
@@ -3823,8 +4116,8 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
     );
     assert.match(
       terminalPaneSrc,
-      /<Input[\s\S]*?border-terminal-border[\s\S]*?bg-terminal-bg[\s\S]*?text-terminal-fg/,
-      "TerminalPane.tsx must preserve terminal surface colors on shared Input",
+      /<Input[\s\S]*?border-terminal-muted[\s\S]*?bg-terminal-bg[\s\S]*?text-terminal-fg/,
+      "TerminalPane.tsx must preserve AA-contrast terminal surface colors on shared Input",
     );
 
     // 8. AgentsTab terminal pane selector BaseButton includes focus ring, motion guard, hover state, and responsive min-height.
@@ -3873,6 +4166,290 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
           `${rel} must not import ResizablePanelGroup directly from "nsh/base"; use SplitPanelGroup from src/ui`,
         );
       }
+    }
+  });
+});
+
+describe("SplitPanelGroup single-pointer resize popover model, accessibility, and adoption", () => {
+  it("clamps step sizes, disables boundary buttons, and computes bounded presets and activePreset", () => {
+    assert.equal(clampSplitSize(180, 220, 340), 220);
+    assert.equal(clampSplitSize(500, 220, 340), 340);
+    assert.equal(clampSplitSize(252.6, 220, 340), 253);
+    assert.equal(clampSplitSize(Number.NaN, 220, 340), 220);
+    assert.equal(clampSplitSize(300, 340, 220), 340);
+
+    const [midHandle] = resolveActiveHandles([
+      { index: 0, fixed: true, visible: true, size: 252, minSize: 220, maxSize: 340, controlled: true },
+      { index: 1, fixed: false, visible: true, minSize: 360 },
+    ]);
+    assert.ok(midHandle);
+    const midState = computeSplitActionState(midHandle);
+    assert.equal(midState.canShrink, true);
+    assert.equal(midState.canExpand, true);
+    assert.equal(midState.canReset, false);
+    assert.equal(midState.shrinkSize, 220);
+    assert.equal(midState.expandSize, 284);
+    assert.equal(midState.presets.length, 3);
+    assert.deepEqual(midState.presets.map((p) => p.label), [
+      SPLIT_PANEL_COPY.presets.compact,
+      SPLIT_PANEL_COPY.presets.balanced,
+      SPLIT_PANEL_COPY.presets.wide,
+    ]);
+    for (const preset of midState.presets) {
+      assert.ok(preset.size >= 220 && preset.size <= 340, `preset ${preset.key} must stay within [220, 340]`);
+    }
+    assert.ok(midState.presets[0].size <= midState.presets[1].size && midState.presets[1].size <= midState.presets[2].size);
+
+    // At minSize: Shrink is disabled, Expand is enabled, Reset is enabled when default differs.
+    const minState = computeSplitActionState({ ...midHandle, currentSize: 220, defaultSize: 252 });
+    assert.equal(minState.canShrink, false);
+    assert.equal(minState.canExpand, true);
+    assert.equal(minState.canReset, true);
+    assert.equal(minState.shrinkSize, 220);
+
+    // At maxSize: Expand is disabled, Shrink is enabled.
+    const maxState = computeSplitActionState({ ...midHandle, currentSize: 340, defaultSize: 252 });
+    assert.equal(maxState.canShrink, true);
+    assert.equal(maxState.canExpand, false);
+    assert.equal(maxState.expandSize, 340);
+
+    // Selecting a preset marks activePreset.
+    const balancedSize = midState.presets[1].size;
+    const balancedState = computeSplitActionState({ ...midHandle, currentSize: balancedSize });
+    assert.equal(balancedState.activePreset, "balanced");
+  });
+
+  it("resolves active handles across all five SplitPanelGroup topologies (controlled, uncontrolled fixed, flexible)", () => {
+    // 1. App.tsx vertical split: [flex(180), fixed controlled terminalDockSize(260, 150..560)]
+    const appVertical = resolveActiveHandles([
+      { index: 0, fixed: false, visible: true, minSize: 180 },
+      { index: 1, fixed: true, visible: true, size: 260, minSize: 150, maxSize: 560, controlled: true },
+    ]);
+    assert.equal(appVertical.length, 1);
+    assert.equal(appVertical[0].targetPanelIndex, 1);
+    assert.equal(appVertical[0].targetSide, "trailing");
+    assert.equal(appVertical[0].unit, "px");
+    assert.equal(appVertical[0].controlled, true);
+    assert.equal(appVertical[0].currentSize, 260);
+
+    // 2. App.tsx 3-pane horizontal split with sidebar + inspector visibility toggling
+    const threePanePanels = [
+      { index: 0, fixed: true, visible: true, size: 252, minSize: 220, maxSize: 340, controlled: true },
+      { index: 1, fixed: false, visible: true, minSize: 360 },
+      { index: 2, fixed: true, visible: true, size: 400, minSize: 360, maxSize: 640, controlled: true },
+    ];
+    const bothOpen = resolveActiveHandles(threePanePanels);
+    assert.equal(bothOpen.length, 2);
+    assert.equal(bothOpen[0].targetPanelIndex, 0);
+    assert.equal(bothOpen[0].targetSide, "leading");
+    assert.equal(bothOpen[1].targetPanelIndex, 2);
+    assert.equal(bothOpen[1].targetSide, "trailing");
+
+    const sidebarCollapsed = resolveActiveHandles([
+      { ...threePanePanels[0], visible: false },
+      threePanePanels[1],
+      threePanePanels[2],
+    ]);
+    assert.equal(sidebarCollapsed.length, 1);
+    assert.equal(sidebarCollapsed[0].targetPanelIndex, 2);
+
+    const bothClosed = resolveActiveHandles([
+      { ...threePanePanels[0], visible: false },
+      threePanePanels[1],
+      { ...threePanePanels[2], visible: false },
+    ]);
+    assert.equal(bothClosed.length, 0);
+
+    // 3. FilesTab.tsx uncontrolled fixed vertical split: size=172, min=100, max=280
+    const filesTabPanels = [
+      { index: 0, fixed: true, visible: true, size: 172, minSize: 100, maxSize: 280, controlled: false },
+      { index: 1, fixed: false, visible: true, minSize: 200 },
+    ];
+    const filesInitial = resolveActiveHandles(filesTabPanels, { defaultSizes: { 0: 172 } });
+    assert.equal(filesInitial.length, 1);
+    assert.equal(filesInitial[0].controlled, false);
+    assert.equal(filesInitial[0].currentSize, 172);
+    assert.equal(filesInitial[0].defaultSize, 172);
+
+    const filesResized = resolveActiveHandles(filesTabPanels, {
+      localSizes: { 0: 220 },
+      defaultSizes: { 0: 172 },
+    });
+    assert.equal(filesResized[0].currentSize, 220);
+    assert.equal(filesResized[0].defaultSize, 172);
+    assert.equal(computeSplitActionState(filesResized[0]).canReset, true);
+
+    // 4. TerminalDock.tsx uncontrolled flexible split: two flex panels with minSize=180
+    const terminalPanels = [
+      { index: 0, fixed: false, visible: true, minSize: 180, controlled: false },
+      { index: 1, fixed: false, visible: true, minSize: 180, controlled: false },
+    ];
+    const terminalInitial = resolveActiveHandles(terminalPanels, { containerSize: 900 });
+    assert.equal(terminalInitial.length, 1);
+    assert.equal(terminalInitial[0].unit, "percent");
+    assert.equal(terminalInitial[0].currentSize, 50);
+    assert.equal(terminalInitial[0].minSize, 20);
+    assert.equal(terminalInitial[0].maxSize, 80);
+
+    const terminalAction = computeSplitActionState(terminalInitial[0]);
+    assert.equal(terminalAction.shrinkSize, 40);
+    assert.equal(terminalAction.expandSize, 60);
+    assert.deepEqual(terminalAction.presets.map((p) => p.size), [30, 50, 70]);
+    assert.equal(terminalAction.activePreset, "balanced");
+  });
+
+  it("computes axis-aware positions, popover placement, and localized zh-CN labels and announcements", () => {
+    const [leadingH, trailingH] = resolveActiveHandles([
+      { index: 0, fixed: true, visible: true, size: 252, minSize: 220, maxSize: 340, controlled: true },
+      { index: 1, fixed: false, visible: true, minSize: 360 },
+      { index: 2, fixed: true, visible: true, size: 400, minSize: 360, maxSize: 640, controlled: true },
+    ]);
+    assert.deepEqual(computeSplitHandlePosition(leadingH, "horizontal"), { edge: "left", offset: 252, unit: "px" });
+    assert.deepEqual(computeSplitHandlePosition(trailingH, "horizontal"), { edge: "right", offset: 400, unit: "px" });
+    assert.equal(computeSplitPopoverPlacement(leadingH, "horizontal"), "right");
+    assert.equal(computeSplitPopoverPlacement(trailingH, "horizontal"), "left");
+    assert.equal(formatSplitHandleLabel(leadingH, "horizontal", 2), "调整左侧面板宽度");
+    assert.equal(formatSplitHandleLabel(trailingH, "horizontal", 2), "调整右侧面板宽度");
+    assert.equal(formatSplitResizeAnnouncement(trailingH, 432, "horizontal", 2), "右侧面板宽度已调整为 432px");
+
+    const [verticalTrailing] = resolveActiveHandles([
+      { index: 0, fixed: false, visible: true, minSize: 180 },
+      { index: 1, fixed: true, visible: true, size: 260, minSize: 150, maxSize: 560, controlled: true },
+    ]);
+    assert.deepEqual(computeSplitHandlePosition(verticalTrailing, "vertical"), { edge: "bottom", offset: 260, unit: "px" });
+    assert.equal(computeSplitPopoverPlacement(verticalTrailing, "vertical"), "top");
+    assert.equal(formatSplitHandleLabel(verticalTrailing, "vertical", 1), "调整分栏高度");
+    assert.equal(formatSplitActionLabel("shrink", "vertical", "px"), "缩小面板高度");
+    assert.equal(formatSplitActionLabel("expand", "vertical", "px"), "扩大面板高度");
+    assert.equal(formatSplitActionLabel("reset", "vertical", "px"), "重置面板高度");
+    assert.equal(formatSplitResizeAnnouncement(verticalTrailing, 292, "vertical", 1), "分栏高度已调整为 292px");
+
+    const [flexHandle] = resolveActiveHandles([
+      { index: 0, fixed: false, visible: true, minSize: 180 },
+      { index: 1, fixed: false, visible: true, minSize: 180 },
+    ]);
+    assert.equal(formatSplitSizeValue(60, "percent"), "60% / 40%");
+    assert.equal(formatSplitHandleLabel(flexHandle, "horizontal", 1), "调整分栏比例");
+    assert.equal(formatSplitResizeAnnouncement(flexHandle, 60, "horizontal", 1), "分栏比例已调整为 60% / 40%");
+  });
+
+  it("emits WCAG 2.2 SC 2.5.8 target size (>=24px), FOCUS_RING_CLASS, and axis/tone classes for trigger and popover buttons", () => {
+    const tokenSet = (cls) => new Set(cls.split(/\s+/).filter(Boolean));
+
+    const defaultTrigger = tokenSet(buildSplitResizeTriggerClass({ axis: "horizontal", tone: "default", open: false }));
+    for (const token of ["size-6", "min-h-6", "min-w-6", "pointer-events-auto", "flex-col", "bg-surface-overlay", "border-border", "focus-visible:outline-2", "focus-visible:outline-ring", "focus-visible:outline-offset-2", "motion-reduce:transition-none"]) {
+      assert.ok(defaultTrigger.has(token), `default trigger missing ${token}`);
+    }
+
+    const terminalVerticalTrigger = tokenSet(buildSplitResizeTriggerClass({ axis: "vertical", tone: "terminal", open: true }));
+    for (const token of ["size-6", "min-h-6", "min-w-6", "flex-row", "border-ring", "bg-terminal-border", "text-terminal-fg", "focus-visible:outline-2"]) {
+      assert.ok(terminalVerticalTrigger.has(token), `terminal vertical trigger missing ${token}`);
+    }
+
+    const defaultPopover = tokenSet(buildSplitResizePopoverClass({ tone: "default" }));
+    assert.ok(defaultPopover.has("bg-surface-overlay"));
+    assert.ok(defaultPopover.has("border-border"));
+
+    const terminalPopover = tokenSet(buildSplitResizePopoverClass({ tone: "terminal" }));
+    assert.ok(terminalPopover.has("bg-terminal-bg"));
+    assert.ok(terminalPopover.has("border-terminal-border"));
+
+    const actionBtn = tokenSet(buildSplitResizeActionButtonClass({ tone: "default", active: false }));
+    for (const token of ["min-h-7", "min-w-7", "focus-visible:outline-2", "focus-visible:outline-ring", "focus-visible:outline-offset-2", "motion-reduce:transition-none"]) {
+      assert.ok(actionBtn.has(token), `action button missing ${token}`);
+    }
+
+    const activePresetBtn = tokenSet(buildSplitResizeActionButtonClass({ tone: "terminal", active: true }));
+    assert.ok(activePresetBtn.has("bg-primary"));
+    assert.ok(activePresetBtn.has("text-primary-foreground"));
+  });
+
+  it("closes only the topmost resize popover on Escape without dismissing an underlying drawer and restores trigger focus", async () => {
+    resetOverlayStackForTests();
+    let drawerOpen = true;
+    let popoverOpen = true;
+    let triggerFocusCount = 0;
+    const escapeHandlers = [];
+    const bindEscape = (handler) => {
+      escapeHandlers.push(handler);
+      return () => {
+        const idx = escapeHandlers.indexOf(handler);
+        if (idx !== -1) escapeHandlers.splice(idx, 1);
+      };
+    };
+
+    const drawerCtrl = createOverlayController({
+      prefix: "modal-drawer",
+      isOpen: () => drawerOpen,
+      onClose: () => { drawerOpen = false; },
+      bindEscape,
+    });
+    const popoverCtrl = createOverlayController({
+      prefix: "split-resize-popover",
+      isOpen: () => popoverOpen,
+      onClose: () => { popoverOpen = false; },
+      getReturnFocus: () => ({ focus() { triggerFocusCount += 1; } }),
+      bindEscape,
+    });
+
+    const cleanupDrawer = drawerCtrl.sync(true);
+    const cleanupPopover = popoverCtrl.sync(true);
+
+    // Escape closes ONLY the topmost resize popover, not the underlying drawer.
+    for (const handler of [...escapeHandlers]) handler();
+    assert.equal(popoverOpen, false);
+    assert.equal(drawerOpen, true);
+
+    cleanupPopover?.();
+    popoverCtrl.sync(false);
+    await Promise.resolve();
+    assert.equal(triggerFocusCount, 0);
+
+    // When top-level (no drawer underneath), closing the popover restores focus to the trigger.
+    cleanupDrawer?.();
+    drawerOpen = false;
+    drawerCtrl.sync(false);
+
+    popoverOpen = true;
+    const cleanupTopPopover = popoverCtrl.sync(true);
+    for (const handler of [...escapeHandlers]) handler();
+    assert.equal(popoverOpen, false);
+    cleanupTopPopover?.();
+    popoverCtrl.sync(false);
+    await Promise.resolve();
+    assert.equal(triggerFocusCount, 1);
+
+    resetOverlayStackForTests();
+  });
+
+  it("wires SplitPanelGroup with split-panel-model, createOverlayController, StatusMessage, Overlay, and adoption across all five sites", async () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const readSrc = (rel) => readFile(join(repoRoot, rel), "utf8");
+
+    const splitGroupSrc = await readSrc("src/ui/split-panel-group.tsx");
+    assert.match(splitGroupSrc, /from "\.\/split-panel-model"/);
+    assert.match(splitGroupSrc, /createOverlayController/);
+    assert.match(splitGroupSrc, /<Overlay\b/);
+    assert.match(splitGroupSrc, /<StatusMessage\b[\s\S]*?politeness="polite"/);
+    assert.match(splitGroupSrc, /buildSplitResizeTriggerClass/);
+    assert.match(splitGroupSrc, /buildSplitResizePopoverClass/);
+    assert.match(splitGroupSrc, /buildSplitResizeActionButtonClass/);
+    assert.match(splitGroupSrc, /SPLIT_PANEL_COPY\.shrink/);
+    assert.match(splitGroupSrc, /SPLIT_PANEL_COPY\.expand/);
+    assert.match(splitGroupSrc, /SPLIT_PANEL_COPY\.reset/);
+    assert.match(splitGroupSrc, /syncAriaAttributes/);
+    assert.doesNotMatch(splitGroupSrc, /(?<![-\w])text-primary(?!-)/, "split-panel-group.tsx must not use bare text-primary");
+    assert.doesNotMatch(splitGroupSrc, /\bbg-gradient-/, "split-panel-group.tsx must not use gradients");
+
+    const uiIndexSrc = await readSrc("src/ui/index.ts");
+    assert.match(uiIndexSrc, /from "\.\/split-panel-model"/);
+    assert.match(uiIndexSrc, /\bbuildSplitResizeTriggerClass\b/);
+
+    // Verify zero duplicated resize popover UI leaked into the 5 call sites.
+    for (const site of ["App.tsx", "src/components/review/FilesTab.tsx", "src/components/terminal/TerminalDock.tsx"]) {
+      const content = await readSrc(site);
+      assert.match(content, /<SplitPanelGroup\b/, `${site} must render SplitPanelGroup`);
+      assert.doesNotMatch(content, /split-panel-model/, `${site} must not duplicate split-panel-model logic`);
     }
   });
 });
@@ -4686,6 +5263,145 @@ describe("Theme token WCAG 2.2 AA contrast", () => {
     );
     assert.ok((newThreadSrc.match(/<SegmentedControl\b/g) ?? []).length >= 2, "NewThreadDialog.tsx must render both engine and isolation selectors via SegmentedControl");
     assert.ok(!newThreadSrc.includes("border-border-subtle/70"), "NewThreadDialog.tsx must not use hand-rolled border-border-subtle/70 segmented tracks");
+  });
+
+  it("enforces >= 3.0:1 contrast for all rendered control borders and StatusIndicator surfaces across all four themes and forbids attentionDotClass in src/", async () => {
+    const palettes = await loadPalettes();
+    const renderedComponentPairs = [
+      // Button danger variant border on background and card
+      ["Button danger border (background)", "danger", "background"],
+      ["Button danger border (card)", "danger", "card"],
+      // Bordered SearchInput (Sidebar) on sidebar, surface-inset, and background
+      ["SearchInput border (sidebar)", "input", "sidebar"],
+      ["SearchInput border (surface-inset)", "input", "surface-inset"],
+      ["SearchInput border (background)", "input", "background"],
+      // GeneralSettings unselected permission Radio cards on background
+      ["GeneralSettings unselected Radio border (background)", "border", "background"],
+      // TerminalPane mobile Input border on terminal-bg
+      ["TerminalPane mobile Input border (terminal-bg)", "terminal-muted", "terminal-bg"],
+      // StatusIndicator default surface: pending/idle (muted-foreground) across all four standard surfaces
+      ["StatusIndicator pending/idle (background)", "muted-foreground", "background"],
+      ["StatusIndicator pending/idle (card)", "muted-foreground", "card"],
+      ["StatusIndicator pending/idle (sidebar)", "muted-foreground", "sidebar"],
+      ["StatusIndicator pending/idle (surface-soft)", "muted-foreground", "surface-soft"],
+      // StatusIndicator default surface: done (foreground) across all four standard surfaces
+      ["StatusIndicator done (background)", "foreground", "background"],
+      ["StatusIndicator done (card)", "foreground", "card"],
+      ["StatusIndicator done (sidebar)", "foreground", "sidebar"],
+      ["StatusIndicator done (surface-soft)", "foreground", "surface-soft"],
+      // StatusIndicator default surface: blocked (danger) across sidebar and surface-soft
+      ["StatusIndicator blocked (sidebar)", "danger", "sidebar"],
+      ["StatusIndicator blocked (surface-soft)", "danger", "surface-soft"],
+      // StatusIndicator default surface: working/dirty (primary) across all four standard surfaces
+      ["StatusIndicator working/dirty (background)", "primary", "background"],
+      ["StatusIndicator working/dirty (card)", "primary", "card"],
+      ["StatusIndicator working/dirty (sidebar)", "primary", "sidebar"],
+      ["StatusIndicator working/dirty (surface-soft)", "primary", "surface-soft"],
+      // StatusIndicator terminal surface: done, pending/idle, blocked, working/dirty on terminal-bg
+      ["StatusIndicator terminal done (terminal-bg)", "terminal-fg", "terminal-bg"],
+      ["StatusIndicator terminal pending/idle (terminal-bg)", "terminal-muted", "terminal-bg"],
+      ["StatusIndicator terminal blocked (terminal-bg)", "danger", "terminal-bg"],
+      ["StatusIndicator terminal working/dirty (terminal-bg)", "primary", "terminal-bg"],
+    ];
+
+    assert.ok(
+      palettes.length * renderedComponentPairs.length >= 68,
+      "Rendered component non-text contrast suite must cover at least 68 pairings across all four themes",
+    );
+
+    const failures = [];
+    for (const [themeName, tokens] of palettes) {
+      for (const [label, fg, bg] of renderedComponentPairs) {
+        const ratio = contrastRatio(tokens[fg], tokens[bg]);
+        if (ratio < 3.0) {
+          failures.push(`${themeName} [${label}]: ${fg} (${tokens[fg]}) on ${bg} (${tokens[bg]}) = ${ratio.toFixed(2)}:1 (< 3.0:1)`);
+        }
+      }
+    }
+    assert.deepEqual(failures, [], `Rendered non-text component contrast failures:\n${failures.join("\n")}`);
+
+    const [
+      statusIndicatorSrc,
+      buttonSrc,
+      inputSrc,
+      focusSrc,
+      sidebarSrc,
+      generalSettingsSrc,
+      terminalPaneSrc,
+      terminalDockSrc,
+      agentsTabSrc,
+      botCardsSrc,
+      pendingBoardSrc,
+      fleetSrc,
+    ] = await Promise.all([
+      readFile(join(repoRoot, "src/ui/status-indicator.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/button.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/input.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/focus.ts"), "utf8"),
+      readFile(join(repoRoot, "src/components/Sidebar.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/settings/GeneralSettings.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/terminal/TerminalPane.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/terminal/TerminalDock.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/review/AgentsTab.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/transcript/BotCards.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/PendingBoardDialog.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/fleet.ts"), "utf8"),
+    ]);
+
+    // StatusIndicator surface support and opaque tokens
+    assert.match(statusIndicatorSrc, /export type StatusIndicatorSurface = "default" \| "terminal"/);
+    assert.match(statusIndicatorSrc, /surface\?:\s*StatusIndicatorSurface/);
+    assert.ok(!statusIndicatorSrc.includes("border-muted-foreground/65"), "StatusIndicator must not use translucent border-muted-foreground/65");
+    assert.ok(!statusIndicatorSrc.includes("bg-muted-foreground/50"), "StatusIndicator must not use translucent bg-muted-foreground/50");
+    assert.ok(statusIndicatorSrc.includes("border-muted-foreground"), "StatusIndicator pending must use opaque border-muted-foreground");
+    assert.ok(statusIndicatorSrc.includes("bg-muted-foreground"), "StatusIndicator idle must use opaque bg-muted-foreground");
+    assert.ok(statusIndicatorSrc.includes("bg-terminal-fg"), "StatusIndicator terminal done must use bg-terminal-fg");
+    assert.ok(statusIndicatorSrc.includes("border-terminal-muted"), "StatusIndicator terminal pending must use border-terminal-muted");
+    assert.ok(statusIndicatorSrc.includes("bg-terminal-muted"), "StatusIndicator terminal idle must use bg-terminal-muted");
+
+    // Control borders
+    assert.match(buttonSrc, /danger:\s*"border border-danger\b/, "Button danger variant must use border-danger");
+    assert.ok(!buttonSrc.includes("border-danger-border"), "Button danger variant must not use border-danger-border");
+    assert.match(inputSrc, /bordered\?:\s*boolean/);
+    assert.match(focusSrc, /border-input/);
+    assert.match(sidebarSrc, /<SearchInput[\s\S]*?\bbordered\b/);
+    assert.doesNotMatch(sidebarSrc, /<SearchInput[\s\S]*?border-border-subtle/);
+    assert.match(generalSettingsSrc, /:\s*"border-border bg-transparent hover:bg-surface-soft"/);
+    assert.match(terminalPaneSrc, /<Input[\s\S]*?border-terminal-muted\b/);
+    assert.doesNotMatch(terminalPaneSrc, /<Input[\s\S]*?border-terminal-border\b/);
+
+    // StatusIndicator adoption on terminal and default surfaces
+    assert.equal((terminalPaneSrc.match(/<StatusIndicator[\s\S]*?surface="terminal"/g) ?? []).length, 2, "TerminalPane must render two surface=\"terminal\" StatusIndicators");
+    assert.match(terminalDockSrc, /<StatusIndicator[\s\S]*?surface="terminal"/, "TerminalDock must pass surface=\"terminal\" to StatusIndicator");
+    assert.equal((agentsTabSrc.match(/<StatusIndicator\b/g) ?? []).length, 2, "AgentsTab must render two StatusIndicators");
+    assert.equal((botCardsSrc.match(/<StatusIndicator\b/g) ?? []).length, 2, "BotCards must render two StatusIndicators");
+    assert.equal((pendingBoardSrc.match(/<StatusIndicator\b/g) ?? []).length, 3, "PendingBoardDialog must render three StatusIndicators");
+    assert.ok(!fleetSrc.includes("attentionDotClass"), "src/fleet.ts must remove attentionDotClass");
+
+    // Repo-wide src/ regression guard: attentionDotClass must never reappear.
+    async function collectSrcFiles(dirRel) {
+      const entries = await readdir(join(repoRoot, dirRel), { withFileTypes: true });
+      const out = [];
+      for (const entry of entries) {
+        const rel = `${dirRel}/${entry.name}`;
+        if (entry.isDirectory()) {
+          out.push(...await collectSrcFiles(rel));
+        } else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) {
+          out.push(rel);
+        }
+      }
+      return out;
+    }
+
+    const srcFiles = await collectSrcFiles("src");
+    const offenders = [];
+    for (const rel of srcFiles) {
+      const content = await readFile(join(repoRoot, rel), "utf8");
+      if (/\battentionDotClass\b/.test(content)) {
+        offenders.push(rel);
+      }
+    }
+    assert.deepEqual(offenders, [], `attentionDotClass must not appear anywhere in src/: ${offenders.join(", ")}`);
   });
 });
 
@@ -9509,5 +10225,186 @@ export const horizontalSizeClass = signal("regular");
     assert.ok(securitySrc.includes('label={busy() ? "轮换中…" : "轮换配对码"}'), "Pairing code rotation button must show pending label while busy");
     assert.ok(securitySrc.includes('notifPermission() === "unavailable"'), "Notifications must distinguish unavailable state");
     assert.ok(securitySrc.includes("disabled={!cliScriptPath()}"), "CLI copy button must be disabled when ctlScriptPath is missing");
+  });
+});
+
+describe("WCAG 2.2 SC 2.5.3 Label in Name helpers and component guards", () => {
+  it("composes label-preserving accessible names via buildAccessibleName, ARIA_LABELS, and aria* helpers", async () => {
+    const copy = await import(new URL("../src/copy.ts", import.meta.url));
+
+    // buildAccessibleName edge cases (G208 / G211)
+    assert.equal(copy.buildAccessibleName("  立即重连  "), "立即重连");
+    assert.equal(copy.buildAccessibleName("立即重连", ""), "立即重连");
+    assert.equal(copy.buildAccessibleName("立即重连", "   "), "立即重连");
+    assert.equal(copy.buildAccessibleName("立即重连", "立即重连"), "立即重连");
+    assert.equal(copy.buildAccessibleName("立即重连", "立即重连到服务"), "立即重连到服务");
+    assert.equal(copy.buildAccessibleName("A-", "缩小终端字号"), "A-，缩小终端字号");
+    assert.equal(copy.buildAccessibleName("  ", "仅说明"), "仅说明");
+
+    // Centralized ARIA_LABELS constants must start with their exact visible labels verbatim
+    const expectedPrefixes = [
+      ["discardFileChanges", "丢弃变更"],
+      ["terminalTapToType", "聚焦输入"],
+      ["terminalSendToChat", "发到对话"],
+      ["reproCommandInTerminal", "在终端复现"],
+      ["approveOnceShortcut", "允许本次"],
+      ["reconnectNow", "立即重连"],
+      ["configureProviderNow", "先配置模型来源"],
+      ["terminalCopyTail", "复制"],
+      ["terminalAskFixError", "让代理排查"],
+    ];
+    for (const [key, visibleLabel] of expectedPrefixes) {
+      const value = copy.ARIA_LABELS[key];
+      assert.equal(typeof value, "string", `ARIA_LABELS.${key} must be a string`);
+      assert.ok(
+        value.startsWith(visibleLabel),
+        `ARIA_LABELS.${key} ("${value}") must start with visible label "${visibleLabel}"`,
+      );
+    }
+
+    // Helper functions preserve caller-supplied visible labels at the start
+    const subAgentName = copy.ariaOpenSubAgent("审查助手");
+    assert.ok(subAgentName.startsWith("审查助手"), `ariaOpenSubAgent("${subAgentName}") must start with visible label`);
+    assert.ok(subAgentName.includes("子代理"));
+
+    const citeRangeName = copy.ariaCiteLines("src/store.ts", 12, 20, "@ 引用 L12-L20");
+    assert.ok(citeRangeName.startsWith("@ 引用 L12-L20"), `ariaCiteLines("${citeRangeName}") must start with compact label`);
+    assert.ok(citeRangeName.includes("src/store.ts:L12-L20"));
+
+    const citeFileName = copy.ariaCiteLines("src/store.ts", undefined, undefined, "@ 引用");
+    assert.ok(citeFileName.startsWith("@ 引用"), `ariaCiteLines("${citeFileName}") must start with "@ 引用"`);
+    assert.ok(citeFileName.includes("src/store.ts"));
+
+    // Backwards-compatible defaults when visibleLabel is omitted (e.g., icon-only "+" button)
+    assert.equal(copy.ariaCiteLines("src/store.ts", 12, 20), "引用 src/store.ts:L12-L20 到输入框");
+    assert.equal(copy.ariaCiteLines("src/store.ts", 12), "引用 src/store.ts:L12 到输入框");
+
+    const mentionOpenName = copy.ariaOpenFileAtLine("src/store.ts", 42, "src/store.ts:42");
+    assert.ok(mentionOpenName.startsWith("src/store.ts:42"), `ariaOpenFileAtLine("${mentionOpenName}") must start with node.text`);
+    assert.ok(mentionOpenName.includes("在文件预览中打开"));
+
+    const openFileBtnName = copy.ariaOpenFileAtLine("src/store.ts", 42, "在文件中打开");
+    assert.ok(openFileBtnName.startsWith("在文件中打开"), `ariaOpenFileAtLine("${openFileBtnName}") must start with "在文件中打开"`);
+    assert.ok(openFileBtnName.includes("src/store.ts 第 42 行"));
+
+    const openFileNoLineName = copy.ariaOpenFileAtLine("src/store.ts", undefined, "在文件中打开");
+    assert.ok(openFileNoLineName.startsWith("在文件中打开"));
+    assert.ok(openFileNoLineName.includes("src/store.ts"));
+
+    assert.equal(copy.ariaOpenFileAtLine("src/store.ts", 42), "在文件预览中打开 src/store.ts 第 42 行");
+  });
+
+  it("guards all 15 UI components against WCAG 2.2 SC 2.5.3 / F96 Label-in-Name regressions", async () => {
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+    const read = (relPath) => readFile(join(repoRoot, relPath), "utf8");
+
+    const [
+      appSrc,
+      bannerSrc,
+      settingsSrc,
+      sidebarSrc,
+      transcriptSrc,
+      messageRowsSrc,
+      toolActivitySrc,
+      composerSrc,
+      agentsTabSrc,
+      changesTabSrc,
+      filesTabSrc,
+      terminalDockSrc,
+      terminalPaneSrc,
+      pendingBoardSrc,
+      quickOpenSrc,
+    ] = await Promise.all([
+      read("App.tsx"),
+      read("src/components/ConnectionBanner.tsx"),
+      read("src/components/Settings.tsx"),
+      read("src/components/Sidebar.tsx"),
+      read("src/components/Transcript.tsx"),
+      read("src/components/transcript/MessageRows.tsx"),
+      read("src/components/transcript/ToolActivity.tsx"),
+      read("src/components/Composer.tsx"),
+      read("src/components/review/AgentsTab.tsx"),
+      read("src/components/review/ChangesTab.tsx"),
+      read("src/components/review/FilesTab.tsx"),
+      read("src/components/terminal/TerminalDock.tsx"),
+      read("src/components/terminal/TerminalPane.tsx"),
+      read("src/components/PendingBoardDialog.tsx"),
+      read("src/components/QuickOpenDialog.tsx"),
+    ]);
+
+    // 1. App.tsx: blocked count button prefixes "${fleetCounts().blocked} 项待处理"
+    assert.match(appSrc, /accessibilityLabel=\{buildAccessibleName\(`\$\{fleetCounts\(\)\.blocked\} 项待处理`,/);
+    assert.doesNotMatch(appSrc, /accessibilityLabel="跳转到下一个待处理事项"/);
+
+    // 2. ConnectionBanner.tsx: aligns with model().actionLabel in both idle and reconnecting states
+    assert.match(bannerSrc, /accessibilityLabel=\{manualReconnecting\(\) \? model\(\)\.actionLabel : ARIA_LABELS\.reconnectNow\}/);
+
+    // 3. Settings.tsx: omits redundant reconnect accessibilityLabel override (G211)
+    assert.doesNotMatch(settingsSrc, /accessibilityLabel=\{action\(\)\.mode === "reconnect" \? ARIA_LABELS\.reconnectNow : undefined\}/);
+
+    // 4. Sidebar.tsx: prefixes connectionSummary() in both online and offline states
+    assert.match(sidebarSrc, /buildAccessibleName\(connectionSummary\(\), ARIA_LABELS\.reconnectNow\)/);
+    assert.match(sidebarSrc, /buildAccessibleName\(connectionSummary\(\), "连接状态"\)/);
+    assert.doesNotMatch(sidebarSrc, /`连接状态：\$\{connectionSummary\(\)\}`/);
+
+    // 5. Transcript.tsx: uses aligned ARIA_LABELS.configureProviderNow ("先配置模型来源")
+    assert.match(transcriptSrc, /label="先配置模型来源"[\s\S]*?accessibilityLabel=\{ARIA_LABELS\.configureProviderNow\}/);
+
+    // 6. MessageRows.tsx: file mention passes node.text; code copy button syncs with copied()
+    assert.match(messageRowsSrc, /accessibilityLabel=\{ariaOpenFileAtLine\(target\.path, target\.line, node\.text\)\}/);
+    assert.match(messageRowsSrc, /accessibilityLabel=\{copied\(\) \? "已复制" : "复制代码"\}/);
+    assert.doesNotMatch(messageRowsSrc, /accessibilityLabel="复制代码"/);
+
+    // 7. ToolActivity.tsx: uses aligned ARIA_LABELS.reproCommandInTerminal
+    assert.match(toolActivitySrc, /label="在终端复现"[\s\S]*?accessibilityLabel=\{ARIA_LABELS\.reproCommandInTerminal\}/);
+
+    // 8. Composer.tsx: queue mode, background submit, approve once, compact pill, unconfigured CTA
+    assert.match(composerSrc, /accessibilityLabel:\s*buildAccessibleName\("排队发送",/);
+    assert.doesNotMatch(composerSrc, /accessibilityLabel:\s*"加入队列等待执行"/);
+    assert.match(composerSrc, /accessibilityLabel=\{buildAccessibleName\("后台发送并新建 \(⌘↵\)",/);
+    assert.doesNotMatch(composerSrc, /accessibilityLabel="后台发送并新建线程 \(⌘↵\)"/);
+    assert.match(composerSrc, /accessibilityLabel=\{ARIA_LABELS\.approveOnceShortcut\}/);
+    assert.match(composerSrc, /accessibilityLabel=\{buildAccessibleName\(formatContextCompactPillLabel\(ctxPercent\(\) \?\? 80\), ARIA_LABELS\.compactContextNow\)\}/);
+    assert.match(composerSrc, /accessibilityLabel=\{buildAccessibleName\("未配置模型 · 去设置", ARIA_LABELS\.configureProviderNow\)\}/);
+
+    // 9. AgentsTab.tsx: passes agentProfileName || title to ariaOpenSubAgent
+    assert.match(agentsTabSrc, /accessibilityLabel=\{ariaOpenSubAgent\(child\(\)\.agentProfileName \|\| child\(\)\.title\)\}/);
+    assert.doesNotMatch(agentsTabSrc, /accessibilityLabel=\{ariaOpenSubAgent\(child\(\)\.title\)\}/);
+
+    // 10. ChangesTab.tsx: open in file, discard changes, cite diff lines
+    assert.match(changesTabSrc, /ariaOpenFileAtLine\(activeTargetFilePath\(\)!, undefined, "在文件中打开"\)/);
+    assert.match(changesTabSrc, /label="丢弃变更"[\s\S]*?accessibilityLabel=\{ARIA_LABELS\.discardFileChanges\}/);
+    assert.match(changesTabSrc, /ariaCiteLines\(\s*activeTargetFilePath\(\)!,[\s\S]*?`引用到对话 \(\$\{formatCitationLabel\(/);
+    assert.match(changesTabSrc, /ariaOpenFileAtLine\(\s*activeTargetFilePath\(\)!,[\s\S]*?"在文件中打开",\s*\)/);
+
+    // 11. FilesTab.tsx: soft-wrap toggle syncs with 折行/滚动; cite button passes compact label
+    assert.match(filesTabSrc, /accessibilityLabel=\{buildAccessibleName\(editorSoftWrap\(\) \? "折行" : "滚动",/);
+    assert.doesNotMatch(filesTabSrc, /accessibilityLabel="切换代码预览自动换行"/);
+    assert.match(filesTabSrc, /ariaCiteLines\(\s*filePreview\(\)!\.path,[\s\S]*?formatCompactCiteButtonLabel\(editorSelectionRange\(\)\),\s*\)/);
+
+    // 12. TerminalDock.tsx: split-pane toggles prefix 主窗格 and 副窗格
+    assert.match(terminalDockSrc, /accessibilityLabel=\{buildAccessibleName\("主窗格",/);
+    assert.match(terminalDockSrc, /accessibilityLabel=\{buildAccessibleName\("副窗格",/);
+    assert.doesNotMatch(terminalDockSrc, /accessibilityLabel="聚焦主分屏窗格"/);
+    assert.doesNotMatch(terminalDockSrc, /accessibilityLabel="聚焦副分屏窗格"/);
+
+    // 13. TerminalPane.tsx: A-, A+, send to chat, focus input, copy tail sync
+    assert.match(terminalPaneSrc, /accessibilityLabel=\{buildAccessibleName\("A-",/);
+    assert.match(terminalPaneSrc, /accessibilityLabel=\{buildAccessibleName\("A\+",/);
+    assert.doesNotMatch(terminalPaneSrc, /accessibilityLabel="缩小终端字号"/);
+    assert.doesNotMatch(terminalPaneSrc, /accessibilityLabel="放大终端字号"/);
+    assert.match(terminalPaneSrc, /accessibilityLabel=\{ARIA_LABELS\.terminalSendToChat\}/);
+    assert.match(terminalPaneSrc, /accessibilityLabel=\{ARIA_LABELS\.terminalTapToType\}/);
+    assert.match(terminalPaneSrc, /accessibilityLabel=\{copiedTail\(\) \? "已复制" : ARIA_LABELS\.terminalCopyTail\}/);
+
+    // 14. PendingBoardDialog.tsx: 全部忽略 and 全部标为已读
+    assert.match(pendingBoardSrc, /accessibilityLabel=\{buildAccessibleName\("全部忽略",/);
+    assert.match(pendingBoardSrc, /accessibilityLabel=\{buildAccessibleName\("全部标为已读",/);
+    assert.doesNotMatch(pendingBoardSrc, /accessibilityLabel="忽略全部可清除的异常通知"/);
+    assert.doesNotMatch(pendingBoardSrc, /accessibilityLabel="将全部待查看事项标记为已读"/);
+
+    // 15. QuickOpenDialog.tsx: @ 引用
+    assert.match(quickOpenSrc, /accessibilityLabel=\{buildAccessibleName\("@ 引用", `在输入框引用 \$\{relPath\(\)\}`\)\}/);
+    assert.doesNotMatch(quickOpenSrc, /accessibilityLabel=\{`在输入框引用 \$\{relPath\(\)\}`\}/);
   });
 });

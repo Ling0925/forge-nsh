@@ -1,7 +1,7 @@
 import { effect, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { ARIA_LABELS, ptyReasonLabelZh } from "../copy";
-import { attentionDotClass, workspaceDisplayName } from "../fleet";
+import { ARIA_LABELS, buildAccessibleName, ptyReasonLabelZh } from "../copy";
+import { workspaceDisplayName } from "../fleet";
 import { errorText, oneLine } from "../format";
 import { allAttentionPanes, blockedPaneForThread, focusPane, settlePaneById } from "../pty-store";
 import { formatSidebarTime } from "../sidebar-model";
@@ -25,7 +25,7 @@ import {
 } from "../store";
 import { elevatedShadow, focusRingClass, motionClasses, textClasses } from "../theme";
 import { buildTriageGroups, type TriageItem } from "../triage-model";
-import { Button, Heading, Icon, ModalDialog } from "../ui";
+import { Button, Heading, Icon, ModalDialog, StatusIndicator } from "../ui";
 
 function outboxLabel(kind: string): string {
   switch (kind) {
@@ -193,7 +193,7 @@ export function PendingBoardDialog() {
                 label="全部忽略"
                 class={btnHeightClass()}
                 onPress={handleDismissAllBlocked}
-                accessibilityLabel="忽略全部可清除的异常通知"
+                accessibilityLabel={buildAccessibleName("全部忽略", "清除所有可忽略的异常通知")}
               />
             </If>
             <If when={triage().done.length > 0}>
@@ -204,7 +204,7 @@ export function PendingBoardDialog() {
                 label="全部标为已读"
                 class={btnHeightClass()}
                 onPress={handleSettleAllDone}
-                accessibilityLabel="将全部待查看事项标记为已读"
+                accessibilityLabel={buildAccessibleName("全部标为已读", "标记所有待查看事项")}
               />
             </If>
             <Button
@@ -258,7 +258,7 @@ export function PendingBoardDialog() {
                         class={`min-w-0 flex-1 gap-0.5 rounded-(--radius) text-left ${focusRingClass}`}
                       >
                         <View class="flex-row items-center gap-2">
-                          <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass("blocked")}`} />
+                          <StatusIndicator state="blocked" size="sm" />
                           <Text
                             class="min-w-0 flex-1 text-[13px] font-semibold leading-5 text-foreground"
                             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
@@ -320,7 +320,7 @@ export function PendingBoardDialog() {
                         class={`min-w-0 flex-1 gap-0.5 rounded-(--radius) text-left ${focusRingClass}`}
                       >
                         <View class="flex-row items-center gap-2">
-                          <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass("done")}`} />
+                          <StatusIndicator state="done" size="sm" />
                           <Text
                             class="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground"
                             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
@@ -373,7 +373,7 @@ export function PendingBoardDialog() {
                         class={`min-w-0 flex-1 gap-0.5 rounded-(--radius) text-left ${focusRingClass}`}
                       >
                         <View class="flex-row items-center gap-2">
-                          <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass("working")}`} />
+                          <StatusIndicator state="working" size="sm" />
                           <Text
                             class="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground"
                             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
