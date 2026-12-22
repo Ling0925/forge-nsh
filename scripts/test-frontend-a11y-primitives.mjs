@@ -228,6 +228,28 @@ describe("WCAG 2.2 primitive & view integration contracts", () => {
     }
   });
 
+  it("gates ThinkingDots motion in MessageRows.tsx on prefers-reduced-motion and stops pulsing under 5s", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/transcript/MessageRows.tsx"), "utf8");
+    assert.match(
+      src,
+      /import\s*\{[^}]*\bEMBLEM_MOTION_LIMIT_MS\b[^}]*\bobserveReducedMotion\b[^}]*\bprefersReducedMotion\b[^}]*\}\s*from\s*"\.\.\/\.\.\/ui\/a11y-primitives"/,
+    );
+
+    const start = src.indexOf("function ThinkingDots(");
+    assert.notEqual(start, -1, "Expected ThinkingDots in MessageRows.tsx");
+    const end = src.indexOf("\nfunction ", start + 1);
+    const thinkingDotsBlock = src.slice(start, end === -1 ? undefined : end);
+
+    assert.match(thinkingDotsBlock, /prefersReducedMotion\(\)/);
+    assert.match(thinkingDotsBlock, /observeReducedMotion\(/);
+    assert.match(thinkingDotsBlock, /EMBLEM_MOTION_LIMIT_MS/);
+    assert.match(thinkingDotsBlock, /clearTimeout\(/);
+    assert.match(thinkingDotsBlock, /initialReduced\s*\?\s*undefined\s*:\s*createMotion\(/);
+    assert.match(thinkingDotsBlock, /animate\(\)\s*\?\s*dot1\?\.style\s*:\s*undefined/);
+    assert.match(thinkingDotsBlock, /animate\(\)\s*\?\s*dot2\?\.style\s*:\s*undefined/);
+    assert.match(thinkingDotsBlock, /animate\(\)\s*\?\s*dot3\?\.style\s*:\s*undefined/);
+  });
+
   it("expands the diff annotation + button in ChangesTab.tsx to at least 24x24px (size-6 min-h-6 min-w-6)", async () => {
     const src = await readFile(join(REPO_ROOT, "src/components/review/ChangesTab.tsx"), "utf8");
     const annotationBlock = src.slice(src.indexOf("renderAddAnnotation="), src.indexOf("renderAddAnnotation=") + 900);
