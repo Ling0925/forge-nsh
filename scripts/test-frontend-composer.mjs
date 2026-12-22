@@ -24,6 +24,7 @@ registerHooks({
 });
 
 const model = await import("../src/composer-model.ts");
+const copy = await import("../src/copy.ts");
 const keyboardExit = await import("../src/keyboard-exit.ts");
 const comboboxModel = await import("../src/ui/combobox-model.ts");
 const menuModel = await import("../src/ui/menu-model.ts");
@@ -844,6 +845,25 @@ describe("Composer slash command, /history popup, and InputQueueBar guards", () 
     assert.match(
       composerSrc,
       /function InputQueueBar\(\)[\s\S]{0,1600}busy=\{isBusy\("queue_cancel"\)\}[\s\S]{0,120}disabled=\{isBusy\("queue_cancel"\) \|\| connectionState\(\) !== "online"\}/,
+    );
+  });
+});
+
+describe("Composer image attachment preview accessibility", () => {
+  it("formats localized accessibility labels for standard, whitespace-only, empty, and undefined filenames", () => {
+    assert.equal(copy.ariaImageAttachmentPreview("screenshot.png"), "图片附件预览：screenshot.png");
+    assert.equal(copy.ariaImageAttachmentPreview("  diagram.webp  "), "图片附件预览：diagram.webp");
+    assert.equal(copy.ariaImageAttachmentPreview(""), "图片附件预览");
+    assert.equal(copy.ariaImageAttachmentPreview("   \t\n  "), "图片附件预览");
+    assert.equal(copy.ariaImageAttachmentPreview(undefined), "图片附件预览");
+  });
+
+  it("wires accessibilityLabel={ariaImageAttachmentPreview(img().name)} on attachment preview Image in Composer.tsx", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/Composer.tsx"), "utf8");
+    assert.match(src, /import\s*\{[^}]*\bariaImageAttachmentPreview\b[^}]*\}\s*from\s*"\.\.\/copy"/);
+    assert.match(
+      src,
+      /<Image\s+src=\{img\(\)\.dataUrl\}\s+accessibilityLabel=\{ariaImageAttachmentPreview\(img\(\)\.name\)\}\s+style=\{\{\s*width:\s*40,\s*height:\s*40,\s*borderRadius:\s*8\s*\}\}\s*\/>/,
     );
   });
 });

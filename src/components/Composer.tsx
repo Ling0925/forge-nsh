@@ -36,7 +36,7 @@ import {
   type SlashCommandSpec,
   stepPromptHistory,
 } from "../composer-model";
-import { ARIA_LABELS, permissionLabelZh, REASONING_OPTIONS_ZH } from "../copy";
+import { ARIA_LABELS, ariaImageAttachmentPreview, permissionLabelZh, REASONING_OPTIONS_ZH } from "../copy";
 import { clampText, errorText, oneLine } from "../format";
 import { isComposerModeToggleShortcut } from "../keyboard-exit";
 import type { ImageAttachment, PermissionPreference, ReasoningEffort } from "../protocol";
@@ -1573,6 +1573,7 @@ export function Composer() {
                     <View class="group relative flex-row items-center gap-2 rounded-(--radius-lg) bg-surface-raised p-1 pr-2">
                       <Image
                         src={img().dataUrl}
+                        accessibilityLabel={ariaImageAttachmentPreview(img().name)}
                         style={{ width: 40, height: 40, borderRadius: 8 }}
                       />
                       <Text class="max-w-[120px] font-mono text-[12px] leading-4 text-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
