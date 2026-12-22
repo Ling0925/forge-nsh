@@ -42,6 +42,9 @@ import {
   buildSearchInputContainerClass,
   buildSearchInputFieldClass,
   buildSelectSearchClass,
+  buildSplitResizeActionButtonClass,
+  buildSplitResizePopoverClass,
+  buildSplitResizeTriggerClass,
   captureFocusReturn,
   claimFocusGeneration,
   clearFocusRegistryForTests,
@@ -69,6 +72,18 @@ import {
   restoreScopedFocus,
   scheduleFocus,
 } from "../src/ui/focus.ts";
+import {
+  clampSplitSize,
+  computeSplitActionState,
+  computeSplitHandlePosition,
+  computeSplitPopoverPlacement,
+  formatSplitActionLabel,
+  formatSplitHandleLabel,
+  formatSplitResizeAnnouncement,
+  formatSplitSizeValue,
+  resolveActiveHandles,
+  SPLIT_PANEL_COPY,
+} from "../src/ui/split-panel-model.ts";
 import {
   buildHistoryMetadataIndex,
   findTranscriptMatches,
@@ -4151,6 +4166,290 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
           `${rel} must not import ResizablePanelGroup directly from "nsh/base"; use SplitPanelGroup from src/ui`,
         );
       }
+    }
+  });
+});
+
+describe("SplitPanelGroup single-pointer resize popover model, accessibility, and adoption", () => {
+  it("clamps step sizes, disables boundary buttons, and computes bounded presets and activePreset", () => {
+    assert.equal(clampSplitSize(180, 220, 340), 220);
+    assert.equal(clampSplitSize(500, 220, 340), 340);
+    assert.equal(clampSplitSize(252.6, 220, 340), 253);
+    assert.equal(clampSplitSize(Number.NaN, 220, 340), 220);
+    assert.equal(clampSplitSize(300, 340, 220), 340);
+
+    const [midHandle] = resolveActiveHandles([
+      { index: 0, fixed: true, visible: true, size: 252, minSize: 220, maxSize: 340, controlled: true },
+      { index: 1, fixed: false, visible: true, minSize: 360 },
+    ]);
+    assert.ok(midHandle);
+    const midState = computeSplitActionState(midHandle);
+    assert.equal(midState.canShrink, true);
+    assert.equal(midState.canExpand, true);
+    assert.equal(midState.canReset, false);
+    assert.equal(midState.shrinkSize, 220);
+    assert.equal(midState.expandSize, 284);
+    assert.equal(midState.presets.length, 3);
+    assert.deepEqual(midState.presets.map((p) => p.label), [
+      SPLIT_PANEL_COPY.presets.compact,
+      SPLIT_PANEL_COPY.presets.balanced,
+      SPLIT_PANEL_COPY.presets.wide,
+    ]);
+    for (const preset of midState.presets) {
+      assert.ok(preset.size >= 220 && preset.size <= 340, `preset ${preset.key} must stay within [220, 340]`);
+    }
+    assert.ok(midState.presets[0].size <= midState.presets[1].size && midState.presets[1].size <= midState.presets[2].size);
+
+    // At minSize: Shrink is disabled, Expand is enabled, Reset is enabled when default differs.
+    const minState = computeSplitActionState({ ...midHandle, currentSize: 220, defaultSize: 252 });
+    assert.equal(minState.canShrink, false);
+    assert.equal(minState.canExpand, true);
+    assert.equal(minState.canReset, true);
+    assert.equal(minState.shrinkSize, 220);
+
+    // At maxSize: Expand is disabled, Shrink is enabled.
+    const maxState = computeSplitActionState({ ...midHandle, currentSize: 340, defaultSize: 252 });
+    assert.equal(maxState.canShrink, true);
+    assert.equal(maxState.canExpand, false);
+    assert.equal(maxState.expandSize, 340);
+
+    // Selecting a preset marks activePreset.
+    const balancedSize = midState.presets[1].size;
+    const balancedState = computeSplitActionState({ ...midHandle, currentSize: balancedSize });
+    assert.equal(balancedState.activePreset, "balanced");
+  });
+
+  it("resolves active handles across all five SplitPanelGroup topologies (controlled, uncontrolled fixed, flexible)", () => {
+    // 1. App.tsx vertical split: [flex(180), fixed controlled terminalDockSize(260, 150..560)]
+    const appVertical = resolveActiveHandles([
+      { index: 0, fixed: false, visible: true, minSize: 180 },
+      { index: 1, fixed: true, visible: true, size: 260, minSize: 150, maxSize: 560, controlled: true },
+    ]);
+    assert.equal(appVertical.length, 1);
+    assert.equal(appVertical[0].targetPanelIndex, 1);
+    assert.equal(appVertical[0].targetSide, "trailing");
+    assert.equal(appVertical[0].unit, "px");
+    assert.equal(appVertical[0].controlled, true);
+    assert.equal(appVertical[0].currentSize, 260);
+
+    // 2. App.tsx 3-pane horizontal split with sidebar + inspector visibility toggling
+    const threePanePanels = [
+      { index: 0, fixed: true, visible: true, size: 252, minSize: 220, maxSize: 340, controlled: true },
+      { index: 1, fixed: false, visible: true, minSize: 360 },
+      { index: 2, fixed: true, visible: true, size: 400, minSize: 360, maxSize: 640, controlled: true },
+    ];
+    const bothOpen = resolveActiveHandles(threePanePanels);
+    assert.equal(bothOpen.length, 2);
+    assert.equal(bothOpen[0].targetPanelIndex, 0);
+    assert.equal(bothOpen[0].targetSide, "leading");
+    assert.equal(bothOpen[1].targetPanelIndex, 2);
+    assert.equal(bothOpen[1].targetSide, "trailing");
+
+    const sidebarCollapsed = resolveActiveHandles([
+      { ...threePanePanels[0], visible: false },
+      threePanePanels[1],
+      threePanePanels[2],
+    ]);
+    assert.equal(sidebarCollapsed.length, 1);
+    assert.equal(sidebarCollapsed[0].targetPanelIndex, 2);
+
+    const bothClosed = resolveActiveHandles([
+      { ...threePanePanels[0], visible: false },
+      threePanePanels[1],
+      { ...threePanePanels[2], visible: false },
+    ]);
+    assert.equal(bothClosed.length, 0);
+
+    // 3. FilesTab.tsx uncontrolled fixed vertical split: size=172, min=100, max=280
+    const filesTabPanels = [
+      { index: 0, fixed: true, visible: true, size: 172, minSize: 100, maxSize: 280, controlled: false },
+      { index: 1, fixed: false, visible: true, minSize: 200 },
+    ];
+    const filesInitial = resolveActiveHandles(filesTabPanels, { defaultSizes: { 0: 172 } });
+    assert.equal(filesInitial.length, 1);
+    assert.equal(filesInitial[0].controlled, false);
+    assert.equal(filesInitial[0].currentSize, 172);
+    assert.equal(filesInitial[0].defaultSize, 172);
+
+    const filesResized = resolveActiveHandles(filesTabPanels, {
+      localSizes: { 0: 220 },
+      defaultSizes: { 0: 172 },
+    });
+    assert.equal(filesResized[0].currentSize, 220);
+    assert.equal(filesResized[0].defaultSize, 172);
+    assert.equal(computeSplitActionState(filesResized[0]).canReset, true);
+
+    // 4. TerminalDock.tsx uncontrolled flexible split: two flex panels with minSize=180
+    const terminalPanels = [
+      { index: 0, fixed: false, visible: true, minSize: 180, controlled: false },
+      { index: 1, fixed: false, visible: true, minSize: 180, controlled: false },
+    ];
+    const terminalInitial = resolveActiveHandles(terminalPanels, { containerSize: 900 });
+    assert.equal(terminalInitial.length, 1);
+    assert.equal(terminalInitial[0].unit, "percent");
+    assert.equal(terminalInitial[0].currentSize, 50);
+    assert.equal(terminalInitial[0].minSize, 20);
+    assert.equal(terminalInitial[0].maxSize, 80);
+
+    const terminalAction = computeSplitActionState(terminalInitial[0]);
+    assert.equal(terminalAction.shrinkSize, 40);
+    assert.equal(terminalAction.expandSize, 60);
+    assert.deepEqual(terminalAction.presets.map((p) => p.size), [30, 50, 70]);
+    assert.equal(terminalAction.activePreset, "balanced");
+  });
+
+  it("computes axis-aware positions, popover placement, and localized zh-CN labels and announcements", () => {
+    const [leadingH, trailingH] = resolveActiveHandles([
+      { index: 0, fixed: true, visible: true, size: 252, minSize: 220, maxSize: 340, controlled: true },
+      { index: 1, fixed: false, visible: true, minSize: 360 },
+      { index: 2, fixed: true, visible: true, size: 400, minSize: 360, maxSize: 640, controlled: true },
+    ]);
+    assert.deepEqual(computeSplitHandlePosition(leadingH, "horizontal"), { edge: "left", offset: 252, unit: "px" });
+    assert.deepEqual(computeSplitHandlePosition(trailingH, "horizontal"), { edge: "right", offset: 400, unit: "px" });
+    assert.equal(computeSplitPopoverPlacement(leadingH, "horizontal"), "right");
+    assert.equal(computeSplitPopoverPlacement(trailingH, "horizontal"), "left");
+    assert.equal(formatSplitHandleLabel(leadingH, "horizontal", 2), "调整左侧面板宽度");
+    assert.equal(formatSplitHandleLabel(trailingH, "horizontal", 2), "调整右侧面板宽度");
+    assert.equal(formatSplitResizeAnnouncement(trailingH, 432, "horizontal", 2), "右侧面板宽度已调整为 432px");
+
+    const [verticalTrailing] = resolveActiveHandles([
+      { index: 0, fixed: false, visible: true, minSize: 180 },
+      { index: 1, fixed: true, visible: true, size: 260, minSize: 150, maxSize: 560, controlled: true },
+    ]);
+    assert.deepEqual(computeSplitHandlePosition(verticalTrailing, "vertical"), { edge: "bottom", offset: 260, unit: "px" });
+    assert.equal(computeSplitPopoverPlacement(verticalTrailing, "vertical"), "top");
+    assert.equal(formatSplitHandleLabel(verticalTrailing, "vertical", 1), "调整分栏高度");
+    assert.equal(formatSplitActionLabel("shrink", "vertical", "px"), "缩小面板高度");
+    assert.equal(formatSplitActionLabel("expand", "vertical", "px"), "扩大面板高度");
+    assert.equal(formatSplitActionLabel("reset", "vertical", "px"), "重置面板高度");
+    assert.equal(formatSplitResizeAnnouncement(verticalTrailing, 292, "vertical", 1), "分栏高度已调整为 292px");
+
+    const [flexHandle] = resolveActiveHandles([
+      { index: 0, fixed: false, visible: true, minSize: 180 },
+      { index: 1, fixed: false, visible: true, minSize: 180 },
+    ]);
+    assert.equal(formatSplitSizeValue(60, "percent"), "60% / 40%");
+    assert.equal(formatSplitHandleLabel(flexHandle, "horizontal", 1), "调整分栏比例");
+    assert.equal(formatSplitResizeAnnouncement(flexHandle, 60, "horizontal", 1), "分栏比例已调整为 60% / 40%");
+  });
+
+  it("emits WCAG 2.2 SC 2.5.8 target size (>=24px), FOCUS_RING_CLASS, and axis/tone classes for trigger and popover buttons", () => {
+    const tokenSet = (cls) => new Set(cls.split(/\s+/).filter(Boolean));
+
+    const defaultTrigger = tokenSet(buildSplitResizeTriggerClass({ axis: "horizontal", tone: "default", open: false }));
+    for (const token of ["size-6", "min-h-6", "min-w-6", "pointer-events-auto", "flex-col", "bg-surface-overlay", "border-border", "focus-visible:outline-2", "focus-visible:outline-ring", "focus-visible:outline-offset-2", "motion-reduce:transition-none"]) {
+      assert.ok(defaultTrigger.has(token), `default trigger missing ${token}`);
+    }
+
+    const terminalVerticalTrigger = tokenSet(buildSplitResizeTriggerClass({ axis: "vertical", tone: "terminal", open: true }));
+    for (const token of ["size-6", "min-h-6", "min-w-6", "flex-row", "border-ring", "bg-terminal-border", "text-terminal-fg", "focus-visible:outline-2"]) {
+      assert.ok(terminalVerticalTrigger.has(token), `terminal vertical trigger missing ${token}`);
+    }
+
+    const defaultPopover = tokenSet(buildSplitResizePopoverClass({ tone: "default" }));
+    assert.ok(defaultPopover.has("bg-surface-overlay"));
+    assert.ok(defaultPopover.has("border-border"));
+
+    const terminalPopover = tokenSet(buildSplitResizePopoverClass({ tone: "terminal" }));
+    assert.ok(terminalPopover.has("bg-terminal-bg"));
+    assert.ok(terminalPopover.has("border-terminal-border"));
+
+    const actionBtn = tokenSet(buildSplitResizeActionButtonClass({ tone: "default", active: false }));
+    for (const token of ["min-h-7", "min-w-7", "focus-visible:outline-2", "focus-visible:outline-ring", "focus-visible:outline-offset-2", "motion-reduce:transition-none"]) {
+      assert.ok(actionBtn.has(token), `action button missing ${token}`);
+    }
+
+    const activePresetBtn = tokenSet(buildSplitResizeActionButtonClass({ tone: "terminal", active: true }));
+    assert.ok(activePresetBtn.has("bg-primary"));
+    assert.ok(activePresetBtn.has("text-primary-foreground"));
+  });
+
+  it("closes only the topmost resize popover on Escape without dismissing an underlying drawer and restores trigger focus", async () => {
+    resetOverlayStackForTests();
+    let drawerOpen = true;
+    let popoverOpen = true;
+    let triggerFocusCount = 0;
+    const escapeHandlers = [];
+    const bindEscape = (handler) => {
+      escapeHandlers.push(handler);
+      return () => {
+        const idx = escapeHandlers.indexOf(handler);
+        if (idx !== -1) escapeHandlers.splice(idx, 1);
+      };
+    };
+
+    const drawerCtrl = createOverlayController({
+      prefix: "modal-drawer",
+      isOpen: () => drawerOpen,
+      onClose: () => { drawerOpen = false; },
+      bindEscape,
+    });
+    const popoverCtrl = createOverlayController({
+      prefix: "split-resize-popover",
+      isOpen: () => popoverOpen,
+      onClose: () => { popoverOpen = false; },
+      getReturnFocus: () => ({ focus() { triggerFocusCount += 1; } }),
+      bindEscape,
+    });
+
+    const cleanupDrawer = drawerCtrl.sync(true);
+    const cleanupPopover = popoverCtrl.sync(true);
+
+    // Escape closes ONLY the topmost resize popover, not the underlying drawer.
+    for (const handler of [...escapeHandlers]) handler();
+    assert.equal(popoverOpen, false);
+    assert.equal(drawerOpen, true);
+
+    cleanupPopover?.();
+    popoverCtrl.sync(false);
+    await Promise.resolve();
+    assert.equal(triggerFocusCount, 0);
+
+    // When top-level (no drawer underneath), closing the popover restores focus to the trigger.
+    cleanupDrawer?.();
+    drawerOpen = false;
+    drawerCtrl.sync(false);
+
+    popoverOpen = true;
+    const cleanupTopPopover = popoverCtrl.sync(true);
+    for (const handler of [...escapeHandlers]) handler();
+    assert.equal(popoverOpen, false);
+    cleanupTopPopover?.();
+    popoverCtrl.sync(false);
+    await Promise.resolve();
+    assert.equal(triggerFocusCount, 1);
+
+    resetOverlayStackForTests();
+  });
+
+  it("wires SplitPanelGroup with split-panel-model, createOverlayController, StatusMessage, Overlay, and adoption across all five sites", async () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const readSrc = (rel) => readFile(join(repoRoot, rel), "utf8");
+
+    const splitGroupSrc = await readSrc("src/ui/split-panel-group.tsx");
+    assert.match(splitGroupSrc, /from "\.\/split-panel-model"/);
+    assert.match(splitGroupSrc, /createOverlayController/);
+    assert.match(splitGroupSrc, /<Overlay\b/);
+    assert.match(splitGroupSrc, /<StatusMessage\b[\s\S]*?politeness="polite"/);
+    assert.match(splitGroupSrc, /buildSplitResizeTriggerClass/);
+    assert.match(splitGroupSrc, /buildSplitResizePopoverClass/);
+    assert.match(splitGroupSrc, /buildSplitResizeActionButtonClass/);
+    assert.match(splitGroupSrc, /SPLIT_PANEL_COPY\.shrink/);
+    assert.match(splitGroupSrc, /SPLIT_PANEL_COPY\.expand/);
+    assert.match(splitGroupSrc, /SPLIT_PANEL_COPY\.reset/);
+    assert.match(splitGroupSrc, /syncAriaAttributes/);
+    assert.doesNotMatch(splitGroupSrc, /(?<![-\w])text-primary(?!-)/, "split-panel-group.tsx must not use bare text-primary");
+    assert.doesNotMatch(splitGroupSrc, /\bbg-gradient-/, "split-panel-group.tsx must not use gradients");
+
+    const uiIndexSrc = await readSrc("src/ui/index.ts");
+    assert.match(uiIndexSrc, /from "\.\/split-panel-model"/);
+    assert.match(uiIndexSrc, /\bbuildSplitResizeTriggerClass\b/);
+
+    // Verify zero duplicated resize popover UI leaked into the 5 call sites.
+    for (const site of ["App.tsx", "src/components/review/FilesTab.tsx", "src/components/terminal/TerminalDock.tsx"]) {
+      const content = await readSrc(site);
+      assert.match(content, /<SplitPanelGroup\b/, `${site} must render SplitPanelGroup`);
+      assert.doesNotMatch(content, /split-panel-model/, `${site} must not duplicate split-panel-model logic`);
     }
   });
 });
