@@ -220,7 +220,11 @@ export function IntegrationsSettings() {
             </View>
           </If>
 
-          <If when={mcpLoadError() !== undefined}>
+          <StatusMessage
+            politeness="assertive"
+            when={mcpLoadError() !== undefined}
+            class={mcpLoadError() !== undefined ? undefined : "sr-only"}
+          >
             <View class="flex-row flex-wrap items-center justify-between gap-2">
               <Text class="min-w-0 flex-1 text-[12px] leading-4 text-danger-foreground">{mcpLoadError()!}</Text>
               <Button
@@ -232,7 +236,7 @@ export function IntegrationsSettings() {
                 onPress={() => void refreshIntegrations()}
               />
             </View>
-          </If>
+          </StatusMessage>
 
           <If
             when={mcpServers().length > 0}
@@ -311,7 +315,11 @@ export function IntegrationsSettings() {
 
       <View class="border-t border-border-subtle pt-6">
         <SettingsGroup title="插件扩展">
-          <If when={pluginsLoadError() !== undefined}>
+          <StatusMessage
+            politeness="assertive"
+            when={pluginsLoadError() !== undefined}
+            class={pluginsLoadError() !== undefined ? undefined : "sr-only"}
+          >
             <View class="flex-row flex-wrap items-center justify-between gap-2">
               <Text class="min-w-0 flex-1 text-[12px] leading-4 text-danger-foreground">{pluginsLoadError()!}</Text>
               <Button
@@ -323,7 +331,7 @@ export function IntegrationsSettings() {
                 onPress={() => void refreshIntegrations()}
               />
             </View>
-          </If>
+          </StatusMessage>
 
           <If
             when={plugins().length > 0}
@@ -411,7 +419,11 @@ export function IntegrationsSettings() {
             </View>
           )}
         >
-          <If when={herdrLoadError() !== undefined}>
+          <StatusMessage
+            politeness="assertive"
+            when={herdrLoadError() !== undefined}
+            class={herdrLoadError() !== undefined ? undefined : "sr-only"}
+          >
             <View class="flex-row flex-wrap items-center justify-between gap-2">
               <Text class="min-w-0 flex-1 text-[12px] leading-4 text-danger-foreground">{herdrLoadError()!}</Text>
               <Button
@@ -423,7 +435,7 @@ export function IntegrationsSettings() {
                 onPress={() => void refreshHerdr()}
               />
             </View>
-          </If>
+          </StatusMessage>
 
           <If when={herdrAvailable()}>
             <View class="gap-3">

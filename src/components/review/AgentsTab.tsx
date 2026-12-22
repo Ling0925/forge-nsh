@@ -29,7 +29,7 @@ import {
   workspace,
 } from "../../store";
 import { focusRingClass, motionClasses, textClasses } from "../../theme";
-import { Badge, Button, Icon, Input, StatusIndicator } from "../../ui";
+import { Badge, Button, Heading, Icon, Input, StatusIndicator } from "../../ui";
 import { InlineConfirm } from "../../ui/inline-confirm";
 
 export function AgentsTab() {
@@ -80,7 +80,7 @@ export function AgentsTab() {
     <Scroll class="min-h-0 flex-1" contentClass="gap-5 px-4 py-4">
       <If when={parentSession() !== undefined}>
         <View class="gap-2">
-          <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">父线程</Text>
+          <Heading level={2} variant="section" tone="muted">父线程</Heading>
           <BaseButton
             onPress={() => void selectSession(parentSession()!.id)}
             accessibilityLabel={ariaOpenParentThread(parentSession()!.title)}
@@ -101,7 +101,7 @@ export function AgentsTab() {
 
       <If when={worktree() !== undefined || meta()?.isolation === "worktree"}>
         <View class="gap-1.5">
-          <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">工作树</Text>
+          <Heading level={2} variant="section" tone="muted">工作树</Heading>
           <Text class="font-mono text-[12px] leading-4 text-foreground tabular-nums">
             {compactPath(meta()?.worktreePath || worktree()?.worktree || "—", 38)}
           </Text>
@@ -114,9 +114,9 @@ export function AgentsTab() {
 
       <If when={advisors().length > 0}>
         <View class="gap-2">
-          <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
+          <Heading level={2} variant="section" class="tabular-nums">
             待确认问题 ({advisors().length})
-          </Text>
+          </Heading>
           <Each of={advisors()} key={(req) => req.id}>
             {(req) => (
               <View class="gap-2 rounded-(--radius-lg) border border-border-subtle bg-warning-soft p-3">
@@ -166,9 +166,9 @@ export function AgentsTab() {
 
       <View class="gap-2">
         <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
+          <Heading level={2} variant="section" class="tabular-nums">
             终端与 CLI 窗格 ({panesForThread(activeSessionId()).length})
-          </Text>
+          </Heading>
           <Button
             variant="ghost"
             size="xs"
@@ -250,9 +250,9 @@ export function AgentsTab() {
       </View>
 
       <View class="gap-2">
-        <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
+        <Heading level={2} variant="section" class="tabular-nums">
           子代理 ({children().length})
-        </Text>
+        </Heading>
         <If
           when={children().length > 0 || liveAgents().length > 0}
           else={(
@@ -295,9 +295,9 @@ export function AgentsTab() {
       <If when={herdrAvailable() && herdrTerminals().length > 0}>
         <View class="gap-2">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
+            <Heading level={2} variant="section" class="tabular-nums">
               Herdr (hc) 终端 ({herdrTerminals().length})
-            </Text>
+            </Heading>
             <Button variant="ghost" size="xs" icon="refresh" onPress={() => void refreshHerdr()} accessibilityLabel={ARIA_LABELS.refreshHerdr} />
           </View>
           <View class="gap-2">
@@ -328,9 +328,9 @@ export function AgentsTab() {
 
       <If when={workItems().length > 0}>
         <View class="gap-2">
-          <Text class="text-[12px] font-semibold leading-4 text-foreground tabular-nums">
+          <Heading level={2} variant="section" class="tabular-nums">
             超级代理任务 ({workItems().length})
-          </Text>
+          </Heading>
           <View class="gap-2">
             <Each of={workItems()} key={(w) => w.id}>
               {(item) => (

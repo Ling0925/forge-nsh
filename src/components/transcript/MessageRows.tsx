@@ -59,6 +59,7 @@ import { EMBLEM_MOTION_LIMIT_MS, observeReducedMotion, prefersReducedMotion } fr
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
+import { createStatusAnnouncer, StatusMessage } from "../../ui/live-region";
 import { LiveToolRow } from "./ToolActivity";
 
 const FILE_MENTION_EXTENSIONS: MarkdownExtension[] = [
@@ -338,16 +339,23 @@ export function CopyButton(props: { text: string; accessibilityLabel?: string })
       });
   };
   return (
-    <Button
-      variant="ghost"
-      size="icon"
-      class={isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"}
-      onPress={copy}
-      tooltip={copied() ? "已复制" : (props.accessibilityLabel ?? "复制")}
-      accessibilityLabel={props.accessibilityLabel ?? "复制文本"}
-    >
-      <Icon name={copied() ? "check" : "copy"} size="xs" tone={copied() ? "default" : "muted"} />
-    </Button>
+    <View class="relative">
+      <Button
+        variant="ghost"
+        size="icon"
+        class={isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"}
+        onPress={copy}
+        tooltip={copied() ? "已复制" : (props.accessibilityLabel ?? "复制")}
+        accessibilityLabel={props.accessibilityLabel ?? "复制文本"}
+      >
+        <Icon name={copied() ? "check" : "copy"} size="xs" tone={copied() ? "default" : "muted"} />
+      </Button>
+      <StatusMessage
+        politeness="polite"
+        visuallyHidden
+        message={copied() ? "已复制" : ""}
+      />
+    </View>
   );
 }
 
@@ -635,12 +643,12 @@ export function AssistantMessageRow(props: { item: AssistantTranscriptItem }) {
             }}
           />
         </If>
-        <If when={isLive()}>
+        <StatusMessage politeness="polite" when={isLive()} class={isLive() ? undefined : "sr-only"}>
           <View class="flex-row items-center gap-1.5">
             <ThinkingDots />
             <Text class="text-[12px] leading-4 text-dim-foreground">生成中…</Text>
           </View>
-        </If>
+        </StatusMessage>
         <If when={!isLive()}>
           <View class={`flex-row items-center gap-0.5 ${intentRevealClassFor(canHover())}`}>
             <CopyButton text={props.item.text} accessibilityLabel="复制回复" />
@@ -758,6 +766,15 @@ export function ReasoningDisclosure(props: {
 function LiveWorkingContent() {
   const run = () => activeRun();
   const isApproval = () => activeStatus() === "awaiting_approval";
+  const activityText = () => run().activity ?? (isApproval() ? "等待确认" : "正在思考…");
+  const activityAnnouncer = createStatusAnnouncer({
+    debounceMs: 250,
+    initial: activityText(),
+  });
+  effect(() => {
+    activityAnnouncer.update(activityText());
+    return () => activityAnnouncer.dispose();
+  });
   const enterMotion = createMotion({
     enter: {
       keyframes: [
@@ -782,7 +799,7 @@ function LiveWorkingContent() {
             />
             <ThinkingDots tone={isApproval() ? "warning" : "primary"} />
             <Text class="text-[12px] font-medium leading-4 text-foreground">
-              {run().activity ?? (isApproval() ? "等待确认" : "正在思考…")}
+              {activityAnnouncer.value()}
             </Text>
           </View>
         )}
@@ -795,8 +812,8 @@ function LiveWorkingContent() {
 
 export function LiveWorkingRow() {
   return (
-    <If when={showLiveWorking()}>
+    <StatusMessage politeness="polite" when={showLiveWorking()} class={showLiveWorking() ? undefined : "sr-only"}>
       <LiveWorkingContent />
-    </If>
+    </StatusMessage>
   );
 }

@@ -239,8 +239,8 @@ export function syncFormFieldDomAttributes(
 
 /**
  * Synchronizes `aria-invalid`, `aria-required`, `aria-labelledby`, and
- * `aria-describedby` onto a rendered `FormInput` DOM element on web runtimes
- * when `nsh/base` `Input` does not forward HTML ARIA props directly.
+ * `aria-describedby` onto rendered `FormInput` / `OtpCodeInput` DOM controls on
+ * web runtimes when `nsh/base` omits HTML ARIA prop forwarding directly.
  */
 export function syncFormInputDomAttributes(
   testId: string,
@@ -254,31 +254,77 @@ export function syncFormInputDomAttributes(
     if (typeof doc.querySelector !== "function") continue;
     const host = doc.querySelector(`[data-testid="${testId}"]`);
     if (!host) continue;
-    const target = isNativeOrAriaControl(host)
-      ? host
-      : (host.querySelector?.("input, textarea, [role='textbox']") ?? host);
 
-    if (state.invalid === true) {
-      target.setAttribute?.("data-form-invalid", "true");
-      target.setAttribute?.("aria-invalid", "true");
-    } else {
-      target.removeAttribute?.("data-form-invalid");
-      target.removeAttribute?.("aria-invalid");
-    }
-
-    if (state.required === true) {
-      target.setAttribute?.("data-form-required", "true");
-      target.setAttribute?.("aria-required", "true");
-    } else {
-      target.removeAttribute?.("data-form-required");
-      target.removeAttribute?.("aria-required");
-    }
-
-    if (state.labelledBy) {
-      addIdToken(target, "aria-labelledby", state.labelledBy);
-    }
     if (state.describedBy) {
-      addIdToken(target, "aria-describedby", state.describedBy);
+      for (const token of splitIdTokens(state.describedBy)) {
+        const describedEl = doc.querySelector(`[data-testid="${token}"]`);
+        if (describedEl) {
+          if (typeof describedEl.setAttribute === "function") {
+            describedEl.setAttribute("id", token);
+          } else {
+            describedEl.id = token;
+          }
+        }
+      }
+    }
+
+    const targets = isNativeOrAriaControl(host)
+      ? [host]
+      : (() => {
+          const nested = toArray(host.querySelectorAll?.(FORM_CONTROL_SELECTOR));
+          if (nested.length > 0) return nested;
+          const single = host.querySelector?.("input, textarea, [role='textbox']");
+          return single ? [single] : [host];
+        })();
+
+    for (const target of targets) {
+      if (state.invalid === true) {
+        target.setAttribute?.("data-form-invalid", "true");
+        target.setAttribute?.("aria-invalid", "true");
+      } else {
+        target.removeAttribute?.("data-form-invalid");
+        target.removeAttribute?.("aria-invalid");
+      }
+
+      if (state.required === true) {
+        target.setAttribute?.("data-form-required", "true");
+        target.setAttribute?.("aria-required", "true");
+      } else {
+        target.removeAttribute?.("data-form-required");
+        target.removeAttribute?.("aria-required");
+      }
+
+      const prevLabelledBy = splitIdTokens(target.getAttribute?.("data-form-labelledby"));
+      const nextLabelledBy = splitIdTokens(state.labelledBy);
+      for (const token of prevLabelledBy) {
+        if (!nextLabelledBy.includes(token)) {
+          removeIdToken(target, "aria-labelledby", token);
+        }
+      }
+      if (nextLabelledBy.length > 0) {
+        for (const token of nextLabelledBy) {
+          addIdToken(target, "aria-labelledby", token);
+        }
+        target.setAttribute?.("data-form-labelledby", nextLabelledBy.join(" "));
+      } else {
+        target.removeAttribute?.("data-form-labelledby");
+      }
+
+      const prevDescribedBy = splitIdTokens(target.getAttribute?.("data-form-describedby"));
+      const nextDescribedBy = splitIdTokens(state.describedBy);
+      for (const token of prevDescribedBy) {
+        if (!nextDescribedBy.includes(token)) {
+          removeIdToken(target, "aria-describedby", token);
+        }
+      }
+      if (nextDescribedBy.length > 0) {
+        for (const token of nextDescribedBy) {
+          addIdToken(target, "aria-describedby", token);
+        }
+        target.setAttribute?.("data-form-describedby", nextDescribedBy.join(" "));
+      } else {
+        target.removeAttribute?.("data-form-describedby");
+      }
     }
 
     synced = true;

@@ -220,6 +220,72 @@ describe("form-field-aria.ts: deterministic IDs, ARIA props, and Web DOM sync", 
     );
     assert.equal(nativeInput.getAttribute("aria-invalid"), null);
     assert.equal(nativeInput.getAttribute("aria-required"), null);
+    assert.equal(nativeInput.getAttribute("aria-labelledby"), null);
+    assert.equal(nativeInput.getAttribute("aria-describedby"), null);
+  });
+
+  it("syncs aria-invalid, aria-describedby, and error node id across multi-cell OtpCodeInput controls and clears both on edit", () => {
+    const host = createMockElement("div", { "data-testid": "otp-input-1" });
+    const cells = Array.from({ length: 6 }, () => createMockElement("input"));
+    for (const cell of cells) host.appendChild(cell);
+    const errorEl = createMockElement("div", { "data-testid": "pairing-auth-error", role: "alert" });
+
+    const mockDoc = {
+      querySelector(selector) {
+        if (selector === '[data-testid="otp-input-1"]') return host;
+        if (selector === '[data-testid="pairing-auth-error"]') return errorEl;
+        return null;
+      },
+    };
+
+    assert.equal(
+      syncFormInputDomAttributes(
+        "otp-input-1",
+        { invalid: true, describedBy: "pairing-auth-error" },
+        { document: mockDoc },
+      ),
+      true,
+    );
+    assert.equal(errorEl.getAttribute("id"), "pairing-auth-error");
+    for (const cell of cells) {
+      assert.equal(cell.getAttribute("aria-invalid"), "true");
+      assert.equal(cell.getAttribute("aria-describedby"), "pairing-auth-error");
+    }
+
+    // Clearing error on code edit clears both aria-invalid and aria-describedby on every cell
+    assert.equal(
+      syncFormInputDomAttributes(
+        "otp-input-1",
+        { invalid: false, describedBy: undefined },
+        { document: mockDoc },
+      ),
+      true,
+    );
+    for (const cell of cells) {
+      assert.equal(cell.getAttribute("aria-invalid"), null);
+      assert.equal(cell.getAttribute("aria-describedby"), null);
+    }
+  });
+});
+
+describe("OtpCodeInput and PairingScreen error-binding contracts", () => {
+  it("extends OtpCodeInput with invalid, describedBy, testID, and wires PairingScreen to persistent StatusMessage", async () => {
+    const [otpSrc, pairingSrc] = await Promise.all([
+      readFile(join(REPO_ROOT, "src/ui/otp-input.tsx"), "utf8"),
+      readFile(join(REPO_ROOT, "src/components/PairingScreen.tsx"), "utf8"),
+    ]);
+
+    assert.match(otpSrc, /invalid\?:\s*boolean;/);
+    assert.match(otpSrc, /describedBy\?:\s*string;/);
+    assert.match(otpSrc, /testID\?:\s*string;/);
+    assert.match(otpSrc, /buildFormInputAriaProps/);
+    assert.match(otpSrc, /syncFormInputDomAttributes/);
+    assert.match(otpSrc, /border-danger/);
+
+    assert.match(pairingSrc, /PAIRING_AUTH_ERROR_ID\s*=\s*"pairing-auth-error"/);
+    assert.match(pairingSrc, /invalid=\{authError\(\) !== undefined\}/);
+    assert.match(pairingSrc, /describedBy=\{authError\(\) !== undefined \? PAIRING_AUTH_ERROR_ID : undefined\}/);
+    assert.match(pairingSrc, /<StatusMessage[\s\S]*?testID=\{PAIRING_AUTH_ERROR_ID\}[\s\S]*?politeness="assertive"/);
   });
 });
 

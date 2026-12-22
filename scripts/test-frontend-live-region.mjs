@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
+import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -51,6 +51,8 @@ export function split(props, keys) {
   }
   return [own, rest];
 }
+export const Text = () => null;
+export const View = () => null;
 `,
       };
     }
@@ -214,17 +216,43 @@ describe("ToastHost.tsx, live-region.tsx, and view migration contracts", () => {
     assert.match(src, /onKeyDown=\{handleKeyDown\}/);
   });
 
-  it("defines StatusMessage in src/ui/live-region.tsx with role mapping and exports it from src/ui/index.ts", async () => {
+  it("defines StatusMessage in src/ui/live-region.tsx with role mapping, visuallyHidden support, and exports from src/ui/index.ts", async () => {
     const liveRegionSrc = await readFile(join(REPO_ROOT, "src/ui/live-region.tsx"), "utf8");
     const uiIndexSrc = await readFile(join(REPO_ROOT, "src/ui/index.ts"), "utf8");
 
     assert.match(liveRegionSrc, /export function resolveStatusRole/);
     assert.match(liveRegionSrc, /politeness === "assertive" \? "alert" : "status"/);
+    assert.match(liveRegionSrc, /export function resolveStatusContainerClass/);
+    assert.match(liveRegionSrc, /visuallyHidden\?:\s*boolean;/);
     assert.match(liveRegionSrc, /export function createStatusAnnouncer/);
     assert.match(liveRegionSrc, /export function StatusMessage/);
-    assert.match(liveRegionSrc, /<View\s+\{\.\.\.rest\}\s+role=\{resolveStatusRole\(own\.politeness\)\}>/);
+    assert.match(liveRegionSrc, /<View\s+\{\.\.\.rest\}\s+class=\{containerClass\(\)\}\s+role=\{resolveStatusRole\(own\.politeness\)\}>/);
     assert.match(uiIndexSrc, /StatusMessage/);
+    assert.match(uiIndexSrc, /resolveStatusContainerClass/);
     assert.match(uiIndexSrc, /from "\.\/live-region"/);
+
+    // Runtime unit checks for resolveStatusRole, resolveStatusContainerClass, and createStatusAnnouncer
+    const purePrefix = liveRegionSrc.slice(0, liveRegionSrc.indexOf("export interface StatusMessageProps"));
+    const jsSource = stripTypeScriptTypes(purePrefix);
+    const modUrl = `data:text/javascript;base64,${Buffer.from(jsSource, "utf8").toString("base64")}`;
+    const liveRegionHelpers = await import(modUrl);
+
+    assert.equal(liveRegionHelpers.resolveStatusRole(), "status");
+    assert.equal(liveRegionHelpers.resolveStatusRole("polite"), "status");
+    assert.equal(liveRegionHelpers.resolveStatusRole("assertive"), "alert");
+
+    assert.equal(liveRegionHelpers.resolveStatusContainerClass(false, undefined), undefined);
+    assert.equal(liveRegionHelpers.resolveStatusContainerClass(false, "shrink-0"), "shrink-0");
+    assert.equal(liveRegionHelpers.resolveStatusContainerClass(true, undefined), "sr-only");
+    assert.equal(liveRegionHelpers.resolveStatusContainerClass(true, "shrink-0"), "sr-only shrink-0");
+
+    const announcer = liveRegionHelpers.createStatusAnnouncer({ initial: "" });
+    assert.equal(announcer.value(), "");
+    announcer.update("已复制");
+    assert.equal(announcer.value(), "已复制");
+    announcer.update("");
+    assert.equal(announcer.value(), "");
+    announcer.dispose();
   });
 
   it("migrates all targeted status and error banners to StatusMessage and adds clipboard toast in SecuritySettings", async () => {
@@ -237,11 +265,25 @@ describe("ToastHost.tsx, live-region.tsx, and view migration contracts", () => {
       { path: "src/components/Composer.tsx", pattern: /<StatusMessage\s+politeness="assertive"\s+when=\{first\(\) !== undefined\}>/ },
       { path: "src/components/Composer.tsx", pattern: /<StatusMessage\s+politeness="polite"\s+when=\{announcer\.value\(\)\.length > 0\}>/ },
       { path: "src/components/Transcript.tsx", pattern: /<StatusMessage[\s\S]*?debounceMs=\{180\}[\s\S]*?searchMatches\(\)\.length/ },
+      { path: "src/components/Transcript.tsx", pattern: /<StatusMessage[\s\S]*?politeness="polite"[\s\S]*?when=\{activeSnapshotLoading\(\)\}[\s\S]*?正在加载对话…/ },
       { path: "src/components/Transcript.tsx", pattern: /<StatusMessage[\s\S]*?politeness="assertive"[\s\S]*?activeStatus\(\) === "failed"/ },
+      { path: "src/components/transcript/MessageRows.tsx", pattern: /<StatusMessage[\s\S]*?politeness="polite"[\s\S]*?visuallyHidden[\s\S]*?message=\{copied\(\) \? "已复制" : ""\}/ },
+      { path: "src/components/transcript/MessageRows.tsx", pattern: /<StatusMessage\s+politeness="polite"\s+when=\{isLive\(\)\}/ },
+      { path: "src/components/transcript/MessageRows.tsx", pattern: /createStatusAnnouncer\(\{\s*debounceMs:\s*250/ },
+      { path: "src/components/transcript/MessageRows.tsx", pattern: /<StatusMessage\s+politeness="polite"\s+when=\{showLiveWorking\(\)\}/ },
+      { path: "src/components/terminal/TerminalPane.tsx", pattern: /<StatusMessage[\s\S]*?politeness="polite"[\s\S]*?visuallyHidden[\s\S]*?message=\{copiedTail\(\) \? "已复制终端输出" : ""\}/ },
+      { path: "src/components/Settings.tsx", pattern: /<StatusMessage\s+politeness="polite">[\s\S]*?正在加载设置…/ },
       { path: "src/components/settings/SettingsControls.tsx", pattern: /<StatusMessage[\s\S]*?props\.status\.state === "error" \? "assertive" : "polite"/ },
       { path: "src/components/settings/SuperAgentSettings.tsx", pattern: /<SaveStatusLine[\s\S]*?status=\{agentProfileStatus\(\)\}/ },
       { path: "src/components/settings/SuperAgentSettings.tsx", pattern: /<SaveStatusLine[\s\S]*?status=\{superAgentConfigStatus\(\)\}/ },
       { path: "src/components/settings/IntegrationsSettings.tsx", pattern: /<StatusMessage[\s\S]*?message=\{integrationsNotice\(\)\}/ },
+      { path: "src/components/settings/IntegrationsSettings.tsx", pattern: /<StatusMessage[\s\S]*?politeness="assertive"[\s\S]*?when=\{mcpLoadError\(\) !== undefined\}/ },
+      { path: "src/components/settings/IntegrationsSettings.tsx", pattern: /<StatusMessage[\s\S]*?politeness="assertive"[\s\S]*?when=\{pluginsLoadError\(\) !== undefined\}/ },
+      { path: "src/components/settings/IntegrationsSettings.tsx", pattern: /<StatusMessage[\s\S]*?politeness="assertive"[\s\S]*?when=\{herdrLoadError\(\) !== undefined\}/ },
+      { path: "src/components/settings/ProviderSettings.tsx", pattern: /<StatusMessage[\s\S]*?politeness="assertive"[\s\S]*?when=\{catalogState\(\)\?\.error !== undefined\}/ },
+      { path: "src/components/review/FilesTab.tsx", pattern: /<StatusMessage[\s\S]*?politeness="polite"[\s\S]*?debounceMs=\{250\}[\s\S]*?findResult\(\)\.count/ },
+      { path: "src/components/review/ChangesTab.tsx", pattern: /<StatusMessage[\s\S]*?politeness="polite"[\s\S]*?when=\{gitActionMessage\(\) !== undefined\}/ },
+      { path: "src/components/PairingScreen.tsx", pattern: /<StatusMessage[\s\S]*?testID=\{PAIRING_AUTH_ERROR_ID\}[\s\S]*?politeness="assertive"[\s\S]*?when=\{authError\(\) !== undefined\}/ },
       { path: "src/components/settings/SecuritySettings.tsx", pattern: /<StatusMessage[\s\S]*?message=\{notice\(\)\}/ },
       { path: "src/components/settings/SecuritySettings.tsx", pattern: /Clipboard\.writeText\(`node \$\{script\} pane ls`\)[\s\S]*?showToast\(/ },
     ];

@@ -132,6 +132,7 @@ export { Input, SearchInput, type SearchInputProps, type UiInputProps } from "./
 export { Kbd, type KbdProps } from "./kbd";
 export {
   createStatusAnnouncer,
+  resolveStatusContainerClass,
   resolveStatusRole,
   StatusMessage,
   type StatusAnnouncer,
