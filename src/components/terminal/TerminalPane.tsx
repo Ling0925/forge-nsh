@@ -1,6 +1,6 @@
 import { Clipboard, effect, horizontalSizeClass, type InputRef, type JSX, type KeyEvent, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Terminal, type TerminalRef, Toggle } from "nsh/base";
-import { ARIA_LABELS, ptyReasonLabelZh } from "../../copy";
+import { ARIA_LABELS, buildAccessibleName, ptyReasonLabelZh } from "../../copy";
 import {
   computeReconnectBackoff,
   createManualReconnectState,
@@ -638,7 +638,7 @@ export function TerminalPane(props: {
                 </BaseButton>
                 <BaseButton
                   onPress={() => adjustTerminalFontSize(-1)}
-                  accessibilityLabel="缩小终端字号"
+                  accessibilityLabel={buildAccessibleName("A-", "缩小终端字号")}
                   tooltip={`当前字号 ${terminalFontSize()}px`}
                   class={paneBtnClass(isRegular())}
                 >
@@ -651,7 +651,7 @@ export function TerminalPane(props: {
                 </Text>
                 <BaseButton
                   onPress={() => adjustTerminalFontSize(1)}
-                  accessibilityLabel="放大终端字号"
+                  accessibilityLabel={buildAccessibleName("A+", "放大终端字号")}
                   tooltip={`当前字号 ${terminalFontSize()}px`}
                   class={paneBtnClass(isRegular())}
                 >
@@ -917,7 +917,7 @@ export function TerminalPane(props: {
             </BaseButton>
             <BaseButton
               onPress={() => void copyScreenTail()}
-              accessibilityLabel={ARIA_LABELS.terminalCopyTail}
+              accessibilityLabel={copiedTail() ? "已复制" : ARIA_LABELS.terminalCopyTail}
               class={`items-center justify-center rounded-(--radius) bg-terminal-border/75 px-2.5 py-1 hover:bg-terminal-border active:bg-terminal-border ${
                 isRegular() ? "" : "min-w-9"
               } ${motionClasses.color} ${focusRingClass}`}

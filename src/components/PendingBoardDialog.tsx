@@ -1,6 +1,6 @@
 import { effect, horizontalSizeClass, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { ARIA_LABELS, ptyReasonLabelZh } from "../copy";
+import { ARIA_LABELS, buildAccessibleName, ptyReasonLabelZh } from "../copy";
 import { workspaceDisplayName } from "../fleet";
 import { errorText, oneLine } from "../format";
 import { allAttentionPanes, blockedPaneForThread, focusPane, settlePaneById } from "../pty-store";
@@ -193,7 +193,7 @@ export function PendingBoardDialog() {
                 label="全部忽略"
                 class={btnHeightClass()}
                 onPress={handleDismissAllBlocked}
-                accessibilityLabel="忽略全部可清除的异常通知"
+                accessibilityLabel={buildAccessibleName("全部忽略", "清除所有可忽略的异常通知")}
               />
             </If>
             <If when={triage().done.length > 0}>
@@ -204,7 +204,7 @@ export function PendingBoardDialog() {
                 label="全部标为已读"
                 class={btnHeightClass()}
                 onPress={handleSettleAllDone}
-                accessibilityLabel="将全部待查看事项标记为已读"
+                accessibilityLabel={buildAccessibleName("全部标为已读", "标记所有待查看事项")}
               />
             </If>
             <Button

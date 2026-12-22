@@ -89,7 +89,6 @@ function SettingsUnavailable() {
           label={action().label}
           busy={action().busy}
           disabled={action().disabled}
-          accessibilityLabel={action().mode === "reconnect" ? ARIA_LABELS.reconnectNow : undefined}
           onPress={() => {
             if (action().mode === "reconnect") {
               void triggerManualReconnect().then((ok) => {

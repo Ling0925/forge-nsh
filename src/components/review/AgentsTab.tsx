@@ -267,7 +267,7 @@ export function AgentsTab() {
                 return (
                   <BaseButton
                     onPress={() => void selectSession(child().id)}
-                    accessibilityLabel={ariaOpenSubAgent(child().title)}
+                    accessibilityLabel={ariaOpenSubAgent(child().agentProfileName || child().title)}
                     class={`w-full gap-1.5 rounded-(--radius-lg) border border-border-subtle bg-surface-soft px-3 py-2.5 text-left ${
                       isRegular() ? "min-h-8" : "min-h-9"
                     } hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}

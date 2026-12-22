@@ -149,7 +149,7 @@ function renderCustomMarkdownNode(node: TextViewCustomNode) {
       return (
         <BaseButton
           onPress={() => void openWorkspaceFileAtLine(target.path, target.line)}
-          accessibilityLabel={ariaOpenFileAtLine(target.path, target.line)}
+          accessibilityLabel={ariaOpenFileAtLine(target.path, target.line, node.text)}
           tooltip={target.line ? `打开 ${target.path}:${target.line}` : `打开 ${target.path}`}
           class={`inline-flex rounded-[6px] border border-border bg-surface-raised px-1.5 py-0.5 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
         >
@@ -446,7 +446,7 @@ function CodeBlockCard(props: { block: TextViewCodeBlock }) {
         <View class="shrink-0 flex-row items-center gap-1.5">
           <BaseButton
             onPress={copyCode}
-            accessibilityLabel="复制代码"
+            accessibilityLabel={copied() ? "已复制" : "复制代码"}
             tooltip={copied() ? "已复制" : "复制代码"}
             class={pillClass()}
           >

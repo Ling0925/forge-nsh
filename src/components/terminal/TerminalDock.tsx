@@ -1,5 +1,6 @@
 import { effect, horizontalSizeClass, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button as BaseButton, ResizablePanel, Toggle, ToggleGroup } from "nsh/base";
+import { buildAccessibleName } from "../../copy";
 import type { PtyPaneSummary } from "../../pty-client";
 import {
   activePaneId,
@@ -302,7 +303,7 @@ export function TerminalDock(props: { full?: boolean }) {
                       focusedSide.set("primary");
                     }
                   }}
-                  accessibilityLabel="聚焦主分屏窗格"
+                  accessibilityLabel={buildAccessibleName("主窗格", "聚焦主分屏窗格")}
                   tooltip="聚焦主分屏窗格 (⌘⌥[)"
                   class={termBtnClass(isRegular(), focusedSide() === "primary")}
                 >
@@ -317,7 +318,7 @@ export function TerminalDock(props: { full?: boolean }) {
                       focusedSide.set("secondary");
                     }
                   }}
-                  accessibilityLabel="聚焦副分屏窗格"
+                  accessibilityLabel={buildAccessibleName("副窗格", "聚焦副分屏窗格")}
                   tooltip="聚焦副分屏窗格 (⌘⌥])"
                   class={termBtnClass(isRegular(), focusedSide() === "secondary")}
                 >

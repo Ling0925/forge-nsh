@@ -819,7 +819,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
                   size="xs"
                   label="在文件中打开"
                   onPress={() => openDiffTargetInFiles()}
-                  accessibilityLabel={ariaOpenFileAtLine(activeTargetFilePath()!)}
+                  accessibilityLabel={ariaOpenFileAtLine(activeTargetFilePath()!, undefined, "在文件中打开")}
                 />
               </If>
               <If when={isGit() && changesSourceMode() === "working" && activeFile() !== undefined && !selectedCheckpointId()}>
@@ -850,6 +850,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
                   activeTargetFilePath()!,
                   selectedOneBasedRange()?.startLine,
                   selectedOneBasedRange()?.endLine,
+                  `引用到对话 (${formatCitationLabel(compactPath(activeTargetFilePath()!, 20), selectedOneBasedRange())})`,
                 )}
               />
               <View class="shrink-0 flex-row items-center gap-1">
@@ -858,7 +859,11 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
                   size="xs"
                   label="在文件中打开"
                   onPress={() => openDiffTargetInFiles(selectedOneBasedRange()?.startLine)}
-                  accessibilityLabel={ariaOpenFileAtLine(activeTargetFilePath()!, selectedOneBasedRange()?.startLine)}
+                  accessibilityLabel={ariaOpenFileAtLine(
+                    activeTargetFilePath()!,
+                    selectedOneBasedRange()?.startLine,
+                    "在文件中打开",
+                  )}
                 />
                 <Button
                   variant="ghost"

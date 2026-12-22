@@ -10163,3 +10163,184 @@ export const horizontalSizeClass = signal("regular");
     assert.ok(securitySrc.includes("disabled={!cliScriptPath()}"), "CLI copy button must be disabled when ctlScriptPath is missing");
   });
 });
+
+describe("WCAG 2.2 SC 2.5.3 Label in Name helpers and component guards", () => {
+  it("composes label-preserving accessible names via buildAccessibleName, ARIA_LABELS, and aria* helpers", async () => {
+    const copy = await import(new URL("../src/copy.ts", import.meta.url));
+
+    // buildAccessibleName edge cases (G208 / G211)
+    assert.equal(copy.buildAccessibleName("  立即重连  "), "立即重连");
+    assert.equal(copy.buildAccessibleName("立即重连", ""), "立即重连");
+    assert.equal(copy.buildAccessibleName("立即重连", "   "), "立即重连");
+    assert.equal(copy.buildAccessibleName("立即重连", "立即重连"), "立即重连");
+    assert.equal(copy.buildAccessibleName("立即重连", "立即重连到服务"), "立即重连到服务");
+    assert.equal(copy.buildAccessibleName("A-", "缩小终端字号"), "A-，缩小终端字号");
+    assert.equal(copy.buildAccessibleName("  ", "仅说明"), "仅说明");
+
+    // Centralized ARIA_LABELS constants must start with their exact visible labels verbatim
+    const expectedPrefixes = [
+      ["discardFileChanges", "丢弃变更"],
+      ["terminalTapToType", "聚焦输入"],
+      ["terminalSendToChat", "发到对话"],
+      ["reproCommandInTerminal", "在终端复现"],
+      ["approveOnceShortcut", "允许本次"],
+      ["reconnectNow", "立即重连"],
+      ["configureProviderNow", "先配置模型来源"],
+      ["terminalCopyTail", "复制"],
+      ["terminalAskFixError", "让代理排查"],
+    ];
+    for (const [key, visibleLabel] of expectedPrefixes) {
+      const value = copy.ARIA_LABELS[key];
+      assert.equal(typeof value, "string", `ARIA_LABELS.${key} must be a string`);
+      assert.ok(
+        value.startsWith(visibleLabel),
+        `ARIA_LABELS.${key} ("${value}") must start with visible label "${visibleLabel}"`,
+      );
+    }
+
+    // Helper functions preserve caller-supplied visible labels at the start
+    const subAgentName = copy.ariaOpenSubAgent("审查助手");
+    assert.ok(subAgentName.startsWith("审查助手"), `ariaOpenSubAgent("${subAgentName}") must start with visible label`);
+    assert.ok(subAgentName.includes("子代理"));
+
+    const citeRangeName = copy.ariaCiteLines("src/store.ts", 12, 20, "@ 引用 L12-L20");
+    assert.ok(citeRangeName.startsWith("@ 引用 L12-L20"), `ariaCiteLines("${citeRangeName}") must start with compact label`);
+    assert.ok(citeRangeName.includes("src/store.ts:L12-L20"));
+
+    const citeFileName = copy.ariaCiteLines("src/store.ts", undefined, undefined, "@ 引用");
+    assert.ok(citeFileName.startsWith("@ 引用"), `ariaCiteLines("${citeFileName}") must start with "@ 引用"`);
+    assert.ok(citeFileName.includes("src/store.ts"));
+
+    // Backwards-compatible defaults when visibleLabel is omitted (e.g., icon-only "+" button)
+    assert.equal(copy.ariaCiteLines("src/store.ts", 12, 20), "引用 src/store.ts:L12-L20 到输入框");
+    assert.equal(copy.ariaCiteLines("src/store.ts", 12), "引用 src/store.ts:L12 到输入框");
+
+    const mentionOpenName = copy.ariaOpenFileAtLine("src/store.ts", 42, "src/store.ts:42");
+    assert.ok(mentionOpenName.startsWith("src/store.ts:42"), `ariaOpenFileAtLine("${mentionOpenName}") must start with node.text`);
+    assert.ok(mentionOpenName.includes("在文件预览中打开"));
+
+    const openFileBtnName = copy.ariaOpenFileAtLine("src/store.ts", 42, "在文件中打开");
+    assert.ok(openFileBtnName.startsWith("在文件中打开"), `ariaOpenFileAtLine("${openFileBtnName}") must start with "在文件中打开"`);
+    assert.ok(openFileBtnName.includes("src/store.ts 第 42 行"));
+
+    const openFileNoLineName = copy.ariaOpenFileAtLine("src/store.ts", undefined, "在文件中打开");
+    assert.ok(openFileNoLineName.startsWith("在文件中打开"));
+    assert.ok(openFileNoLineName.includes("src/store.ts"));
+
+    assert.equal(copy.ariaOpenFileAtLine("src/store.ts", 42), "在文件预览中打开 src/store.ts 第 42 行");
+  });
+
+  it("guards all 15 UI components against WCAG 2.2 SC 2.5.3 / F96 Label-in-Name regressions", async () => {
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+    const read = (relPath) => readFile(join(repoRoot, relPath), "utf8");
+
+    const [
+      appSrc,
+      bannerSrc,
+      settingsSrc,
+      sidebarSrc,
+      transcriptSrc,
+      messageRowsSrc,
+      toolActivitySrc,
+      composerSrc,
+      agentsTabSrc,
+      changesTabSrc,
+      filesTabSrc,
+      terminalDockSrc,
+      terminalPaneSrc,
+      pendingBoardSrc,
+      quickOpenSrc,
+    ] = await Promise.all([
+      read("App.tsx"),
+      read("src/components/ConnectionBanner.tsx"),
+      read("src/components/Settings.tsx"),
+      read("src/components/Sidebar.tsx"),
+      read("src/components/Transcript.tsx"),
+      read("src/components/transcript/MessageRows.tsx"),
+      read("src/components/transcript/ToolActivity.tsx"),
+      read("src/components/Composer.tsx"),
+      read("src/components/review/AgentsTab.tsx"),
+      read("src/components/review/ChangesTab.tsx"),
+      read("src/components/review/FilesTab.tsx"),
+      read("src/components/terminal/TerminalDock.tsx"),
+      read("src/components/terminal/TerminalPane.tsx"),
+      read("src/components/PendingBoardDialog.tsx"),
+      read("src/components/QuickOpenDialog.tsx"),
+    ]);
+
+    // 1. App.tsx: blocked count button prefixes "${fleetCounts().blocked} 项待处理"
+    assert.match(appSrc, /accessibilityLabel=\{buildAccessibleName\(`\$\{fleetCounts\(\)\.blocked\} 项待处理`,/);
+    assert.doesNotMatch(appSrc, /accessibilityLabel="跳转到下一个待处理事项"/);
+
+    // 2. ConnectionBanner.tsx: aligns with model().actionLabel in both idle and reconnecting states
+    assert.match(bannerSrc, /accessibilityLabel=\{manualReconnecting\(\) \? model\(\)\.actionLabel : ARIA_LABELS\.reconnectNow\}/);
+
+    // 3. Settings.tsx: omits redundant reconnect accessibilityLabel override (G211)
+    assert.doesNotMatch(settingsSrc, /accessibilityLabel=\{action\(\)\.mode === "reconnect" \? ARIA_LABELS\.reconnectNow : undefined\}/);
+
+    // 4. Sidebar.tsx: prefixes connectionSummary() in both online and offline states
+    assert.match(sidebarSrc, /buildAccessibleName\(connectionSummary\(\), ARIA_LABELS\.reconnectNow\)/);
+    assert.match(sidebarSrc, /buildAccessibleName\(connectionSummary\(\), "连接状态"\)/);
+    assert.doesNotMatch(sidebarSrc, /`连接状态：\$\{connectionSummary\(\)\}`/);
+
+    // 5. Transcript.tsx: uses aligned ARIA_LABELS.configureProviderNow ("先配置模型来源")
+    assert.match(transcriptSrc, /label="先配置模型来源"[\s\S]*?accessibilityLabel=\{ARIA_LABELS\.configureProviderNow\}/);
+
+    // 6. MessageRows.tsx: file mention passes node.text; code copy button syncs with copied()
+    assert.match(messageRowsSrc, /accessibilityLabel=\{ariaOpenFileAtLine\(target\.path, target\.line, node\.text\)\}/);
+    assert.match(messageRowsSrc, /accessibilityLabel=\{copied\(\) \? "已复制" : "复制代码"\}/);
+    assert.doesNotMatch(messageRowsSrc, /accessibilityLabel="复制代码"/);
+
+    // 7. ToolActivity.tsx: uses aligned ARIA_LABELS.reproCommandInTerminal
+    assert.match(toolActivitySrc, /label="在终端复现"[\s\S]*?accessibilityLabel=\{ARIA_LABELS\.reproCommandInTerminal\}/);
+
+    // 8. Composer.tsx: queue mode, background submit, approve once, compact pill, unconfigured CTA
+    assert.match(composerSrc, /accessibilityLabel:\s*buildAccessibleName\("排队发送",/);
+    assert.doesNotMatch(composerSrc, /accessibilityLabel:\s*"加入队列等待执行"/);
+    assert.match(composerSrc, /accessibilityLabel=\{buildAccessibleName\("后台发送并新建 \(⌘↵\)",/);
+    assert.doesNotMatch(composerSrc, /accessibilityLabel="后台发送并新建线程 \(⌘↵\)"/);
+    assert.match(composerSrc, /accessibilityLabel=\{ARIA_LABELS\.approveOnceShortcut\}/);
+    assert.match(composerSrc, /accessibilityLabel=\{buildAccessibleName\(formatContextCompactPillLabel\(ctxPercent\(\) \?\? 80\), ARIA_LABELS\.compactContextNow\)\}/);
+    assert.match(composerSrc, /accessibilityLabel=\{buildAccessibleName\("未配置模型 · 去设置", ARIA_LABELS\.configureProviderNow\)\}/);
+
+    // 9. AgentsTab.tsx: passes agentProfileName || title to ariaOpenSubAgent
+    assert.match(agentsTabSrc, /accessibilityLabel=\{ariaOpenSubAgent\(child\(\)\.agentProfileName \|\| child\(\)\.title\)\}/);
+    assert.doesNotMatch(agentsTabSrc, /accessibilityLabel=\{ariaOpenSubAgent\(child\(\)\.title\)\}/);
+
+    // 10. ChangesTab.tsx: open in file, discard changes, cite diff lines
+    assert.match(changesTabSrc, /ariaOpenFileAtLine\(activeTargetFilePath\(\)!, undefined, "在文件中打开"\)/);
+    assert.match(changesTabSrc, /label="丢弃变更"[\s\S]*?accessibilityLabel=\{ARIA_LABELS\.discardFileChanges\}/);
+    assert.match(changesTabSrc, /ariaCiteLines\(\s*activeTargetFilePath\(\)!,[\s\S]*?`引用到对话 \(\$\{formatCitationLabel\(/);
+    assert.match(changesTabSrc, /ariaOpenFileAtLine\(\s*activeTargetFilePath\(\)!,[\s\S]*?"在文件中打开",\s*\)/);
+
+    // 11. FilesTab.tsx: soft-wrap toggle syncs with 折行/滚动; cite button passes compact label
+    assert.match(filesTabSrc, /accessibilityLabel=\{buildAccessibleName\(editorSoftWrap\(\) \? "折行" : "滚动",/);
+    assert.doesNotMatch(filesTabSrc, /accessibilityLabel="切换代码预览自动换行"/);
+    assert.match(filesTabSrc, /ariaCiteLines\(\s*filePreview\(\)!\.path,[\s\S]*?formatCompactCiteButtonLabel\(editorSelectionRange\(\)\),\s*\)/);
+
+    // 12. TerminalDock.tsx: split-pane toggles prefix 主窗格 and 副窗格
+    assert.match(terminalDockSrc, /accessibilityLabel=\{buildAccessibleName\("主窗格",/);
+    assert.match(terminalDockSrc, /accessibilityLabel=\{buildAccessibleName\("副窗格",/);
+    assert.doesNotMatch(terminalDockSrc, /accessibilityLabel="聚焦主分屏窗格"/);
+    assert.doesNotMatch(terminalDockSrc, /accessibilityLabel="聚焦副分屏窗格"/);
+
+    // 13. TerminalPane.tsx: A-, A+, send to chat, focus input, copy tail sync
+    assert.match(terminalPaneSrc, /accessibilityLabel=\{buildAccessibleName\("A-",/);
+    assert.match(terminalPaneSrc, /accessibilityLabel=\{buildAccessibleName\("A\+",/);
+    assert.doesNotMatch(terminalPaneSrc, /accessibilityLabel="缩小终端字号"/);
+    assert.doesNotMatch(terminalPaneSrc, /accessibilityLabel="放大终端字号"/);
+    assert.match(terminalPaneSrc, /accessibilityLabel=\{ARIA_LABELS\.terminalSendToChat\}/);
+    assert.match(terminalPaneSrc, /accessibilityLabel=\{ARIA_LABELS\.terminalTapToType\}/);
+    assert.match(terminalPaneSrc, /accessibilityLabel=\{copiedTail\(\) \? "已复制" : ARIA_LABELS\.terminalCopyTail\}/);
+
+    // 14. PendingBoardDialog.tsx: 全部忽略 and 全部标为已读
+    assert.match(pendingBoardSrc, /accessibilityLabel=\{buildAccessibleName\("全部忽略",/);
+    assert.match(pendingBoardSrc, /accessibilityLabel=\{buildAccessibleName\("全部标为已读",/);
+    assert.doesNotMatch(pendingBoardSrc, /accessibilityLabel="忽略全部可清除的异常通知"/);
+    assert.doesNotMatch(pendingBoardSrc, /accessibilityLabel="将全部待查看事项标记为已读"/);
+
+    // 15. QuickOpenDialog.tsx: @ 引用
+    assert.match(quickOpenSrc, /accessibilityLabel=\{buildAccessibleName\("@ 引用", `在输入框引用 \$\{relPath\(\)\}`\)\}/);
+    assert.doesNotMatch(quickOpenSrc, /accessibilityLabel=\{`在输入框引用 \$\{relPath\(\)\}`\}/);
+  });
+});
