@@ -1,11 +1,16 @@
-import { effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
+import { effect, horizontalSizeClass, keymap, Overlay, Scroll, signal, Text, View } from "nsh";
 import type { Bounds, JSX, KeyEvent, Point, ViewRef } from "nsh";
-import { Overlay } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ARIA_LABELS } from "../copy";
 import { elevatedShadow, focusRingClass, motionClasses } from "../theme";
 import { syncMenuPanelItemsDom, syncMenuTriggerDom } from "./combobox";
-import { createOverlayId, pushOverlay, removeOverlay } from "./focus";
+import {
+  createOverlayController,
+  createOverlayId,
+  getFocusGeneration,
+  type OverlayCloseOptions,
+  scheduleFocus,
+} from "./focus";
 import { Icon, type IconName } from "./icon";
 import {
   findNextEnabledMenuIndex,
@@ -55,7 +60,7 @@ export function buildSafeTriangle(
 function MenuPanel(props: {
   items: readonly CascadeMenuItem[];
   accessibilityLabel: string;
-  onCloseAll: () => void;
+  onCloseAll: (options?: OverlayCloseOptions) => void;
   onCloseSelf?: () => void;
   onEnterSubmenu?: () => void;
   onLeaveSubmenu?: () => void;
@@ -85,9 +90,9 @@ function MenuPanel(props: {
     const first = findNextEnabledMenuIndex(props.items, 0, 1);
     if (first !== null) {
       activeIndex.set(first);
-      queueMicrotask(() => itemRefs[first]?.focus() ?? panelRef?.focus());
+      scheduleFocus(() => itemRefs[first], { fallback: () => panelRef });
     } else {
-      queueMicrotask(() => panelRef?.focus());
+      scheduleFocus(() => panelRef);
     }
   });
 
@@ -207,8 +212,10 @@ function MenuPanel(props: {
       }
       return;
     }
-    item.onSelect?.();
-    props.onCloseAll();
+    const onSelect = item.onSelect;
+    const expectedGeneration = getFocusGeneration();
+    props.onCloseAll({ expectedGeneration });
+    onSelect?.();
   };
 
   const handleKeyDown = (event: KeyEvent) => {
@@ -423,10 +430,23 @@ export interface CascadeMenuProps {
 
 /** Desktop cascading menu with open/close delays and safe-triangle pointer protection. */
 export function CascadeMenu(props: CascadeMenuProps) {
-  const overlayId = createOverlayId("cascade-menu");
-  const triggerHostId = `${overlayId}-trigger-host`;
   const open = signal(false);
   let triggerRef: ViewRef | undefined;
+
+  const setOpen = (next: boolean) => {
+    open.set(next);
+    props.onOpenChange?.(next);
+  };
+
+  const controller = createOverlayController({
+    prefix: "cascade-menu",
+    isOpen: () => open(),
+    onClose: () => setOpen(false),
+    getReturnFocus: () => triggerRef,
+    bindEscape: (handler) => keymap.bind("escape", handler, { when: "always", overFocused: true }),
+  });
+
+  const triggerHostId = `${controller.overlayId}-trigger-host`;
 
   effect(() => {
     const isOpen = open();
@@ -444,21 +464,10 @@ export function CascadeMenu(props: CascadeMenuProps) {
     };
   });
 
-  effect(() => {
-    if (!open()) return;
-    pushOverlay(overlayId);
-    return () => {
-      removeOverlay(overlayId);
-    };
-  });
+  effect(() => controller.sync(open()));
 
-  const setOpen = (next: boolean) => {
-    open.set(next);
-    props.onOpenChange?.(next);
-  };
-  const closeAll = () => {
-    setOpen(false);
-    queueMicrotask(() => triggerRef?.focus());
+  const closeAll = (closeOptions?: OverlayCloseOptions) => {
+    controller.close(closeOptions);
   };
   return (
     <View testID={triggerHostId}>
@@ -483,8 +492,8 @@ export function CascadeMenu(props: CascadeMenuProps) {
           align={props.align ?? "end"}
           offset={8}
           margin={12}
-          onPressOutside={closeAll}
-          onCancel={closeAll}
+          onPressOutside={() => closeAll()}
+          onCancel={controller.handleEscape}
         >
           <MenuPanel
             items={props.items}

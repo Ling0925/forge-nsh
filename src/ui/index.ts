@@ -56,6 +56,7 @@ export {
   buildSearchInputFieldClass,
   buildSelectSearchClass,
   captureFocusReturn,
+  claimFocusGeneration,
   clearFocusRegistryForTests,
   createFocusReturnController,
   createOverlayController,
@@ -69,6 +70,7 @@ export {
   focusLandmarkTarget,
   type FocusReturnController,
   type FocusScope,
+  getFocusGeneration,
   getTopOverlayId,
   hasOpenOverlay,
   type InputClassOptions,
@@ -77,17 +79,20 @@ export {
   MOTION_ALL_CLASS,
   MOTION_COLOR_CLASS,
   MOTION_OPACITY_CLASS,
+  type OverlayCloseOptions,
   type OverlayController,
   type OverlayControllerOptions,
   pushOverlay,
   registerFocusTarget,
   removeOverlay,
   requestPendingFocusReturn,
+  resetFocusGenerationForTests,
   resetOverlayStackForTests,
   type ResizeHandleClassOptions,
   type ResizeHandleThumbClassOptions,
   resolveFocusReturnTarget,
   restoreFocus,
+  type RestoreFocusOptions,
   restoreScopedFocus,
   scheduleFocus,
   type SearchInputContainerClassOptions,
@@ -130,6 +135,13 @@ export {
 } from "./live-region";
 export { CascadeMenu, type CascadeMenuItem } from "./menu";
 export { OtpCodeInput, type OtpCodeInputProps } from "./otp-input";
+export {
+  PopoverSurface,
+  type PopoverAlign,
+  type PopoverPlacement,
+  type PopoverSurfaceControls,
+  type PopoverSurfaceProps,
+} from "./popover";
 export { ProgressBar, type ProgressBarProps, type ProgressTone } from "./progress";
 export {
   resolveSegmentedControlLayout,
