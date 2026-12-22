@@ -1096,14 +1096,14 @@ export function Transcript() {
           lastOffsetY = event.offset.y;
         }}
       >
-        <If
-          when={!activeSnapshotLoading()}
-          else={(
-            <View class="flex-1 items-center justify-center p-8">
-              <Text class={textClasses.secondary}>正在加载对话…</Text>
-            </View>
-          )}
-        >
+        <StatusMessage
+          politeness="polite"
+          when={activeSnapshotLoading()}
+          class={activeSnapshotLoading() ? "flex-1 items-center justify-center p-8" : undefined}
+          textClass={textClasses.secondary}
+          message={activeSnapshotLoading() ? "正在加载对话…" : ""}
+        />
+        <If when={!activeSnapshotLoading()}>
           <If when={hasTranscriptContent()} else={<EmptyTranscript />}>
             <View
               ref={(ref) => { contentRef = ref; }}

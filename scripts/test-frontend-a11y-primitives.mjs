@@ -270,4 +270,19 @@ describe("WCAG 2.2 primitive & view integration contracts", () => {
     assert.doesNotMatch(centerHeaderSrc, /headerDotClass/);
     assert.doesNotMatch(centerHeaderSrc, /size-1\.5 rounded-full bg-primary/);
   });
+
+  it("renders all seven section titles in AgentsTab.tsx using Heading level 2 (variant='section')", async () => {
+    const agentsSrc = await readFile(join(REPO_ROOT, "src/components/review/AgentsTab.tsx"), "utf8");
+
+    assert.match(agentsSrc, /<Heading\s+level=\{2\}\s+variant="section"\s+tone="muted">父线程<\/Heading>/);
+    assert.match(agentsSrc, /<Heading\s+level=\{2\}\s+variant="section"\s+tone="muted">工作树<\/Heading>/);
+    assert.match(agentsSrc, /<Heading\s+level=\{2\}\s+variant="section"\s+class="tabular-nums">\s*待确认问题 \(\{advisors\(\)\.length\}\)\s*<\/Heading>/);
+    assert.match(agentsSrc, /<Heading\s+level=\{2\}\s+variant="section"\s+class="tabular-nums">\s*终端与 CLI 窗格 \(\{panesForThread\(activeSessionId\(\)\)\.length\}\)\s*<\/Heading>/);
+    assert.match(agentsSrc, /<Heading\s+level=\{2\}\s+variant="section"\s+class="tabular-nums">\s*子代理 \(\{children\(\)\.length\}\)\s*<\/Heading>/);
+    assert.match(agentsSrc, /<Heading\s+level=\{2\}\s+variant="section"\s+class="tabular-nums">\s*Herdr \(hc\) 终端 \(\{herdrTerminals\(\)\.length\}\)\s*<\/Heading>/);
+    assert.match(agentsSrc, /<Heading\s+level=\{2\}\s+variant="section"\s+class="tabular-nums">\s*超级代理任务 \(\{workItems\(\)\.length\}\)\s*<\/Heading>/);
+
+    const headingMatches = [...agentsSrc.matchAll(/<Heading\s+level=\{2\}\s+variant="section"/g)];
+    assert.equal(headingMatches.length, 7, "Expected exactly 7 level-2 section Headings in AgentsTab.tsx");
+  });
 });

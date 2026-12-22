@@ -48,6 +48,7 @@ import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
 import { InlineConfirm } from "../../ui/inline-confirm";
 import { Input } from "../../ui/input";
+import { StatusMessage } from "../../ui/live-region";
 import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
 
 function paneBtnClass(regular: boolean, active = false): string {
@@ -109,6 +110,7 @@ export function TerminalPane(props: {
   };
   const showInputBar = signal(false);
   const copiedTail = signal(false);
+  let copiedTailTimer: ReturnType<typeof setTimeout> | undefined;
   const handoffBusy = signal(false);
   const paneWidth = signal(0);
   const actionsMenuOpen = signal(false);
@@ -162,7 +164,11 @@ export function TerminalPane(props: {
       if (!text.trim()) return;
       await Clipboard.writeText(text);
       copiedTail.set(true);
-      setTimeout(() => copiedTail.set(false), 1600);
+      if (copiedTailTimer !== undefined) clearTimeout(copiedTailTimer);
+      copiedTailTimer = setTimeout(() => {
+        copiedTailTimer = undefined;
+        copiedTail.set(false);
+      }, 1600);
     } catch {
       // Ignore copy errors.
     }
@@ -509,9 +515,14 @@ export function TerminalPane(props: {
 
   return (
     <View
-      class="group min-h-0 flex-1 overflow-hidden bg-terminal-bg text-terminal-fg"
+      class="group relative min-h-0 flex-1 overflow-hidden bg-terminal-bg text-terminal-fg"
       onLayout={(event) => paneWidth.set(event.bounds.size.width)}
     >
+      <StatusMessage
+        politeness="polite"
+        visuallyHidden
+        message={copiedTail() ? "已复制终端输出" : ""}
+      />
       <If when={props.compactHeader !== true}>
         <View
           class="flex-row items-center justify-between gap-2 border-b border-terminal-border bg-terminal-bg px-3 py-1"

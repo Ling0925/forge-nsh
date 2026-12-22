@@ -29,6 +29,7 @@ import {
   Icon,
   type IconName,
   scheduleFocus,
+  StatusMessage,
   Surface,
   Tab,
   TabPanel,
@@ -74,14 +75,18 @@ function SettingsUnavailable() {
     <View class="flex-1 items-center justify-center p-12">
       <View class="max-w-[460px] items-center gap-6">
         <Icon name="alert" tone="muted" />
-        <Heading level={2} variant="title" style={{ textAlign: "center" }}>
-          {loading() ? "正在加载设置…" : connectionState() !== "online" ? "当前离线" : "设置暂不可用"}
-        </Heading>
-        <If when={!loading() && settingsLoadError() !== undefined}>
-          <Text class={`${textClasses.secondary} text-center`} role="alert">
-            {settingsLoadError()}
-          </Text>
-        </If>
+        <StatusMessage politeness="polite">
+          <Heading level={2} variant="title" style={{ textAlign: "center" }}>
+            {loading() ? "正在加载设置…" : connectionState() !== "online" ? "当前离线" : "设置暂不可用"}
+          </Heading>
+        </StatusMessage>
+        <StatusMessage
+          politeness="assertive"
+          when={!loading() && settingsLoadError() !== undefined}
+          class={!loading() && settingsLoadError() !== undefined ? undefined : "sr-only"}
+          textClass={`${textClasses.secondary} text-center`}
+          message={!loading() ? settingsLoadError() : ""}
+        />
         <Button
           variant="primary"
           size="sm"

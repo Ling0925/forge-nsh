@@ -38,6 +38,7 @@ import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
 import { Heading } from "../../ui/heading";
 import { Icon } from "../../ui/icon";
+import { StatusMessage } from "../../ui/live-region";
 import { OptionSelect } from "../../ui/select";
 import { Field, SaveStatusLine, SettingsGroup, SettingsInput, ValidationList } from "./SettingsControls";
 
@@ -78,7 +79,7 @@ function SourceCard(props: { source: PublicProviderSource }) {
     });
   return (
     <View
-      class={`group gap-1.5 rounded-(--radius-lg) border px-4 py-3 ${
+      class={`group rounded-(--radius-lg) border px-4 py-3 ${
         selected()
           ? "border-border-strong bg-surface-soft"
           : "border-border-subtle bg-background hover:bg-surface-hover/50"
@@ -131,11 +132,13 @@ function SourceCard(props: { source: PublicProviderSource }) {
           </If>
         </View>
       </View>
-      <If when={catalogState()?.error !== undefined}>
-        <Text class="text-[12px] leading-4 text-danger-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
-          {catalogState()?.error}
-        </Text>
-      </If>
+      <StatusMessage
+        politeness="assertive"
+        when={catalogState()?.error !== undefined}
+        message={catalogState()?.error}
+        textClass="pt-1.5 text-[12px] leading-4 text-danger-foreground"
+        textStyle={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+      />
     </View>
   );
 }
