@@ -1,7 +1,6 @@
 import { Clipboard, createMotion, effect, horizontalSizeClass, openUrl, Scroll, signal, Text, View } from "nsh";
 import {
   Button as BaseButton,
-  Collapsible,
   type MarkdownExtension,
   TextView,
   type TextViewCodeAction,
@@ -58,6 +57,7 @@ import {
 import { EMBLEM_MOTION_LIMIT_MS, observeReducedMotion, prefersReducedMotion } from "../../ui/a11y-primitives";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { Disclosure } from "../../ui/disclosure";
 import { Icon } from "../../ui/icon";
 import { createStatusAnnouncer, StatusMessage } from "../../ui/live-region";
 import { LiveToolRow } from "./ToolActivity";
@@ -726,9 +726,13 @@ export function ReasoningDisclosure(props: {
         : `overflow-hidden rounded-(--radius-lg) border border-border-subtle/60 bg-transparent ${motionClasses.color}`}
       style={enterMotion?.style}
     >
-      <Collapsible
+      <Disclosure
         open={isOpen()}
         reveal={!isLive()}
+        onToggle={() => open.update((value) => !value)}
+        accessibilityLabel={isLive() ? "展开或收起实时思考" : "展开或收起思考过程"}
+        triggerClass={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-soft/60 ${motionClasses.color} ${focusRingClass}`}
+        triggerStyle={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
         content={(
           <Scroll style={{ maxHeight: 240 }} contentClass="px-3.5 pb-3 pt-1.5">
             <View selectable class="border-l-2 border-border-subtle pl-3">
@@ -739,26 +743,18 @@ export function ReasoningDisclosure(props: {
           </Scroll>
         )}
       >
-        <BaseButton
-          selected={isOpen()}
-          onPress={() => open.update((value) => !value)}
-          accessibilityLabel={isLive() ? "展开或收起实时思考" : "展开或收起思考过程"}
-          class={`w-full flex-row items-center justify-between gap-2 px-3 py-1.5 hover:bg-surface-soft/60 ${motionClasses.color} ${focusRingClass}`}
-          style={{ minHeight: horizontalSizeClass() === "regular" ? 32 : 36 }}
-        >
-          <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            <Icon name="brain" size="xs" tone="muted" />
-            <If when={isLive()}>
-              <View class="size-1.5 rounded-full bg-foreground animate-pulse motion-reduce:animate-none" />
-            </If>
-            <Text class={`text-[12px] leading-4 ${isLive() ? "font-medium text-foreground" : "font-medium text-muted-foreground"}`}>
-              {isLive() ? "正在思考…" : "思考过程"}
-            </Text>
-            <Text class={`${textClasses.stat} text-dim-foreground`}>{formatCharCount(props.item.charCount)}</Text>
-          </View>
-          <Icon name={isOpen() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
-        </BaseButton>
-      </Collapsible>
+        <View class="min-w-0 flex-1 flex-row items-center gap-2">
+          <Icon name="brain" size="xs" tone="muted" />
+          <If when={isLive()}>
+            <View class="size-1.5 rounded-full bg-foreground animate-pulse motion-reduce:animate-none" />
+          </If>
+          <Text class={`text-[12px] leading-4 ${isLive() ? "font-medium text-foreground" : "font-medium text-muted-foreground"}`}>
+            {isLive() ? "正在思考…" : "思考过程"}
+          </Text>
+          <Text class={`${textClasses.stat} text-dim-foreground`}>{formatCharCount(props.item.charCount)}</Text>
+        </View>
+        <Icon name={isOpen() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
+      </Disclosure>
     </View>
   );
 }

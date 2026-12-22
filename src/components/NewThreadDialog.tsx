@@ -360,48 +360,56 @@ export function NewThreadDialog() {
             />
           </View>
           <Scroll horizontal class="w-full min-w-0" contentClass="flex-row gap-1.5">
-            <BaseButton
-              selected={selectedProjectId() === undefined}
-              onPress={() => {
-                selectedProjectId.set(undefined);
-                if (canUseWorktree()) isolation.set("worktree");
-              }}
-              class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
-                selectedProjectId() === undefined ? "bg-surface-hover" : "bg-surface-soft hover:bg-surface-hover"
-              }`}
-            >
-              <Text class={`text-[12px] leading-4 ${selectedProjectId() === undefined ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
-                不关联（全局）
-              </Text>
-            </BaseButton>
-            <Each of={projects()} key={(p) => p.id}>
-              {(proj) => {
-                const active = () => selectedProjectId() === proj().id;
-                return (
-                  <BaseButton
-                    selected={active()}
-                    onPress={() => {
-                      selectedProjectId.set(proj().id);
-                      selectedWorkspace.set(proj().primaryWorkspace);
-                      if (engine() === "forge") isolation.set("shared");
-                      void loadRepo(proj().primaryWorkspace);
-                    }}
-                    class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
-                      active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
-                    }`}
-                  >
-                    <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-foreground"}`}>
-                      {proj().name}
-                    </Text>
-                    <If when={proj().additionalFolders.length > 0}>
-                      <Text class={`font-mono text-[12px] leading-4 tabular-nums ${active() ? "text-accent-text" : "text-muted-foreground"}`}>
-                        +{proj().additionalFolders.length}
+            <ToggleGroup accessibilityLabel="所属项目" class="flex-row gap-1.5">
+              <Toggle
+                pressed={selectedProjectId() === undefined}
+                accessibilityLabel="所属项目：不关联（全局）"
+                onChange={(event) => {
+                  if (event.pressed || selectedProjectId() !== undefined) {
+                    selectedProjectId.set(undefined);
+                    if (canUseWorktree()) isolation.set("worktree");
+                  }
+                }}
+                class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
+                  selectedProjectId() === undefined ? "bg-surface-hover" : "bg-surface-soft hover:bg-surface-hover"
+                }`}
+              >
+                <Text class={`text-[12px] leading-4 ${selectedProjectId() === undefined ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
+                  不关联（全局）
+                </Text>
+              </Toggle>
+              <Each of={projects()} key={(p) => p.id}>
+                {(proj) => {
+                  const active = () => selectedProjectId() === proj().id;
+                  return (
+                    <Toggle
+                      pressed={active()}
+                      accessibilityLabel={`所属项目：${proj().name}`}
+                      onChange={(event) => {
+                        if (event.pressed || !active()) {
+                          selectedProjectId.set(proj().id);
+                          selectedWorkspace.set(proj().primaryWorkspace);
+                          if (engine() === "forge") isolation.set("shared");
+                          void loadRepo(proj().primaryWorkspace);
+                        }
+                      }}
+                      class={`flex-row items-center gap-1.5 rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
+                        active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
+                      }`}
+                    >
+                      <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-foreground"}`}>
+                        {proj().name}
                       </Text>
-                    </If>
-                  </BaseButton>
-                );
-              }}
-            </Each>
+                      <If when={proj().additionalFolders.length > 0}>
+                        <Text class={`font-mono text-[12px] leading-4 tabular-nums ${active() ? "text-accent-text" : "text-muted-foreground"}`}>
+                          +{proj().additionalFolders.length}
+                        </Text>
+                      </If>
+                    </Toggle>
+                  );
+                }}
+              </Each>
+            </ToggleGroup>
           </Scroll>
           <If when={selectedProject() !== undefined}>
             <View class="gap-1 rounded-(--radius) border border-border-subtle bg-surface-soft px-3 py-2">
@@ -451,27 +459,32 @@ export function NewThreadDialog() {
           <View class="gap-1.5">
             <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">工作区目录</Text>
             <Scroll horizontal class="w-full min-w-0" contentClass="flex-row gap-1.5">
-              <Each of={allWorkspaces()} key={(ws) => ws}>
-                {(ws) => {
-                  const active = () => selectedWorkspace() === ws();
-                  return (
-                    <BaseButton
-                      selected={active()}
-                      onPress={() => {
-                        selectedWorkspace.set(ws());
-                        void loadRepo(ws());
-                      }}
-                      class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
-                        active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
-                      }`}
-                    >
-                      <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-foreground"}`}>
-                        {workspaceDisplayName(ws())}
-                      </Text>
-                    </BaseButton>
-                  );
-                }}
-              </Each>
+              <ToggleGroup accessibilityLabel="工作区目录" class="flex-row gap-1.5">
+                <Each of={allWorkspaces()} key={(ws) => ws}>
+                  {(ws) => {
+                    const active = () => selectedWorkspace() === ws();
+                    return (
+                      <Toggle
+                        pressed={active()}
+                        accessibilityLabel={`工作区目录：${workspaceDisplayName(ws())}`}
+                        onChange={(event) => {
+                          if (event.pressed || !active()) {
+                            selectedWorkspace.set(ws());
+                            void loadRepo(ws());
+                          }
+                        }}
+                        class={`items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
+                          active() ? "bg-primary-soft" : "bg-surface-soft hover:bg-surface-hover"
+                        }`}
+                      >
+                        <Text class={`text-[12px] leading-4 ${active() ? "font-semibold text-accent-text" : "text-foreground"}`}>
+                          {workspaceDisplayName(ws())}
+                        </Text>
+                      </Toggle>
+                    );
+                  }}
+                </Each>
+              </ToggleGroup>
             </Scroll>
           </View>
         </If>
@@ -480,14 +493,19 @@ export function NewThreadDialog() {
           <View class="flex-col gap-3">
             <View class="min-w-0 gap-1.5">
               <Text class="text-[12px] font-semibold leading-4 text-muted-foreground">基线分支</Text>
-              <View class="flex-row flex-wrap items-center gap-1.5">
+              <ToggleGroup accessibilityLabel="基线分支" class="flex-row flex-wrap items-center gap-1.5">
                 <Each of={(repoInfo()?.branches ?? []).slice(0, 8)} key={(b) => b}>
                   {(branch) => {
                     const active = () => baseRef() === branch();
                     return (
-                      <BaseButton
-                        selected={active()}
-                        onPress={() => baseRef.set(branch())}
+                      <Toggle
+                        pressed={active()}
+                        accessibilityLabel={`基线分支：${branch()}`}
+                        onChange={(event) => {
+                          if (event.pressed || !active()) {
+                            baseRef.set(branch());
+                          }
+                        }}
                         class={`shrink-0 items-center justify-center rounded-(--radius) px-2.5 py-1 ${pillHeightClass()} ${motionClasses.color} ${focusRingClass} ${
                           active() ? "bg-surface-hover" : "bg-surface-soft hover:bg-surface-hover"
                         }`}
@@ -495,11 +513,11 @@ export function NewThreadDialog() {
                         <Text class={`font-mono text-[12px] leading-4 ${active() ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
                           {branch()}
                         </Text>
-                      </BaseButton>
+                      </Toggle>
                     );
                   }}
                 </Each>
-              </View>
+              </ToggleGroup>
             </View>
 
             <If when={modelsCount() === 1}>

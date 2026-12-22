@@ -5557,6 +5557,7 @@ describe("standardized tab, disclosure, radio, and toggle primitives (WCAG 2.2 S
     const [
       tabsSrc,
       disclosureSrc,
+      checkboxSrc,
       segmentedSrc,
       buttonSrc,
       uiIndexSrc,
@@ -5567,13 +5568,22 @@ describe("standardized tab, disclosure, radio, and toggle primitives (WCAG 2.2 S
       terminalDockSrc,
       terminalPaneSrc,
       transcriptSrc,
+      messageRowsSrc,
+      toolActivitySrc,
       botCardsSrc,
+      composerSrc,
+      changesTabSrc,
+      filesTabSrc,
+      integrationsSettingsSrc,
+      superAgentSettingsSrc,
       centerHeaderSrc,
       newThreadSrc,
+      projectDialogSrc,
       generalSettingsSrc,
     ] = await Promise.all([
       read("src/ui/tabs.tsx"),
       read("src/ui/disclosure.tsx"),
+      read("src/ui/checkbox.tsx"),
       read("src/ui/segmented-control.tsx"),
       read("src/ui/button.tsx"),
       read("src/ui/index.ts"),
@@ -5584,9 +5594,17 @@ describe("standardized tab, disclosure, radio, and toggle primitives (WCAG 2.2 S
       read("src/components/terminal/TerminalDock.tsx"),
       read("src/components/terminal/TerminalPane.tsx"),
       read("src/components/Transcript.tsx"),
+      read("src/components/transcript/MessageRows.tsx"),
+      read("src/components/transcript/ToolActivity.tsx"),
       read("src/components/transcript/BotCards.tsx"),
+      read("src/components/Composer.tsx"),
+      read("src/components/review/ChangesTab.tsx"),
+      read("src/components/review/FilesTab.tsx"),
+      read("src/components/settings/IntegrationsSettings.tsx"),
+      read("src/components/settings/SuperAgentSettings.tsx"),
       read("src/components/CenterHeader.tsx"),
       read("src/components/NewThreadDialog.tsx"),
+      read("src/components/ProjectDialog.tsx"),
       read("src/components/settings/GeneralSettings.tsx"),
     ]);
 
@@ -5600,6 +5618,14 @@ describe("standardized tab, disclosure, radio, and toggle primitives (WCAG 2.2 S
     assert.match(disclosureSrc, /Collapsible/);
     assert.match(disclosureSrc, /"aria-expanded"/);
     assert.match(disclosureSrc, /"aria-controls"/);
+    assert.match(disclosureSrc, /middleAction\?: JSX\.Element/);
+    assert.match(disclosureSrc, /trailingTrigger\?: JSX\.Element/);
+    assert.match(disclosureSrc, /trailingTriggerTestId/);
+
+    // Icon-only Checkbox omits empty label wrapper and horizontal gap
+    assert.match(checkboxSrc, /hasLabel/);
+    assert.match(checkboxSrc, /hasContent\(\) \? "gap-2" : "justify-center"/);
+    assert.match(checkboxSrc, /hasLabel\(\) \? \(/);
 
     assert.match(segmentedSrc, /<ToggleGroup[\s\S]{0,120}accessibilityLabel=\{props\.accessibilityLabel\}/);
 
@@ -5630,7 +5656,7 @@ describe("standardized tab, disclosure, radio, and toggle primitives (WCAG 2.2 S
     assert.match(sidebarSrc, /<Disclosure[\s\S]{0,200}切换以往的对话/);
     assert.match(appSrc, /<TabPanel[\s\S]{0,160}panelId="main-stage-panel"/);
 
-    // TerminalDock.tsx + TerminalPane.tsx: Tabs/Tab/TabPanel + keyboard split pane focus, zero View onPress
+    // TerminalDock.tsx + TerminalPane.tsx: Tabs/Tab/TabPanel + keyboard split pane focus, zero View onPress, input bar expanded & zoom pressed
     assert.match(terminalDockSrc, /<Tabs[\s\S]{0,240}accessibilityLabel="终端标签页"/);
     assert.match(terminalDockSrc, /<TabPanel/);
     assert.doesNotMatch(terminalDockSrc, /<View[^>]*onPress=/);
@@ -5638,10 +5664,43 @@ describe("standardized tab, disclosure, radio, and toggle primitives (WCAG 2.2 S
     assert.match(terminalDockSrc, /keymap\.bind\("mod\+alt\+\]"/);
     assert.match(terminalDockSrc, /<ToggleGroup accessibilityLabel="分屏窗格焦点"/);
     assert.match(terminalPaneSrc, /<Toggle[\s\S]{0,180}pressed=\{props\.isFocusedSide === true\}/);
+    assert.match(terminalPaneSrc, /<Button[\s\S]{0,220}expanded=\{showInputBar\(\)\}[\s\S]{0,220}accessibilityLabel="输入框"/);
+    assert.match(terminalPaneSrc, /<Toggle[\s\S]{0,180}pressed=\{isZoomed\(\)\}[\s\S]{0,180}accessibilityLabel="放大或还原窗格"/);
 
-    // Disclosures in Transcript.tsx and BotCards.tsx
+    // Disclosures in Transcript.tsx, MessageRows.tsx, ToolActivity.tsx, and BotCards.tsx
     assert.match(transcriptSrc, /<Disclosure[\s\S]{0,180}展开或收起任务计划/);
+    assert.doesNotMatch(messageRowsSrc, /<Collapsible\b/);
+    assert.match(messageRowsSrc, /<Disclosure[\s\S]{0,240}展开或收起思考过程/);
+    assert.doesNotMatch(toolActivitySrc, /<Collapsible\b/);
+    assert.match(toolActivitySrc, /<Disclosure[\s\S]{0,240}展开或收起 \$\{props\.call\.label\} 详情/);
+    assert.match(toolActivitySrc, /middleAction=/);
+    assert.match(toolActivitySrc, /trailingTrigger=/);
+    assert.match(toolActivitySrc, /<Disclosure[\s\S]{0,240}展开或收起 \$\{props\.item\.calls\.length\} 个工具步骤/);
     assert.match(botCardsSrc, /<Disclosure[\s\S]{0,180}ARIA_LABELS\.toggleManagedSessions/);
+    assert.match(botCardsSrc, /<Button[\s\S]{0,200}expanded=\{commandExpanded\(\)\}[\s\S]{0,120}展开完整命令/);
+
+    // Composer.tsx: ComposerConfigTrigger + nested model picker ARIA sync, ApprovalCard command expanded
+    assert.match(composerSrc, /syncAriaAttributes\(configTriggerTestId,\s*\{\s*"aria-expanded": open,\s*"aria-controls": configPanelId/);
+    assert.match(composerSrc, /syncAriaAttributes\(modelTriggerTestId,\s*\{\s*"aria-expanded": modelOpen,\s*"aria-controls": modelPanelId/);
+    assert.match(composerSrc, /<Button[\s\S]{0,200}expanded=\{commandExpanded\(\)\}[\s\S]{0,120}展开完整命令/);
+
+    // ChangesTab.tsx: Checkbox for staging, pressed on split/wrap/draft, conditional expanded on PR button
+    assert.match(changesTabSrc, /<Checkbox[\s\S]{0,220}checked=\{staged\(\)\}[\s\S]{0,320}ariaToggleStagePath/);
+    assert.match(changesTabSrc, /pressed=\{diffLayoutMode\(\) === "split"\}/);
+    assert.match(changesTabSrc, /pressed=\{diffSoftWrap\(\)\}/);
+    assert.match(changesTabSrc, /pressed=\{prDraft\(\)\}/);
+    assert.match(changesTabSrc, /expanded=\{prStatusData\(\)\?\.hasPr && prStatusData\(\)\?\.url \? undefined : prFormOpen\(\)\}/);
+
+    // FilesTab.tsx: expanded on tree drawer & in-file search, pressed on soft wrap
+    assert.match(filesTabSrc, /<Button[\s\S]{0,180}expanded=\{treeDrawerOpen\(\)\}/);
+    assert.match(filesTabSrc, /<Button[\s\S]{0,180}expanded=\{findOpen\(\)\}/);
+    assert.match(filesTabSrc, /<Button[\s\S]{0,180}pressed=\{editorSoftWrap\(\)\}/);
+
+    // IntegrationsSettings.tsx & SuperAgentSettings.tsx: expanded on form drawers, ToggleGroup/Toggle for Herdr hosts
+    assert.match(integrationsSettingsSrc, /<Button[\s\S]{0,180}expanded=\{addingMcp\(\)\}/);
+    assert.match(integrationsSettingsSrc, /<ToggleGroup accessibilityLabel="远程主机"/);
+    assert.match(integrationsSettingsSrc, /<Toggle[\s\S]{0,160}pressed=\{herdrMachine\(\) === "local"\}/);
+    assert.match(superAgentSettingsSrc, /<Button[\s\S]{0,180}expanded=\{agentProfileDraft\(\)\.open\}/);
 
     // CenterHeader.tsx drawer expanded & terminal pressed states
     assert.match(centerHeaderSrc, /expanded=\{dockSidebar\(\) \? !sidebarCollapsed\(\) : sidebarOpen\(\)\}/);
@@ -5650,10 +5709,14 @@ describe("standardized tab, disclosure, radio, and toggle primitives (WCAG 2.2 S
     assert.match(centerHeaderSrc, /expanded=\{inspectorOpen\(\) && reviewTab\(\) === "files"\}/);
     assert.match(centerHeaderSrc, /expanded=\{inspectorOpen\(\)\}/);
 
-    // NewThreadDialog.tsx ToggleGroup / Toggle for presets, machines, models
+    // NewThreadDialog.tsx & ProjectDialog.tsx ToggleGroup / Toggle for presets, machines, models, projects, workspaces, branches
     assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="终端预设"/);
     assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="目标主机"/);
     assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="选择参与模型"/);
+    assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="所属项目"/);
+    assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="工作区目录"/);
+    assert.match(newThreadSrc, /<ToggleGroup accessibilityLabel="基线分支"/);
+    assert.match(projectDialogSrc, /<ToggleGroup accessibilityLabel="主工作区目录"/);
 
     // GeneralSettings.tsx RadioGroup / Radio for theme presets
     assert.doesNotMatch(generalSettingsSrc, /role="radiogroup"/);
@@ -5665,6 +5728,7 @@ describe("standardized tab, disclosure, radio, and toggle primitives (WCAG 2.2 S
       ["src/ui/aria.ts", await read("src/ui/aria.ts")],
       ["src/ui/tabs.tsx", tabsSrc],
       ["src/ui/disclosure.tsx", disclosureSrc],
+      ["src/ui/checkbox.tsx", checkboxSrc],
     ]) {
       assert.equal(/\btext-primary(?!-foreground)\b/.test(src), false, `${name} must not use bare text-primary`);
     }

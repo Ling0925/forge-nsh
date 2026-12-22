@@ -252,7 +252,7 @@ describe("Phase 2B Track C wiring & design guardrails", () => {
     assert.match(checkboxSrc, /border-muted-foreground/);
 
     const changesSrc = await readFile(join(REPO_ROOT, "src/components/review/ChangesTab.tsx"), "utf8");
-    assert.match(changesSrc, /border-muted-foreground/);
+    assert.match(changesSrc, /<Checkbox\b/);
     assert.match(changesSrc, /fileStageBadgeZh/);
     assert.match(changesSrc, /formatDiffLineCounts/);
     assert.doesNotMatch(changesSrc, /text-danger-foreground[^>]*>-\{file\(\)\.removed\}/);

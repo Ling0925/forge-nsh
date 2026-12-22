@@ -94,6 +94,7 @@ import { showToast } from "../toast";
 import { isExpandableApprovalCommand } from "../transcript-actions";
 import {
   Button,
+  createAriaId,
   createCombobox,
   createComboboxId,
   createStatusAnnouncer,
@@ -106,6 +107,7 @@ import {
   SegmentedControl,
   StatusMessage,
   Surface,
+  syncAriaAttributes,
 } from "../ui";
 
 const PERMISSION_MODES: readonly {
@@ -276,11 +278,40 @@ function ComposerConfigTrigger(props: {
   };
 
   const triggerSummary = () => `${shortModel()} · ${runModeLabel()} · ${activePermOption().label}`;
+  const configTriggerTestId = createAriaId("composer-config-trigger");
+  const configPanelId = createAriaId("composer-config-panel");
+  const configPanelTestId = createAriaId("composer-config-panel-host");
+  const modelTriggerTestId = createAriaId("composer-model-trigger");
+  const modelPanelId = createAriaId("composer-model-panel");
+  const modelPanelTestId = createAriaId("composer-model-panel-host");
+
+  effect(() => {
+    const open = configOpen();
+    const modelOpen = modelListOpen();
+    const timer = setTimeout(() => {
+      syncAriaAttributes(configTriggerTestId, {
+        "aria-expanded": open,
+        "aria-controls": configPanelId,
+      });
+      if (open) {
+        syncAriaAttributes(configPanelTestId, { id: configPanelId });
+        syncAriaAttributes(modelTriggerTestId, {
+          "aria-expanded": modelOpen,
+          "aria-controls": modelPanelId,
+        });
+        if (modelOpen) {
+          syncAriaAttributes(modelPanelTestId, { id: modelPanelId });
+        }
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  });
 
   return (
     <View class="min-w-0 shrink">
       <BaseButton
         ref={(ref) => { triggerRef = ref; }}
+        testID={configTriggerTestId}
         selected={configOpen()}
         onPress={() => {
           const next = !configOpen();
@@ -306,6 +337,7 @@ function ComposerConfigTrigger(props: {
       <PopoverSurface
         open={configOpen()}
         anchor={triggerRef}
+        testID={configPanelTestId}
         accessibilityLabel="运行配置面板"
         placement="top"
         align="start"
@@ -346,6 +378,8 @@ function ComposerConfigTrigger(props: {
                 >
                   <BaseButton
                     ref={(el) => { primaryModelActionRef = el; }}
+                    testID={modelTriggerTestId}
+                    selected={modelListOpen()}
                     onPress={() => modelListOpen.update((v) => !v)}
                     accessibilityLabel={`选择模型（当前：${activeModel() ?? "未配置"}）`}
                     class={`min-h-8 max-w-[232px] flex-row items-center gap-2 rounded-(--radius) bg-surface-soft px-2 py-1 hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
@@ -362,7 +396,7 @@ function ComposerConfigTrigger(props: {
               </View>
 
                 <If when={modelListOpen() && models().length > 1}>
-                  <View class="rounded-(--radius) border border-border-subtle bg-surface-soft p-1">
+                  <View testID={modelPanelTestId} class="rounded-(--radius) border border-border-subtle bg-surface-soft p-1">
                     <Scroll style={{ maxHeight: 144 }} contentClass="gap-1">
                       <Each of={models().slice(0, 24)} key={(m) => m}>
                         {(m) => (
@@ -561,6 +595,7 @@ function ApprovalCard() {
                     variant="ghost"
                     size="xs"
                     icon={commandExpanded() ? "chevron-down" : "chevron-right"}
+                    expanded={commandExpanded()}
                     label={commandExpanded() ? "收起命令" : "展开完整命令"}
                     onPress={() => commandExpanded.update((v) => !v)}
                   />

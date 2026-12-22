@@ -320,6 +320,7 @@ export function DispatcherNoticeCard(props: { item: DispatcherNoticeTranscriptIt
                     variant="ghost"
                     size="xs"
                     icon={commandExpanded() ? "chevron-down" : "chevron-right"}
+                    expanded={commandExpanded()}
                     label={commandExpanded() ? "收起命令" : "展开完整命令"}
                     onPress={() => commandExpanded.update((v) => !v)}
                   />

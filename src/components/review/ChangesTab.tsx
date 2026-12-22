@@ -83,7 +83,7 @@ import {
 } from "../../store";
 import { focusRingClass, motionClasses, reactiveToken, textClasses } from "../../theme";
 import { parseSafeHttpUrl } from "../../transcript-actions";
-import { Badge, Button, CascadeMenu, type CascadeMenuItem, EmptyState, FormField, FormInput, Icon, InlineConfirm, SegmentedControl, type SegmentedOption, StatusMessage } from "../../ui";
+import { Badge, Button, CascadeMenu, type CascadeMenuItem, Checkbox, EmptyState, FormField, FormInput, Icon, InlineConfirm, SegmentedControl, type SegmentedOption, StatusMessage } from "../../ui";
 
 function outboxKindLabel(kind: string): string {
   switch (kind) {
@@ -468,6 +468,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
             <Button
               variant="ghost"
               size="xs"
+              pressed={diffLayoutMode() === "split"}
               label={diffLayoutMode() === "unified" ? "单栏" : "分栏"}
               onPress={() => diffLayoutMode.set(diffLayoutMode() === "unified" ? "split" : "unified")}
               accessibilityLabel="切换统一或分栏 Diff"
@@ -476,6 +477,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
           <Button
             variant={diffSoftWrap() ? "secondary" : "ghost"}
             size="xs"
+            pressed={diffSoftWrap()}
             label={diffSoftWrap() ? "折行" : "滚动"}
             onPress={() => diffSoftWrap.update((v) => !v)}
             accessibilityLabel="切换代码差异自动换行"
@@ -560,24 +562,16 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
               return (
                 <View class="flex-row items-center gap-1">
                   <If when={isGit() && changesSourceMode() === "working"}>
-                    <BaseButton
-                      selected={staged()}
-                      onPress={() => toggleStagePath(file().path)}
+                    <Checkbox
+                      checked={staged()}
+                      onChange={(event) => {
+                        if (event.checked !== staged()) {
+                          toggleStagePath(file().path);
+                        }
+                      }}
                       accessibilityLabel={ariaToggleStagePath(file().path)}
-                      class={`group ${isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"} shrink-0 items-center justify-center rounded-(--radius-sm) hover:bg-surface-hover ${motionClasses.color} ${focusRingClass}`}
-                    >
-                      <View
-                        class={`size-4 items-center justify-center rounded-[4px] border-[1.5px] ${motionClasses.color} ${
-                          staged()
-                            ? "border-primary bg-primary"
-                            : "border-muted-foreground bg-background group-hover:border-foreground"
-                        }`}
-                      >
-                        <If when={staged()}>
-                          <Icon name="check" size="xs" tone="inverse" />
-                        </If>
-                      </View>
-                    </BaseButton>
+                      class={`${isRegular() ? "size-8 min-h-8" : "size-9 min-h-9"} shrink-0 rounded-(--radius-sm) hover:bg-surface-hover`}
+                    />
                   </If>
                   <BaseButton
                     selected={selected()}
@@ -1046,6 +1040,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
                     <Button
                       variant={prDraft() ? "secondary" : "ghost"}
                       size="xs"
+                      pressed={prDraft()}
                       label="草稿"
                       onPress={() => prDraft.update((v) => !v)}
                     />
@@ -1152,6 +1147,7 @@ export function ChangesTab(props: { compact?: boolean } = {}) {
                 variant={prFormOpen() ? "secondary" : "outline"}
                 size="sm"
                 icon="arrow-up-right"
+                expanded={prStatusData()?.hasPr && prStatusData()?.url ? undefined : prFormOpen()}
                 label={prStatusData()?.hasPr ? `PR #${prStatusData()!.number ?? ""}` : "创建 PR"}
                 disabled={gitActionBusy()}
                 onPress={() => {

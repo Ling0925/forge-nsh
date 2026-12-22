@@ -1,4 +1,5 @@
 import { effect, horizontalSizeClass, signal, Text, View } from "nsh";
+import { Toggle, ToggleGroup } from "nsh/base";
 import {
   attachHerdrTerminal,
   checkMcpHealth,
@@ -35,7 +36,7 @@ import {
 } from "../../integrations";
 import { requestCloseSettings } from "../../settings";
 import { resolveHerdrCommandRowLayout } from "../../settings/layout";
-import { textClasses } from "../../theme";
+import { focusRingClass, motionClasses, textClasses } from "../../theme";
 import { Badge, Button, FormField, Heading, InlineConfirm, StatusMessage } from "../../ui";
 import { SettingsGroup, SettingsInput } from "./SettingsControls";
 
@@ -141,6 +142,7 @@ export function IntegrationsSettings() {
                 variant="secondary"
                 size="xs"
                 icon="plus"
+                expanded={addingMcp()}
                 label={addingMcp() ? "收起" : "添加服务"}
                 onPress={() => addingMcp.update((v) => !v)}
               />
@@ -444,24 +446,55 @@ export function IntegrationsSettings() {
                   <Heading level={3} variant="section" tone="muted" class="tabular-nums">
                     远程主机 ({herdrMachines().length})
                   </Heading>
-                  <View class="flex-row flex-wrap gap-1.5">
-                    <Button
-                      variant={herdrMachine() === "local" ? "secondary" : "ghost"}
-                      size="xs"
-                      label="本机"
-                      onPress={() => herdrMachine.set("local")}
-                    />
+                  <ToggleGroup accessibilityLabel="远程主机" class="flex-row flex-wrap gap-1.5">
+                    <Toggle
+                      pressed={herdrMachine() === "local"}
+                      accessibilityLabel="远程主机：本机"
+                      onChange={(event) => {
+                        if (event.pressed || herdrMachine() !== "local") {
+                          herdrMachine.set("local");
+                        }
+                      }}
+                      class={`flex-row items-center justify-center rounded-(--radius) border font-medium ${
+                        isRegular() ? "min-h-8 px-2.5 py-1" : "min-h-9 px-3 py-1.5"
+                      } ${motionClasses.color} ${focusRingClass} ${
+                        herdrMachine() === "local"
+                          ? "border-border bg-secondary text-secondary-foreground enabled:hover:border-border-strong enabled:hover:bg-surface-hover"
+                          : "border-transparent bg-transparent text-muted-foreground enabled:hover:bg-surface-hover enabled:hover:text-foreground"
+                      }`}
+                    >
+                      <Text class={`text-[12px] font-medium leading-4 ${herdrMachine() === "local" ? "text-secondary-foreground" : "text-muted-foreground"}`}>
+                        本机
+                      </Text>
+                    </Toggle>
                     <Each of={herdrMachines()} key={(m) => m.id}>
-                      {(m) => (
-                        <Button
-                          variant={herdrMachine() === m().id ? "secondary" : "ghost"}
-                          size="xs"
-                          label={m().id}
-                          onPress={() => herdrMachine.set(m().id)}
-                        />
-                      )}
+                      {(m) => {
+                        const active = () => herdrMachine() === m().id;
+                        return (
+                          <Toggle
+                            pressed={active()}
+                            accessibilityLabel={`远程主机：${m().id}`}
+                            onChange={(event) => {
+                              if (event.pressed || !active()) {
+                                herdrMachine.set(m().id);
+                              }
+                            }}
+                            class={`flex-row items-center justify-center rounded-(--radius) border font-medium ${
+                              isRegular() ? "min-h-8 px-2.5 py-1" : "min-h-9 px-3 py-1.5"
+                            } ${motionClasses.color} ${focusRingClass} ${
+                              active()
+                                ? "border-border bg-secondary text-secondary-foreground enabled:hover:border-border-strong enabled:hover:bg-surface-hover"
+                                : "border-transparent bg-transparent text-muted-foreground enabled:hover:bg-surface-hover enabled:hover:text-foreground"
+                            }`}
+                          >
+                            <Text class={`text-[12px] font-medium leading-4 ${active() ? "text-secondary-foreground" : "text-muted-foreground"}`}>
+                              {m().id}
+                            </Text>
+                          </Toggle>
+                        );
+                      }}
                     </Each>
-                  </View>
+                  </ToggleGroup>
                 </View>
               </If>
 

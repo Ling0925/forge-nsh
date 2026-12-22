@@ -101,6 +101,7 @@ export function SuperAgentSettings() {
               variant="outline"
               size="xs"
               icon="plus"
+              expanded={agentProfileDraft().open}
               label={agentProfileDraft().open ? "收起" : "新建角色"}
               disabled={!agentProfileDraft().open && disabled()}
               onPress={() => toggleAgentProfileDraft()}

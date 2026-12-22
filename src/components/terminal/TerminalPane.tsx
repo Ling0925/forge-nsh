@@ -670,17 +670,20 @@ export function TerminalPane(props: {
                     A+
                   </Text>
                 </BaseButton>
-                <BaseButton
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  expanded={showInputBar()}
                   selected={showInputBar()}
                   onPress={() => showInputBar.update((v) => !v)}
                   tooltip="展开或收起中文输入法辅助框"
                   accessibilityLabel="输入框"
-                  class={paneBtnClass(isRegular(), showInputBar())}
+                  class={`${paneBtnClass(isRegular(), showInputBar())} enabled:hover:bg-terminal-border enabled:active:bg-terminal-border`}
                 >
                   <Text class={`text-[12px] font-medium leading-4 ${showInputBar() ? "text-terminal-fg" : "text-terminal-muted group-hover:text-terminal-fg"}`}>
                     输入框
                   </Text>
-                </BaseButton>
+                </Button>
                 <BaseButton
                   disabled={spawningPane()}
                   onPress={() => splitHere("horizontal")}
@@ -692,16 +695,17 @@ export function TerminalPane(props: {
                     分屏
                   </Text>
                 </BaseButton>
-                <BaseButton
-                  onPress={() => togglePaneZoom(props.paneId)}
+                <Toggle
+                  pressed={isZoomed()}
+                  onChange={() => togglePaneZoom(props.paneId)}
                   accessibilityLabel="放大或还原窗格"
                   tooltip="放大窗格 (⌘⇧Z)"
-                  class={paneBtnClass(isRegular())}
+                  class={paneBtnClass(isRegular(), isZoomed())}
                 >
-                  <Text class="text-[12px] font-medium leading-4 text-terminal-muted group-hover:text-terminal-fg">
+                  <Text class={`text-[12px] font-medium leading-4 ${isZoomed() ? "text-terminal-fg" : "text-terminal-muted group-hover:text-terminal-fg"}`}>
                     {isZoomed() ? "还原" : "放大"}
                   </Text>
-                </BaseButton>
+                </Toggle>
               </View>
             </If>
 
