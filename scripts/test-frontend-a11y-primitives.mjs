@@ -228,6 +228,28 @@ describe("WCAG 2.2 primitive & view integration contracts", () => {
     }
   });
 
+  it("gates ThinkingDots motion in MessageRows.tsx on prefers-reduced-motion and stops pulsing under 5s", async () => {
+    const src = await readFile(join(REPO_ROOT, "src/components/transcript/MessageRows.tsx"), "utf8");
+    assert.match(
+      src,
+      /import\s*\{[^}]*\bEMBLEM_MOTION_LIMIT_MS\b[^}]*\bobserveReducedMotion\b[^}]*\bprefersReducedMotion\b[^}]*\}\s*from\s*"\.\.\/\.\.\/ui\/a11y-primitives"/,
+    );
+
+    const start = src.indexOf("function ThinkingDots(");
+    assert.notEqual(start, -1, "Expected ThinkingDots in MessageRows.tsx");
+    const end = src.indexOf("\nfunction ", start + 1);
+    const thinkingDotsBlock = src.slice(start, end === -1 ? undefined : end);
+
+    assert.match(thinkingDotsBlock, /prefersReducedMotion\(\)/);
+    assert.match(thinkingDotsBlock, /observeReducedMotion\(/);
+    assert.match(thinkingDotsBlock, /EMBLEM_MOTION_LIMIT_MS/);
+    assert.match(thinkingDotsBlock, /clearTimeout\(/);
+    assert.match(thinkingDotsBlock, /initialReduced\s*\?\s*undefined\s*:\s*createMotion\(/);
+    assert.match(thinkingDotsBlock, /animate\(\)\s*\?\s*dot1\?\.style\s*:\s*undefined/);
+    assert.match(thinkingDotsBlock, /animate\(\)\s*\?\s*dot2\?\.style\s*:\s*undefined/);
+    assert.match(thinkingDotsBlock, /animate\(\)\s*\?\s*dot3\?\.style\s*:\s*undefined/);
+  });
+
   it("expands the diff annotation + button in ChangesTab.tsx to at least 24x24px (size-6 min-h-6 min-w-6)", async () => {
     const src = await readFile(join(REPO_ROOT, "src/components/review/ChangesTab.tsx"), "utf8");
     const annotationBlock = src.slice(src.indexOf("renderAddAnnotation="), src.indexOf("renderAddAnnotation=") + 900);
@@ -253,8 +275,27 @@ describe("WCAG 2.2 primitive & view integration contracts", () => {
     assert.doesNotMatch(transcriptSrc, /mt-1\.5 size-1\.5 shrink-0 rounded-full/);
 
     const terminalDockSrc = await readFile(join(REPO_ROOT, "src/components/terminal/TerminalDock.tsx"), "utf8");
-    assert.match(terminalDockSrc, /<StatusIndicator\s+state=\{pane\(\)\.state\}\s+size="sm"\s*\/>/);
+    assert.match(terminalDockSrc, /<StatusIndicator\s+state=\{pane\(\)\.state\}\s+size="sm"\s+surface="terminal"\s*\/>/);
     assert.doesNotMatch(terminalDockSrc, /attentionDotClass/);
+
+    const terminalPaneSrc = await readFile(join(REPO_ROOT, "src/components/terminal/TerminalPane.tsx"), "utf8");
+    assert.equal((terminalPaneSrc.match(/<StatusIndicator[\s\S]*?surface="terminal"/g) ?? []).length, 2);
+    assert.doesNotMatch(terminalPaneSrc, /attentionDotClass/);
+
+    const agentsTabSrc = await readFile(join(REPO_ROOT, "src/components/review/AgentsTab.tsx"), "utf8");
+    assert.equal((agentsTabSrc.match(/<StatusIndicator\b/g) ?? []).length, 2);
+    assert.doesNotMatch(agentsTabSrc, /attentionDotClass/);
+
+    const botCardsSrc = await readFile(join(REPO_ROOT, "src/components/transcript/BotCards.tsx"), "utf8");
+    assert.equal((botCardsSrc.match(/<StatusIndicator\b/g) ?? []).length, 2);
+    assert.doesNotMatch(botCardsSrc, /attentionDotClass/);
+
+    const pendingBoardSrc = await readFile(join(REPO_ROOT, "src/components/PendingBoardDialog.tsx"), "utf8");
+    assert.equal((pendingBoardSrc.match(/<StatusIndicator\b/g) ?? []).length, 3);
+    assert.doesNotMatch(pendingBoardSrc, /attentionDotClass/);
+
+    const fleetSrc = await readFile(join(REPO_ROOT, "src/fleet.ts"), "utf8");
+    assert.doesNotMatch(fleetSrc, /attentionDotClass/);
 
     const sidebarSrc = await readFile(join(REPO_ROOT, "src/components/Sidebar.tsx"), "utf8");
     assert.match(sidebarSrc, /iconStatus:\s*botCounts\(\)\.blocked > 0 \? "blocked" : botCounts\(\)\.working > 0 \? "working" : undefined/);

@@ -34,6 +34,8 @@ export function Input(props: UiInputProps) {
 export interface SearchInputProps extends InputProps {
   /** Leading search icon size (defaults to `"xs"`). */
   iconSize?: IconSize;
+  /** Render the outer composite search row with the default `border border-input` boundary. */
+  bordered?: boolean;
   /** Use an inset focus-within outline (`-outline-offset-2`) to prevent clipping inside overflow-hidden containers. */
   insetFocus?: boolean;
   /** Optional testID applied to the outer composite search row wrapper (e.g. `combobox.inputHostId`). */
@@ -53,6 +55,7 @@ export interface SearchInputProps extends InputProps {
 export function SearchInput(props: SearchInputProps) {
   const [own, rest] = split(props, [
     "iconSize",
+    "bordered",
     "insetFocus",
     "testID",
     "containerClass",
@@ -67,6 +70,7 @@ export function SearchInput(props: SearchInputProps) {
     <View
       testID={own.testID}
       class={buildSearchInputContainerClass({
+        bordered: own.bordered,
         insetFocus: own.insetFocus,
         extraClass: own.containerClass,
       })}

@@ -378,6 +378,11 @@ export function ariaConflictJump(title: string): string {
   return `跳转到冲突会话「${title}」`;
 }
 
+export function ariaImageAttachmentPreview(name?: string): string {
+  const trimmed = name?.trim();
+  return trimmed ? `图片附件预览：${trimmed}` : "图片附件预览";
+}
+
 export function fileStageBadgeZh(flags: {
   readonly staged?: boolean;
   readonly unstaged?: boolean;

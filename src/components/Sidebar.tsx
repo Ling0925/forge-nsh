@@ -824,11 +824,12 @@ export function Sidebar(props: { compact?: boolean; closeButtonRef?: (ref: ViewR
       <View class="shrink-0 gap-1.5 px-3 pb-2.5">
         <SearchInput
           iconSize="xs"
+          bordered
           value={filterQuery()}
           onChange={(event) => filterQuery.set(event.value)}
           placeholder="筛选线程…"
           accessibilityLabel={ARIA_LABELS.sidebarFilterInput}
-          containerClass={`gap-1.5 rounded-(--radius) border border-border-subtle ${
+          containerClass={`gap-1.5 rounded-(--radius) ${
             isDark() ? "bg-surface-inset" : "bg-background"
           } px-2.5 ${props.compact ? "min-h-9" : "min-h-8"}`}
           inputClass="text-[12px] leading-4"
