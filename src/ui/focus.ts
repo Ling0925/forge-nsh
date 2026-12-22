@@ -541,5 +541,79 @@ export function buildResizeHandleThumbClass(options?: string | ResizeHandleThumb
   );
 }
 
+export interface SplitResizeTriggerClassOptions {
+  readonly axis?: SplitPanelAxis;
+  readonly tone?: SplitPanelTone;
+  readonly open?: boolean;
+  readonly extraClass?: string;
+}
+
+export interface SplitResizePopoverClassOptions {
+  readonly tone?: SplitPanelTone;
+  readonly extraClass?: string;
+}
+
+export interface SplitResizeActionButtonClassOptions {
+  readonly tone?: SplitPanelTone;
+  readonly active?: boolean;
+  readonly extraClass?: string;
+}
+
+/**
+ * Builds the compact single-pointer resize popover trigger button class list.
+ * Guarantees >= 24x24 CSS px target size (WCAG 2.2 SC 2.5.8) and `FOCUS_RING_CLASS` (SC 2.4.7).
+ */
+export function buildSplitResizeTriggerClass(options: SplitResizeTriggerClassOptions = {}): string {
+  const isTerminal = options.tone === "terminal";
+  const surfaceClass = options.open
+    ? (isTerminal
+      ? "border-ring bg-terminal-border text-terminal-fg"
+      : "border-ring bg-surface-hover text-foreground")
+    : (isTerminal
+      ? "border-terminal-border bg-terminal-bg text-terminal-muted hover:border-terminal-muted hover:text-terminal-fg active:bg-terminal-border"
+      : "border-border bg-surface-overlay text-muted-foreground hover:border-border-strong hover:bg-surface-hover hover:text-foreground active:bg-surface-pressed");
+  const orientationClass = options.axis === "vertical" ? "flex-row" : "flex-col";
+  return joinClasses(
+    "pointer-events-auto size-6 min-h-6 min-w-6 items-center justify-center rounded-full border",
+    orientationClass,
+    surfaceClass,
+    MOTION_COLOR_CLASS,
+    FOCUS_RING_CLASS,
+    options.extraClass,
+  );
+}
+
+/** Builds the anchored resize popover panel class list matching the active tone. */
+export function buildSplitResizePopoverClass(options: SplitResizePopoverClassOptions = {}): string {
+  const surfaceClass = options.tone === "terminal"
+    ? "border-terminal-border bg-terminal-bg text-terminal-fg"
+    : "border-border bg-surface-overlay text-popover-foreground";
+  return joinClasses(
+    "w-[224px] gap-2.5 rounded-(--radius-xl) border p-3",
+    surfaceClass,
+    options.extraClass,
+  );
+}
+
+/**
+ * Builds the class list for Shrink/Expand/Preset/Reset buttons inside the resize popover.
+ * Guarantees >= 24x24 CSS px target size (WCAG 2.2 SC 2.5.8) and `FOCUS_RING_CLASS` (SC 2.4.7).
+ */
+export function buildSplitResizeActionButtonClass(options: SplitResizeActionButtonClassOptions = {}): string {
+  const isTerminal = options.tone === "terminal";
+  const stateClass = options.active
+    ? "border-transparent bg-primary text-primary-foreground enabled:hover:bg-primary-hover enabled:active:bg-primary-active"
+    : isTerminal
+      ? "border-terminal-border bg-transparent text-terminal-fg enabled:hover:bg-terminal-border enabled:active:bg-terminal-border disabled:opacity-45"
+      : "border-border bg-surface-soft text-foreground enabled:hover:border-border-strong enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed disabled:border-border-subtle disabled:bg-control-disabled disabled:text-control-disabled-foreground";
+  return joinClasses(
+    "min-h-7 min-w-7 flex-row items-center justify-center gap-1 rounded-(--radius) border px-2.5 py-1 text-[12px] font-medium leading-4",
+    stateClass,
+    MOTION_COLOR_CLASS,
+    FOCUS_RING_CLASS,
+    options.extraClass,
+  );
+}
+
 
 
