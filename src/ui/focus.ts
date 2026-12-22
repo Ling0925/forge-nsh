@@ -464,14 +464,25 @@ export function buildInputClass(options: InputClassOptions = {}): string {
 
 export interface SearchInputContainerClassOptions {
   readonly insetFocus?: boolean;
+  readonly bordered?: boolean;
   readonly extraClass?: string;
 }
+
+const SEARCH_BORDER_COLOR_TOKEN_RE =
+  /^border-(?!0$|2$|4$|8$|x$|y$|t$|r$|b$|l$|s$|e$|solid$|dashed$|dotted$|double$|hidden$|none$|collapse$|separate$|spacing-)/;
 
 /** Builds the outer wrapper class list for composite `SearchInput` bars. */
 export function buildSearchInputContainerClass(options: SearchInputContainerClassOptions = {}): string {
   const ringClass = options.insetFocus ? FOCUS_WITHIN_INSET_RING_CLASS : FOCUS_WITHIN_RING_CLASS;
+  const extraTokens = options.extraClass?.trim().split(/\s+/).filter(Boolean) ?? [];
+  const hasStandaloneBorder = extraTokens.includes("border");
+  const hasExplicitBorderColor = extraTokens.some((token) => SEARCH_BORDER_COLOR_TOKEN_RE.test(token));
+  const borderClass = options.bordered === true
+    ? (hasExplicitBorderColor ? "border" : "border border-input")
+    : (options.bordered !== false && hasStandaloneBorder && !hasExplicitBorderColor ? "border-input" : undefined);
   return joinClasses(
     "flex-row items-center",
+    borderClass,
     MOTION_COLOR_CLASS,
     ringClass,
     options.extraClass,

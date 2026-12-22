@@ -1,7 +1,6 @@
 import { Clipboard, effect, horizontalSizeClass, type InputRef, type JSX, type KeyEvent, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { Button as BaseButton, Terminal, type TerminalRef, Toggle } from "nsh/base";
 import { ARIA_LABELS, ptyReasonLabelZh } from "../../copy";
-import { attentionDotClass } from "../../fleet";
 import {
   computeReconnectBackoff,
   createManualReconnectState,
@@ -49,6 +48,7 @@ import { Icon } from "../../ui/icon";
 import { InlineConfirm } from "../../ui/inline-confirm";
 import { Input } from "../../ui/input";
 import { CascadeMenu, type CascadeMenuItem } from "../../ui/menu";
+import { StatusIndicator } from "../../ui/status-indicator";
 
 function paneBtnClass(regular: boolean, active = false): string {
   return `group flex-row items-center justify-center gap-1.5 rounded-(--radius) border border-transparent px-2.5 py-1 ${
@@ -522,7 +522,7 @@ export function TerminalPane(props: {
               when={props.splitSide !== undefined && props.onFocusSide !== undefined}
               else={(
                 <View class="min-w-0 flex-row items-center gap-2">
-                  <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane()?.state ?? "idle")}`} />
+                  <StatusIndicator state={pane()?.state ?? "idle"} size="sm" surface="terminal" />
                   <Text
                     class="text-[12px] font-semibold leading-4 text-terminal-fg"
                     style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
@@ -547,7 +547,7 @@ export function TerminalPane(props: {
                   isRegular() ? "min-h-8" : "min-h-9"
                 } hover:bg-terminal-border/60 ${motionClasses.color} ${focusRingClass}`}
               >
-                <View class={`size-1.5 shrink-0 rounded-full ${attentionDotClass(pane()?.state ?? "idle")}`} />
+                <StatusIndicator state={pane()?.state ?? "idle"} size="sm" surface="terminal" />
                 <Text
                   class="text-[12px] font-semibold leading-4 text-terminal-fg"
                   style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
@@ -950,7 +950,7 @@ export function TerminalPane(props: {
               submitBehavior="submit"
               placeholder="输入命令或消息…"
               accessibilityLabel={ARIA_LABELS.terminalInput}
-              class="min-w-0 flex-1 border-terminal-border bg-terminal-bg py-1 font-mono text-[12px] text-terminal-fg placeholder:text-terminal-muted"
+              class="min-w-0 flex-1 border-terminal-muted bg-terminal-bg py-1 font-mono text-[12px] text-terminal-fg placeholder:text-terminal-muted"
               style={{ minHeight: isRegular() ? 32 : 36 }}
             />
             <Button

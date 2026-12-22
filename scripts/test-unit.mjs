@@ -3571,6 +3571,16 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
     assert.ok(!insetSearchTokens.has("focus-within:outline-offset-2"), "inset search ring must not emit conflicting positive outline-offset-2");
     assert.ok(insetSearch.includes(FOCUS_WITHIN_INSET_RING_CLASS));
 
+    const borderedSearch = buildSearchInputContainerClass({ bordered: true, extraClass: "px-2.5" });
+    hasTokens(borderedSearch, ["flex-row", "items-center", "border", "border-input", "px-2.5"]);
+
+    const implicitBorderedSearch = buildSearchInputContainerClass({ extraClass: "border px-2.5" });
+    hasTokens(implicitBorderedSearch, ["border", "border-input", "px-2.5"]);
+
+    const dividerSearch = buildSearchInputContainerClass({ extraClass: "border-b border-border-subtle px-4" });
+    const dividerSearchTokens = hasTokens(dividerSearch, ["border-b", "border-border-subtle", "px-4"]);
+    assert.ok(!dividerSearchTokens.has("border-input"), "bottom-divider SearchInput must not add border-input");
+
     const searchField = buildSearchInputFieldClass("font-mono text-[12px]");
     hasTokens(searchField, ["min-w-0", "flex-1", "bg-transparent", "font-mono", "text-[12px]"]);
 
@@ -3823,8 +3833,8 @@ describe("Dialog, drawer, inline confirm, and focus primitives", () => {
     );
     assert.match(
       terminalPaneSrc,
-      /<Input[\s\S]*?border-terminal-border[\s\S]*?bg-terminal-bg[\s\S]*?text-terminal-fg/,
-      "TerminalPane.tsx must preserve terminal surface colors on shared Input",
+      /<Input[\s\S]*?border-terminal-muted[\s\S]*?bg-terminal-bg[\s\S]*?text-terminal-fg/,
+      "TerminalPane.tsx must preserve AA-contrast terminal surface colors on shared Input",
     );
 
     // 8. AgentsTab terminal pane selector BaseButton includes focus ring, motion guard, hover state, and responsive min-height.
@@ -4686,6 +4696,145 @@ describe("Theme token WCAG 2.2 AA contrast", () => {
     );
     assert.ok((newThreadSrc.match(/<SegmentedControl\b/g) ?? []).length >= 2, "NewThreadDialog.tsx must render both engine and isolation selectors via SegmentedControl");
     assert.ok(!newThreadSrc.includes("border-border-subtle/70"), "NewThreadDialog.tsx must not use hand-rolled border-border-subtle/70 segmented tracks");
+  });
+
+  it("enforces >= 3.0:1 contrast for all rendered control borders and StatusIndicator surfaces across all four themes and forbids attentionDotClass in src/", async () => {
+    const palettes = await loadPalettes();
+    const renderedComponentPairs = [
+      // Button danger variant border on background and card
+      ["Button danger border (background)", "danger", "background"],
+      ["Button danger border (card)", "danger", "card"],
+      // Bordered SearchInput (Sidebar) on sidebar, surface-inset, and background
+      ["SearchInput border (sidebar)", "input", "sidebar"],
+      ["SearchInput border (surface-inset)", "input", "surface-inset"],
+      ["SearchInput border (background)", "input", "background"],
+      // GeneralSettings unselected permission Radio cards on background
+      ["GeneralSettings unselected Radio border (background)", "border", "background"],
+      // TerminalPane mobile Input border on terminal-bg
+      ["TerminalPane mobile Input border (terminal-bg)", "terminal-muted", "terminal-bg"],
+      // StatusIndicator default surface: pending/idle (muted-foreground) across all four standard surfaces
+      ["StatusIndicator pending/idle (background)", "muted-foreground", "background"],
+      ["StatusIndicator pending/idle (card)", "muted-foreground", "card"],
+      ["StatusIndicator pending/idle (sidebar)", "muted-foreground", "sidebar"],
+      ["StatusIndicator pending/idle (surface-soft)", "muted-foreground", "surface-soft"],
+      // StatusIndicator default surface: done (foreground) across all four standard surfaces
+      ["StatusIndicator done (background)", "foreground", "background"],
+      ["StatusIndicator done (card)", "foreground", "card"],
+      ["StatusIndicator done (sidebar)", "foreground", "sidebar"],
+      ["StatusIndicator done (surface-soft)", "foreground", "surface-soft"],
+      // StatusIndicator default surface: blocked (danger) across sidebar and surface-soft
+      ["StatusIndicator blocked (sidebar)", "danger", "sidebar"],
+      ["StatusIndicator blocked (surface-soft)", "danger", "surface-soft"],
+      // StatusIndicator default surface: working/dirty (primary) across all four standard surfaces
+      ["StatusIndicator working/dirty (background)", "primary", "background"],
+      ["StatusIndicator working/dirty (card)", "primary", "card"],
+      ["StatusIndicator working/dirty (sidebar)", "primary", "sidebar"],
+      ["StatusIndicator working/dirty (surface-soft)", "primary", "surface-soft"],
+      // StatusIndicator terminal surface: done, pending/idle, blocked, working/dirty on terminal-bg
+      ["StatusIndicator terminal done (terminal-bg)", "terminal-fg", "terminal-bg"],
+      ["StatusIndicator terminal pending/idle (terminal-bg)", "terminal-muted", "terminal-bg"],
+      ["StatusIndicator terminal blocked (terminal-bg)", "danger", "terminal-bg"],
+      ["StatusIndicator terminal working/dirty (terminal-bg)", "primary", "terminal-bg"],
+    ];
+
+    assert.ok(
+      palettes.length * renderedComponentPairs.length >= 68,
+      "Rendered component non-text contrast suite must cover at least 68 pairings across all four themes",
+    );
+
+    const failures = [];
+    for (const [themeName, tokens] of palettes) {
+      for (const [label, fg, bg] of renderedComponentPairs) {
+        const ratio = contrastRatio(tokens[fg], tokens[bg]);
+        if (ratio < 3.0) {
+          failures.push(`${themeName} [${label}]: ${fg} (${tokens[fg]}) on ${bg} (${tokens[bg]}) = ${ratio.toFixed(2)}:1 (< 3.0:1)`);
+        }
+      }
+    }
+    assert.deepEqual(failures, [], `Rendered non-text component contrast failures:\n${failures.join("\n")}`);
+
+    const [
+      statusIndicatorSrc,
+      buttonSrc,
+      inputSrc,
+      focusSrc,
+      sidebarSrc,
+      generalSettingsSrc,
+      terminalPaneSrc,
+      terminalDockSrc,
+      agentsTabSrc,
+      botCardsSrc,
+      pendingBoardSrc,
+      fleetSrc,
+    ] = await Promise.all([
+      readFile(join(repoRoot, "src/ui/status-indicator.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/button.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/input.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/ui/focus.ts"), "utf8"),
+      readFile(join(repoRoot, "src/components/Sidebar.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/settings/GeneralSettings.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/terminal/TerminalPane.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/terminal/TerminalDock.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/review/AgentsTab.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/transcript/BotCards.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/components/PendingBoardDialog.tsx"), "utf8"),
+      readFile(join(repoRoot, "src/fleet.ts"), "utf8"),
+    ]);
+
+    // StatusIndicator surface support and opaque tokens
+    assert.match(statusIndicatorSrc, /export type StatusIndicatorSurface = "default" \| "terminal"/);
+    assert.match(statusIndicatorSrc, /surface\?:\s*StatusIndicatorSurface/);
+    assert.ok(!statusIndicatorSrc.includes("border-muted-foreground/65"), "StatusIndicator must not use translucent border-muted-foreground/65");
+    assert.ok(!statusIndicatorSrc.includes("bg-muted-foreground/50"), "StatusIndicator must not use translucent bg-muted-foreground/50");
+    assert.ok(statusIndicatorSrc.includes("border-muted-foreground"), "StatusIndicator pending must use opaque border-muted-foreground");
+    assert.ok(statusIndicatorSrc.includes("bg-muted-foreground"), "StatusIndicator idle must use opaque bg-muted-foreground");
+    assert.ok(statusIndicatorSrc.includes("bg-terminal-fg"), "StatusIndicator terminal done must use bg-terminal-fg");
+    assert.ok(statusIndicatorSrc.includes("border-terminal-muted"), "StatusIndicator terminal pending must use border-terminal-muted");
+    assert.ok(statusIndicatorSrc.includes("bg-terminal-muted"), "StatusIndicator terminal idle must use bg-terminal-muted");
+
+    // Control borders
+    assert.match(buttonSrc, /danger:\s*"border border-danger\b/, "Button danger variant must use border-danger");
+    assert.ok(!buttonSrc.includes("border-danger-border"), "Button danger variant must not use border-danger-border");
+    assert.match(inputSrc, /bordered\?:\s*boolean/);
+    assert.match(focusSrc, /border-input/);
+    assert.match(sidebarSrc, /<SearchInput[\s\S]*?\bbordered\b/);
+    assert.doesNotMatch(sidebarSrc, /<SearchInput[\s\S]*?border-border-subtle/);
+    assert.match(generalSettingsSrc, /:\s*"border-border bg-transparent hover:bg-surface-soft"/);
+    assert.match(terminalPaneSrc, /<Input[\s\S]*?border-terminal-muted\b/);
+    assert.doesNotMatch(terminalPaneSrc, /<Input[\s\S]*?border-terminal-border\b/);
+
+    // StatusIndicator adoption on terminal and default surfaces
+    assert.equal((terminalPaneSrc.match(/<StatusIndicator[\s\S]*?surface="terminal"/g) ?? []).length, 2, "TerminalPane must render two surface=\"terminal\" StatusIndicators");
+    assert.match(terminalDockSrc, /<StatusIndicator[\s\S]*?surface="terminal"/, "TerminalDock must pass surface=\"terminal\" to StatusIndicator");
+    assert.equal((agentsTabSrc.match(/<StatusIndicator\b/g) ?? []).length, 2, "AgentsTab must render two StatusIndicators");
+    assert.equal((botCardsSrc.match(/<StatusIndicator\b/g) ?? []).length, 2, "BotCards must render two StatusIndicators");
+    assert.equal((pendingBoardSrc.match(/<StatusIndicator\b/g) ?? []).length, 3, "PendingBoardDialog must render three StatusIndicators");
+    assert.ok(!fleetSrc.includes("attentionDotClass"), "src/fleet.ts must remove attentionDotClass");
+
+    // Repo-wide src/ regression guard: attentionDotClass must never reappear.
+    async function collectSrcFiles(dirRel) {
+      const entries = await readdir(join(repoRoot, dirRel), { withFileTypes: true });
+      const out = [];
+      for (const entry of entries) {
+        const rel = `${dirRel}/${entry.name}`;
+        if (entry.isDirectory()) {
+          out.push(...await collectSrcFiles(rel));
+        } else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) {
+          out.push(rel);
+        }
+      }
+      return out;
+    }
+
+    const srcFiles = await collectSrcFiles("src");
+    const offenders = [];
+    for (const rel of srcFiles) {
+      const content = await readFile(join(repoRoot, rel), "utf8");
+      if (/\battentionDotClass\b/.test(content)) {
+        offenders.push(rel);
+      }
+    }
+    assert.deepEqual(offenders, [], `attentionDotClass must not appear anywhere in src/: ${offenders.join(", ")}`);
   });
 });
 
