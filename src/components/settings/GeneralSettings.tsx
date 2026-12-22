@@ -62,7 +62,7 @@ function PermissionCards(props: { disabled?: boolean }) {
             class={`min-w-[160px] flex-1 flex-row items-start justify-between gap-2 rounded-(--radius-lg) border px-3.5 py-3 text-left ${motionClasses.color} ${focusRingClass} ${
               active()
                 ? "border-border-strong bg-background"
-                : "border-border-subtle bg-transparent hover:bg-surface-soft"
+                : "border-border bg-transparent hover:bg-surface-soft"
             } disabled:opacity-50`}
             style={active() ? { boxShadow: subtleShadow() } : undefined}
             accessibilityLabel={ariaPermissionOption(option.title)}

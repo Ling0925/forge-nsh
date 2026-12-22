@@ -14,9 +14,9 @@ Forge NSH 是一个融合 **Herdr 多 Agent 常驻编排底座** 与 **T3 Code �
 
 ### 对话流、代码审阅与行级引用
 
-- **对话内搜索与富交互消息**：支持对话内搜索（`⌘⇧F`）与键盘逐条导航、可点击实时链接，代码块支持一键复制、引用及在分屏终端运行；输入框提供斜杠命令（`/plan` `/build` `/model` `/effort` `/perm` `/find` `/review` 等）、`.gitignore` 感知 `@` 文件模糊引用、文件/图片拖拽上传（DropZone）、内联模型选择与 **Reasoning Effort** 切换、实时上下文用量（`Ctx`）、失败轮次一键重试、点击工具改动直达 Diff、运行中 `Steer`/`Queue` 干预与 `⌘↵` 后台提交并开新草稿。
+- **对话内搜索与富交互消息**：支持对话内搜索（`⌘⇧F`）与键盘逐条导航、可点击实时链接，代码块支持一键复制、引用及在分屏终端运行；输入框提供 17 个斜杠命令（`/plan` `/build` `/model` `/effort` `/perm` `/find` `/clear` `/copy` `/history` `/open` `/compact` `/fork` `/review` `/files` `/agents` `/term` `/new`）、`.gitignore` 感知 `@` 文件模糊引用、文件/图片拖拽上传（DropZone）、内联模型选择与 **Reasoning Effort** 切换、实时上下文用量（`Ctx`）、失败轮次一键重试、点击工具改动直达 Diff、运行中 `Steer`/`Queue` 干预与 `⌘↵` 后台提交并开新草稿。
 - **4-Tab 审阅抽屉与全栈交付**：右侧抽屉提供 `变更` / `文件` / `代理` / `信息` 四个标签页（含估算费用与 Worktree 管理），内置实时 Git Diff（NSH 原生 `DiffView` + Hunk 跳转）、提交历史 Diff、按文件勾选提交、Conventional Commit 消息生成、新建分支 / Pull / Stash & Pop / Push / PR 实时状态与 CI 检查、Checkpoints 回滚，以及 `文件` 抽屉内嵌代码编辑与保存。
-- **行级代码引用与行内安全确认**：支持在 Diff 与代码编辑器中框选代码生成行级引用（`@path:Lstart-Lend` / `@ 引用`）直接插入对话；单文件丢弃等危险操作统一采用 `InlineConfirm` 行内两步确认，降低误操作风险。
+- **行级代码引用与安全确认**：支持在 Diff 与代码编辑器中框选代码生成行级引用（`@path:Lstart-Lend` / `@ 引用`）直接插入对话；单文件丢弃、关闭终端窗格及审阅抽屉（Inspector）内移除 Worktree 等危险操作统一采用 `InlineConfirm` 行内两步确认，从顶栏或侧边栏移除 Worktree 时则弹出专用的 `RemoveWorktreeDialog` 确认弹窗，降低误操作风险。
 
 ### 持久化终端与移动端体验
 
@@ -27,7 +27,7 @@ Forge NSH 是一个融合 **Herdr 多 Agent 常驻编排底座** 与 **T3 Code �
 ### 主题外观、无障碍与生态设置
 
 - **独立双主题配色**：内置 `默认` 与 `Claude` 两套独立亮/暗主题配色并持久化保存，可在设置页（`通用设置`）、顶栏菜单与 `⌘K` 命令面板中随时切换。
-- **WCAG 2.2 AA 无障碍与防误丢保护**：内置统一浮层栈管理、浮层关闭后焦点自动还原、`zh-CN` 语言声明与跳转主内容地标；离开存在未保存修改的设置页时弹出 `放弃未保存的设置？` 确认框。
+- **WCAG 2.2 AA 无障碍与防误丢保护**：内置统一浮层栈管理、浮层关闭后焦点自动还原、`zh-CN` 语言声明与跳转主内容地标；设置页各标签页提供独立未保存状态提示点，手动刷新时默认保留未保存修改并通过 Toast 提供 `强制刷新` 操作，离开存在未保存修改的设置页时弹出 `放弃未保存的设置？` 确认框。
 - **Agent-to-Agent 编排与中文化设置**：提供私有 Unix Socket（`.forge-nsh/control.sock`）、`npm run ctl` CLI 与内置 stdio MCP Server（`node scripts/ctl.mjs mcp`）；设置页涵盖 `模型与来源`、`通用设置`、`超级代理`、`集成与 MCP`、`安全与配对` 五个标签页，支持 Agent Profiles 增删改与一键初始化、MCP/Plugins/Herdr 集成、设备逐个吊销、一键配对链接复制、配对码轮换、HTTPS 反代 Cookie 适配与桌面通知。
 
 ## 快捷键
@@ -56,6 +56,8 @@ Forge NSH 是一个融合 **Herdr 多 Agent 常驻编排底座** 与 **T3 Code �
 | `⌘L` | 聚焦输入框 |
 | `⌘N` | 新建线程（工作树 / 终端 / 临时） |
 | `⌘↵` | 后台提交并开启新草稿 |
+| `↑ / ↓` | 在输入框中回溯历史提示 |
+| `⌘V` | 粘贴截图或图片附件 |
 
 ### 快捷审批
 
@@ -72,6 +74,7 @@ Forge NSH 是一个融合 **Herdr 多 Agent 常驻编排底座** 与 **T3 Code �
 | `` ⌘` `` | 展开或收起底部终端 |
 | `⌘D` / `⌘⇧D` | 向右 / 向下分屏终端 |
 | `⌘⇧Z` | 放大或还原当前终端窗格 |
+| `⌘⌥[` / `⌘⌥]` | 在分屏终端主 / 副窗格间切换焦点 |
 
 ### 上下文快捷键
 
@@ -97,7 +100,7 @@ Forge NSH Control Plane（scripts/forge-nsh.mjs + server/）
   └─ 反向代理 /api/* & /api/events ──▶ Forge Core 子进程（--multi-workspace，127.0.0.1）
 ```
 
-- **静态压缩与接口响应**：生产静态托管自动按 `Accept-Encoding` 优先提供预压缩的 `.br` / `.gz` sidecar 文件（`scripts/forge-nsh.mjs`）；控制面 JSON API 响应在客户端支持且响应体达到阈值时自动启用 `gzip` 压缩（`server/control-routes.mjs`）。
+- **静态压缩、缓存与接口响应**：生产静态托管在启动时预索引静态资源（`scripts/forge-nsh.mjs`），按 `Accept-Encoding` 优先提供预压缩的 `.br` / `.gz` sidecar 文件，并输出弱 `ETag` 与 `304 Not Modified` 协商缓存响应；控制面 JSON API 响应在客户端支持且响应体达到阈值时自动启用 `gzip` 压缩（`server/control-routes.mjs`）。
 - **WebSocket 增量重放**：`/api/fleet/events` 支持基于 `cursor` 参数的历史事件增量补发，`/api/pty/ws` 支持基于 `offset` 参数的 RingBuffer 终端输出增量回放，降低断线重连时的全量同步开销。
 - **内置 MCP 与并发多路复用**：服务启动后自动向 Forge Core 注册内置 `forge-orchestrator` stdio MCP Server；`scripts/ctl.mjs` 通过长连接在 `.forge-nsh/control.sock` 上并发多路复用 JSON-RPC / MCP `tools/call` 请求。
 - `vendor/forge-core` 是固定提交的 Git submodule，本仓不修改其源码。
@@ -119,8 +122,8 @@ npm stop           # 停止网关 + Forge Core + NSH Dev
 
 ```sh
 npm run check                        # NSH / TypeScript 静态检查
-npm test                             # 运行 scripts/test-unit.mjs 中的 17 组后端单元测试套件
-npm run build                        # 构建 Core + 打包生产 Web 站点
+npm test                             # 运行 scripts/test-unit.mjs 中的 30 组单元测试套件（覆盖后端服务及 UI、无障碍与设置契约）
+npm run build                        # 构建 Core、打包生产 Web 站点并预压缩静态资源（.br / .gz sidecar）
 npm run dev                          # 前台热重载模式
 npm run ctl -- ping                  # 检测 control.sock 连通性（支持 --socket / FORGE_NSH_CONTROL_SOCKET）
 npm run ctl -- pane ls               # 通过 control.sock 查看活跃终端窗格
@@ -131,8 +134,8 @@ npm run ctl -- mcp                   # 以标准 stdio MCP Server 模式运行
 
 测试与 CI 工作流：
 
-- **前端测试脚本（6 组）**：`scripts/test-frontend-composer.mjs`、`scripts/test-frontend-confirmations.mjs`、`scripts/test-frontend-review.mjs`、`scripts/test-frontend-transcript.mjs`、`scripts/test-frontend-triage.mjs` 与 `scripts/test-frontend-unit.mjs`；其中 `scripts/test-frontend-unit.mjs` 依赖已构建的 `vendor/forge-core`，其余纯 TS 套件可通过 `node --test` 直接运行。
-- **GitHub Actions**：`.github/workflows/ci.yml` 包含 `backend-tests`（`npm test`）、`frontend-tests`（独立运行 `composer` / `review` / `transcript` / `triage` 4 组前端套件）与 `syntax-check`（`.mjs`、`pty_bridge.py` 及 JSON 配置校验）三个作业；`.github/workflows/auto-merge.yml` 为非草稿 PR 自动开启 squash auto-merge。
+- **前端测试脚本（14 组）**：`scripts/test-frontend-a11y-primitives.mjs`、`scripts/test-frontend-auth-boot.mjs`、`scripts/test-frontend-composer.mjs`、`scripts/test-frontend-confirmations.mjs`、`scripts/test-frontend-form-field.mjs`、`scripts/test-frontend-hover.mjs`、`scripts/test-frontend-live-region.mjs`、`scripts/test-frontend-refresh.mjs`、`scripts/test-frontend-review.mjs`、`scripts/test-frontend-settings-layout.mjs`、`scripts/test-frontend-shell-connection.mjs`、`scripts/test-frontend-transcript.mjs`、`scripts/test-frontend-triage.mjs` 与 `scripts/test-frontend-unit.mjs`；其中仅 `scripts/test-frontend-unit.mjs` 依赖已构建的 `vendor/forge-core`，其余 13 组纯 TS 套件均可通过 `node --test` 独立运行。
+- **GitHub Actions**：`.github/workflows/ci.yml` 包含 `backend-tests`（`npm test`）、`frontend-tests`（通过 `node --test` 独立运行 `a11y-primitives` / `auth-boot` / `composer` / `hover` / `live-region` / `refresh` / `review` / `settings-layout` / `shell-connection` / `transcript` / `triage` 共 11 组前端套件）与 `syntax-check`（`.mjs`、`pty_bridge.py` 及 JSON 配置校验）三个作业；`.github/workflows/auto-merge.yml` 为非草稿 PR 自动开启 squash auto-merge。
 
 常用 CLI 参数与环境变量：
 
@@ -155,7 +158,7 @@ npm run ctl -- mcp                   # 以标准 stdio MCP Server 模式运行
 
 - 本机回环（`127.0.0.1`、`::1`、`localhost`）默认免配对；**但配置了 `--public-origin` 或 `FORGE_NSH_PUBLIC_ORIGIN` 时回环免配对不生效**，仍会强制要求配对鉴权；
 - 监听局域网 IP 或启用公网 Origin 时默认启用**一次性配对链接 / 6 位配对码**，兑换 `HttpOnly; SameSite=Strict` 会话 Cookie（可在 `设置 → 安全与配对` 管理与吊销全部设备），并内置按 IP 滑动窗口限流（触发 `429` 与 `Retry-After`）及全局连续失败自动轮换配对凭据；
-- 运行时加固：`.forge-nsh/` 运行目录强制 `0700` 权限，`control.sock` 绑定时使用 `0177` umask 并设为 `0600`，`service.log` 为 `0600` 权限且不写入配对密钥（仅写入 `0600` 权限的 `service.pid`）；外部链接校验仅放行 `http:` / `https:` 协议；静态文件与 `.br`/`.gz` sidecar 均经 `realpath` 根目录边界校验；托管 Git Worktree 清理受叶子路径深度与 `realpath` 双重约束；PTY 进程与项目脚本执行均通过严格校验后的 `argv` 参数数组启动（校验 `package.json` / `Makefile` 脚本名，避免 shell 注入）；
+- 运行时加固：`.forge-nsh/` 运行目录强制 `0700` 权限，`control.sock` 绑定时使用 `0177` umask 并设为 `0600`，`service.log` 为 `0600` 权限且不写入配对密钥（仅写入 `0600` 权限的 `service.pid`）；外部链接校验仅放行 `http:` / `https:` 协议；静态文件与 `.br`/`.gz` sidecar 均经 `realpath` 根目录边界校验；File API 在 `rootPath` 与相对文件路径上均拒绝访问 `.git` 元数据路径段；托管 Git Worktree 清理受叶子路径深度与 `realpath` 双重约束；PTY 进程与项目脚本执行均通过严格校验后的 `argv` 参数数组启动（校验 `package.json` / `Makefile` 脚本名，避免 shell 注入）；
 - 如需跨网远程访问，请通过 Tailscale / WireGuard / HTTPS 反向代理接入，勿将明文 HTTP 直接暴露公网。
 
 日志与运行文件位于 `./.forge-nsh/`（不会提交至 Git）。

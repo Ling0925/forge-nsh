@@ -31,7 +31,7 @@ const variantClasses: Record<ButtonVariant, string> = {
   secondary: "border border-border bg-secondary text-secondary-foreground enabled:hover:border-border-strong enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed disabled:border-transparent disabled:bg-control-disabled",
   outline: "border border-border bg-transparent text-foreground enabled:hover:border-border-strong enabled:hover:bg-surface-soft enabled:active:bg-surface-hover disabled:border-border-subtle disabled:bg-transparent",
   ghost: "border border-transparent bg-transparent text-muted-foreground enabled:hover:bg-surface-hover enabled:hover:text-foreground enabled:active:bg-surface-pressed enabled:active:text-foreground",
-  danger: "border border-danger-border bg-danger-soft text-danger-foreground enabled:hover:bg-danger-hover disabled:border-border-subtle disabled:bg-control-disabled",
+  danger: "border border-danger bg-danger-soft text-danger-foreground enabled:hover:bg-danger-hover disabled:border-border-subtle disabled:bg-control-disabled",
   nav: "w-full items-stretch justify-start border border-transparent bg-transparent px-3 py-2 text-left enabled:hover:bg-surface-hover enabled:active:bg-surface-pressed selected:bg-sidebar-accent selected:hover:bg-sidebar-accent",
 };
 
